@@ -1,5 +1,6 @@
 """GUI-independent application/workflow state for ezQENS."""
 
+from ezqens.workflow.export import export_data, export_parameters
 from ezqens.workflow.manual import (
     ManualComponentKind,
     ManualFitDraft,
@@ -126,6 +127,7 @@ from ezqens.workflow.project import (
     replace_project_dataset,
     rerole_project_dataset,
     resolve_manual_fit_context,
+    resolve_manual_fit_contexts,
 )
 from ezqens.workflow.results import (
     NumberingMark,
@@ -137,6 +139,8 @@ from ezqens.workflow.results import (
 )
 
 __all__ = [
+    "export_data",
+    "export_parameters",
     "ActiveBoundsConstraint",
     "ActiveCenterTieConstraint",
     "ActiveFixedConstraint",
@@ -251,6 +255,7 @@ __all__ = [
     "replace_project_dataset",
     "rerole_project_dataset",
     "resolve_manual_fit_context",
+    "resolve_manual_fit_contexts",
     "run_and_adopt_manual_fit",
     "run_single_q_auto_fit",
     "run_manual_fit",

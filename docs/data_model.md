@@ -797,10 +797,9 @@ derived-result values.
 
 ## 5. Lightweight v1.0 reproducibility and future persistence
 
-Version 1.0 retains enough lightweight information to identify input sources,
-Q assignment, processing selections and masks, model configuration, fit
-settings, results, warnings, exclusions, and software version. The exact value
-or export records are introduced only when the release workflow needs them.
+Version 1.0 uses the data and parameter exports below as its durable output.
+It does not save or reopen projects, or export Methods and fit settings
+(bounds, Fixed state, ties).
 
 A complex project container is not a v1.0 requirement. The former `.qensfit`
 proposal is not a permanent format or extension. Any post-v1.0 persistence
@@ -809,6 +808,75 @@ security, identifiers, schemas, hashes, migration, archive layout, redaction,
 and atomic writes only if the selected format requires them. No UUID, hash
 registry, entity migration, append-only history, archive object, or persistence
 dependency is added merely to anticipate that work.
+
+### 5.1 v1.0 data and parameter files
+
+`ezqens.workflow.export_data` writes one file per Sample or Resolution;
+`export_parameters` writes one file per Sample Result item. Both take a caller
+destination and display names and return the written path. An optional data
+export Result, and the required parameter export Result, must belong by identity
+to the supplied Sample workspace (a saved entry or its untitled item).
+An entry's working copy and its own draft states, not the currently open item,
+determine status under the same per-Q rule as the GUI. A historical item whose
+Q count no longer matches the Sample contributes no fitted values.
+
+Files use UTF-8 without a BOM, tab separators, dot-decimal round-trip floats,
+and `NaN` for missing values. Leading `#Key: Value` lines record the ezQENS
+version, local ISO 8601 export time with offset, dataset/Resolution names and
+source basenames, Result name (or Untitled), X/Y/dY units, Q units and label,
+group count, available typed source metadata, and per-Q value, label, status,
+reduced chi-square and warning codes. They end with a column legend.
+Source filenames appear only as basenames; raw source headers are excluded.
+Caller-supplied display names, group labels, units, typed source metadata,
+Notes, and diagnostic messages are preserved as given. Each tab, carriage
+return, newline, and other control character becomes one space. Metadata stays
+in plain comment lines. A column-name line precedes the rows; in both, each
+`#` also becomes one space, and TSV fields use minimal CSV quoting (embedded
+double quotes are doubled inside quoted fields). The file is written via a
+temporary file in the destination directory and atomically replaced after a
+complete write.
+
+Both headers include dataset import and fit-outcome warning codes where
+available. Prepared-Resolution warning codes describe the Sample's applied
+Resolution and are reported at every Q where that context resolves, regardless
+of fit status, for exports with a Result item. Only the
+parameter file adds derived-quantity qualification codes, and only for Fitted
+Qs whose derived results are exported, as in Notes. Other Qs have no derived
+codes; their status and Notes explain why no values were exported. A code
+missing from the data file is not evidence that the qualification is absent.
+
+- **Data file:** Each Q occupies a side-by-side column group headed by a
+  one-based zero-padded index, e.g. `Q01 E (meV)`. A Resolution or a Sample
+  exported without a Result item contains only measured E, I and dI. For a
+  Sample without a Result item, no fitting context is resolved, even if a
+  Resolution is applied. Resolution, Resolution file, Result, and per-Q
+  status and reduced chi-square are NaN; per-Q warnings are limited to dataset
+  import warnings. The legend states that no fit result was exported.
+  A Sample with a Result item adds Used in fit (1/0 from the current committed
+  retained mask, NaN without one), total Fit, Elastic, L1 through Lmax,
+  Background, Residual (model minus data), Std residual (that difference over
+  the exported dI at retained points, with no floor), and measured E res, I res
+  and dI res.
+  Elastic is the shifted, scaled prepared-Resolution profile. Each L is a
+  Lorentzian convolved with the prepared kernel. Neither includes the background,
+  which is added unconvolved: Fit = Elastic + ΣL + Background. The Resolution
+  columns contain unprocessed measured values on their own energy grid, not
+  the normalized fitting kernel. Their rows need not share the Sample energy.
+  They are NaN without a compatible applied Resolution; no interpolation is
+  used. Fit curves and residuals are copied from stored fits at their exact
+  retained points only for current fitted Qs. At a non-Success Q, Used in fit
+  = 1 means only mask eligibility. Missing components, other points and Q
+  statuses have NaN in the corresponding fit columns. All columns are padded
+  with NaN to the longest physical column.
+- **Parameter file:** Each row contains a one-based Q index, Q (1/Angstrom),
+  status, local fitted parameters and statistical errors, tau and its error
+  per Lorentzian, EISF and its error, and Notes. Components use the fit-time
+  per-Q numbering and the parameter labels and units from
+  `manual_parameter_metadata`. Lmax is the largest Lorentzian position in the
+  exported current fits. Values are emitted only for fitted-current Qs; fixed
+  or unavailable errors are NaN. Tau and EISF come from
+  `derive_result_in_context`. Notes retain available failure/blocked and
+  staleness reasons or derived qualifications, without attempting a refit.
 
 ## 6. Relationship summary
 
