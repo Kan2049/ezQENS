@@ -739,7 +739,7 @@ def _accepted_values(
     support: ResolutionSupport,
     *,
     auto_padding_applied: bool,
-) -> tuple[BoolArray, float]:
+) -> tuple[BoolArray, float, float]:
     support_mask = (
         np.isfinite(spectrum.energy)
         & (spectrum.energy >= support.lower_energy)
@@ -813,7 +813,17 @@ def _accepted_values(
             group_identity=spectrum.group_label,
         )
 
-    return _readonly_mask(accepted), integral
+    with np.errstate(over="ignore", under="ignore"):
+        normalization_factor = float(np.divide(1.0, integral))
+    if not np.isfinite(normalization_factor):
+        raise _error(
+            "resolution_normalization_factor_nonfinite",
+            "measured-resolution normalization factor is not finite",
+            group_index=spectrum.group_index,
+            group_identity=spectrum.group_label,
+        )
+
+    return _readonly_mask(accepted), integral, normalization_factor
 
 
 def _pre_qc_integral(
@@ -865,7 +875,7 @@ def _preview_spectrum(
     *,
     auto_padding_applied: bool,
 ) -> ResolutionPreparationPreviewSpectrum:
-    accepted, integral = _accepted_values(
+    accepted, integral, normalization_factor = _accepted_values(
         spectrum,
         padding,
         support,
@@ -922,7 +932,7 @@ def _preview_spectrum(
         auto_padding_applied=auto_padding_applied,
         pre_qc_integral=pre_qc_integral,
         normalization_integral=integral,
-        normalization_factor=1.0 / integral,
+        normalization_factor=normalization_factor,
         signed_area_ratio=signed_area_ratio,
         diagnostics=tuple(diagnostics),
     )
