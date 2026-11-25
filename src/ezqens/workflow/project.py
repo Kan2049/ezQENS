@@ -853,32 +853,67 @@ def resolve_manual_fit_context(
 ) -> ManualFitContextResolution:
     """Resolve one Sample group to existing frozen scientific fitting inputs."""
 
+    return _resolve_manual_fit_contexts(project, sample, (group_index,))[0]
+
+
+def resolve_manual_fit_contexts(
+    project: WorkflowProject,
+    sample: ProjectDataset,
+) -> tuple[ManualFitContextResolution, ...]:
+    """Resolve every Sample group in order, preparing its shared Resolution once."""
+
+    return _resolve_manual_fit_contexts(project, sample, None)
+
+
+def _resolve_manual_fit_contexts(
+    project: WorkflowProject,
+    sample: ProjectDataset,
+    requested_group: tuple[int] | None,
+) -> tuple[ManualFitContextResolution, ...]:
     try:
         current_sample = _current_dataset(project, sample)
     except WorkflowError as error:
-        return ManualFitContextResolution(None, error.diagnostics)
+        count = 1 if requested_group is not None else len(sample.dataset.spectra)
+        return (ManualFitContextResolution(None, error.diagnostics),) * count
+    spectra = current_sample.dataset.spectra
+    groups = tuple(range(len(spectra))) if requested_group is None else requested_group
+
+    def failure(
+        code: WorkflowDiagnosticCode,
+        message: str,
+        *,
+        resolution_diagnostics: tuple[ResolutionDiagnostic, ...] = (),
+    ) -> tuple[ManualFitContextResolution, ...]:
+        return tuple(
+            _context_failure(
+                code,
+                message,
+                group_index=group if isinstance(group, int) else None,
+                resolution_diagnostics=resolution_diagnostics,
+            )
+            for group in groups
+        )
+
     if current_sample.dataset.role is not SpectrumRole.SAMPLE:
-        return _context_failure(
+        return failure(
             WorkflowDiagnosticCode.SAMPLE_ROLE_REQUIRED,
             "Fitting Parameters require a Sample dataset",
-            group_index=group_index if isinstance(group_index, int) else None,
         )
-    if (
-        isinstance(group_index, bool)
-        or not isinstance(group_index, int)
-        or not 0 <= group_index < len(current_sample.dataset.spectra)
+    if any(
+        isinstance(group, bool)
+        or not isinstance(group, int)
+        or not 0 <= group < len(spectra)
+        for group in groups
     ):
-        return _context_failure(
+        return failure(
             WorkflowDiagnosticCode.INVALID_GROUP,
             "Fitting Parameters group index is outside the Sample dataset",
-            group_index=group_index if isinstance(group_index, int) else None,
         )
     selection = _selection_for(project, current_sample.dataset_id)
     if selection is None or selection.dataset is not current_sample.dataset:
-        return _context_failure(
+        return failure(
             WorkflowDiagnosticCode.FITTING_SELECTION_UNAVAILABLE,
             "a committed fitting selection for the current Sample is unavailable",
-            group_index=group_index,
         )
     association = next(
         (
@@ -889,10 +924,9 @@ def resolve_manual_fit_context(
         None,
     )
     if association is None:
-        return _context_failure(
+        return failure(
             WorkflowDiagnosticCode.NO_APPLIED_RESOLUTION,
             "no Resolution has been explicitly applied to this Sample",
-            group_index=group_index,
         )
     resolution = next(
         (
@@ -903,10 +937,9 @@ def resolve_manual_fit_context(
         None,
     )
     if resolution is None or resolution.dataset.role is not SpectrumRole.RESOLUTION:
-        return _context_failure(
+        return failure(
             WorkflowDiagnosticCode.ASSOCIATED_RESOLUTION_INVALID,
             "the applied Resolution is missing or no longer has Resolution role",
-            group_index=group_index,
         )
     try:
         prepared = prepare_measured_resolution(
@@ -914,21 +947,22 @@ def resolve_manual_fit_context(
             resolution.dataset,
         )
     except ResolutionPreparationError as error:
-        return _context_failure(
+        return failure(
             WorkflowDiagnosticCode.RESOLUTION_PREPARATION_FAILED,
             "the applied Resolution could not be prepared",
-            group_index=group_index,
             resolution_diagnostics=error.diagnostics,
         )
-    spectrum = current_sample.dataset.spectra[group_index]
-    return ManualFitContextResolution(
-        ManualFitContext(
-            project_id=project.project_id,
-            sample=current_sample,
-            group_index=group_index,
-            group_identity=spectrum.group_label,
-            selection=selection,
-            resolution=resolution,
-            prepared_resolution=prepared,
+    return tuple(
+        ManualFitContextResolution(
+            ManualFitContext(
+                project_id=project.project_id,
+                sample=current_sample,
+                group_index=group,
+                group_identity=spectra[group].group_label,
+                selection=selection,
+                resolution=resolution,
+                prepared_resolution=prepared,
+            )
         )
+        for group in groups
     )

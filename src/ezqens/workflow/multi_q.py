@@ -1380,8 +1380,19 @@ def result_q_display_status(
 ) -> ResultDisplayStatus:
     """Derive status from Current, exact draft identity and active Q context."""
 
-    model = draft.setup(group_index).model
-    current = state.current
+    return _result_q_display_status(
+        state.current, draft.setup(group_index).model, group_index, context
+    )
+
+
+def _result_q_display_status(
+    current: ResultSnapshot | None,
+    model: ManualModelState | None,
+    group_index: int,
+    context: ManualFitContext | None,
+) -> ResultDisplayStatus:
+    """Use the same evidence rule for active and non-active Result items."""
+
     if current is None:
         return (
             ResultDisplayStatus.NEEDS_FIT

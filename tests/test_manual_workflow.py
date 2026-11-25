@@ -83,6 +83,7 @@ from ezqens.workflow import (
     replace_project_dataset,
     rerole_project_dataset,
     resolve_manual_fit_context,
+    resolve_manual_fit_contexts,
     run_and_adopt_manual_fit,
     run_manual_fit,
     run_single_q_auto_fit,
@@ -90,6 +91,7 @@ from ezqens.workflow import (
     untie_parameter,
     update_manual_parameter,
 )
+from ezqens.workflow.multi_q import _prepared_resolution_context_equal
 
 
 def intent(
@@ -1020,6 +1022,59 @@ def test_context_reports_sample_role_after_draft_dataset_is_reroled() -> None:
     assert readiness.workflow_diagnostics[0].code is (
         WorkflowDiagnosticCode.SAMPLE_ROLE_REQUIRED
     )
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    (
+        ("ready", None),
+        ("no_selection", WorkflowDiagnosticCode.FITTING_SELECTION_UNAVAILABLE),
+        ("no_resolution", WorkflowDiagnosticCode.NO_APPLIED_RESOLUTION),
+        ("bad_resolution", WorkflowDiagnosticCode.RESOLUTION_PREPARATION_FAILED),
+        ("wrong_role", WorkflowDiagnosticCode.SAMPLE_ROLE_REQUIRED),
+        ("foreign", WorkflowDiagnosticCode.DATASET_PROJECT_MISMATCH),
+    ),
+)
+def test_all_q_manual_contexts_match_single_q_resolution(
+    scenario: str, expected: WorkflowDiagnosticCode | None
+) -> None:
+    project, sample, resolution = configured_project(
+        apply=scenario != "no_resolution", commit_selection=scenario != "no_selection"
+    )
+    if scenario == "bad_resolution":
+        incompatible = replace(
+            resolution.dataset, q_bins=QBins.from_q_values((0.5, 0.8, 1.0))
+        )
+        project, _ = replace_project_dataset(project, resolution, incompatible)
+    elif scenario == "wrong_role":
+        sample = resolution
+    elif scenario == "foreign":
+        project = create_project("Another Project")
+
+    batch = resolve_manual_fit_contexts(project, sample)
+    assert len(batch) == len(sample.dataset.spectra)
+    shared = batch[0].context
+    for index, row in enumerate(batch):
+        single = resolve_manual_fit_context(project, sample, index)
+        assert row.diagnostics == single.diagnostics
+        if expected is not None:
+            assert row.context is single.context is None
+            assert row.diagnostics[0].code is expected
+            if scenario == "bad_resolution":
+                nested = row.diagnostics[0].resolution_diagnostics[0]
+                assert nested.code == "q_value_mismatch"
+                assert nested.group_index == 1  # Not the target group index.
+            continue
+        assert row.context is not None and single.context is not None
+        assert shared is not None
+        assert row.context.prepared_resolution is shared.prepared_resolution
+        single_prepared = single.context.prepared_resolution
+        assert (
+            replace(row.context, prepared_resolution=single_prepared) == single.context
+        )
+        assert _prepared_resolution_context_equal(
+            row.context.prepared_resolution, single_prepared
+        )
 
 
 def test_empty_manual_draft_opens_without_resolution_and_is_not_runnable() -> None:
