@@ -381,6 +381,7 @@ def test_nonuniform_grid_normalizes_to_unit_integrated_area_not_peak_height() ->
     prepared = prepare_confirmed_resolution(sample, resolution).spectra[0]
 
     assert prepared.normalization_method == NORMALIZATION_METHOD
+    assert prepared.normalization_factor == 1.0 / prepared.normalization_integral
     assert prepared.normalized_integral == pytest.approx(1.0, abs=1.0e-12)
     assert np.max(prepared.normalized_intensity) != pytest.approx(1.0)
     np.testing.assert_array_equal(prepared.energy, np.asarray(energy))
@@ -388,16 +389,18 @@ def test_nonuniform_grid_normalizes_to_unit_integrated_area_not_peak_height() ->
     assert not prepared.normalized_intensity.flags.writeable
 
 
+@pytest.mark.parametrize("preview", (False, True), ids=("prepare", "preview"))
 @pytest.mark.parametrize(
     ("intensity", "code"),
     [
         ([0.0, 0.0, 0.0], "resolution_integral_nonpositive"),
         ([-1.0, -2.0, -1.0], "resolution_integral_nonpositive"),
         ([1.0e308, 1.0e308, 1.0e308], "resolution_integral_nonfinite"),
+        ([1.0e-310, 1.0e-310, 1.0e-310], "resolution_normalization_factor_nonfinite"),
     ],
 )
 def test_nonpositive_or_nonfinite_normalization_area_fails(
-    intensity: list[float], code: str
+    intensity: list[float], code: str, preview: bool
 ) -> None:
     q_bins = QBins.from_q_values([0.5])
     sample = make_dataset(
@@ -414,9 +417,16 @@ def test_nonpositive_or_nonfinite_normalization_area_fails(
     )
 
     with pytest.raises(ResolutionPreparationError) as caught:
-        prepare_confirmed_resolution(sample, resolution)
+        if preview:
+            preview_measured_resolution(sample, resolution)
+        else:
+            prepare_confirmed_resolution(sample, resolution)
 
     assert diagnostic_code(caught.value) == code
+    assert caught.value.diagnostics[0].group_index == 0
+    assert (
+        caught.value.diagnostics[0].group_identity == resolution.spectra[0].group_label
+    )
 
 
 def test_preparation_preserves_sources_and_derives_normalized_uncertainty() -> None:
