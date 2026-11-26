@@ -303,9 +303,14 @@ def test_clean_saved_result_still_requires_quit_warning(
     state: LifecycleProblem,
 ) -> None:
     _seed_single(state, "Saved")
-    _respond(("Close Results", "Cancel"))
+    messages = _respond(("Close Results", "Cancel"))
     assert not state.window.close()
     assert state.window.isVisible()
+    assert any(
+        "discarded on quit. Use Export to keep data, fits and parameters as files."
+        in text
+        for text in messages
+    )
     _respond(("Close Results", "Discard"))
     assert state.window.close()
 
