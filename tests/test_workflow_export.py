@@ -72,6 +72,13 @@ def _read(path: Path) -> tuple[str, list[str], list[dict[str, str]]]:
     )
 
 
+def _assert_numeric_shape(
+    path: Path, header: str, columns: list[str], rows: list[dict[str, str]]
+) -> None:
+    numeric = np.loadtxt(path, delimiter="\t", skiprows=len(header.splitlines()) + 1)
+    assert numeric.shape == (len(rows), len(columns))
+
+
 def test_export_mixed_statuses_stored_curves_and_per_q_numbers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -671,6 +678,101 @@ def test_failed_generation_preserves_destination_and_cleans_temporary_file(
     assert tuple(tmp_path.iterdir()) == (path,)
 
 
+@pytest.mark.parametrize(
+    ("case", "components"),
+    (
+        ("no-background", ("Elastic (arb)", "L1 (arb)")),
+        ("mixed", ("Elastic (arb)", "L1 (arb)", "Background (arb)")),
+        ("needs-fit", ()),
+    ),
+)
+def test_result_data_component_columns_follow_current_fit_presence(
+    tmp_path: Path, case: str, components: tuple[str, ...]
+) -> None:
+    project, sample, _ = configured_project(q_values=(0.5, 0.75, 1.0))
+    elastic = ManualModelState(
+        energy_shift=intent(0.0),
+        elastic_area=intent(0.03),
+        lorentzians=(ManualLorentzianState(intent(0.1), intent(0.18)),),
+    )
+    background = ManualModelState(background=BackgroundModel.CONSTANT, b0=intent(1.0))
+    draft = open_manual_fit_draft(project, sample)
+    workspace = FittingWorkspaceState()
+    fits = []
+    for index, model in enumerate(
+        (background if case == "mixed" else elastic, elastic)
+    ):
+        run = run_and_adopt_manual_fit(project, draft.with_model(index, model), index)
+        assert run.snapshot is not None and run.adopted_draft is not None
+        assert run.fit_result is not None
+        fits.append(run.fit_result)
+        draft = run.adopted_draft
+        workspace = replace_current_q_result(workspace, run.snapshot, draft=draft)
+    if case == "needs-fit":
+        project = commit_fitting_selection(
+            project,
+            sample,
+            FittingSelection.uniform(
+                sample.dataset,
+                detect_edge_padding(sample.dataset),
+                lower_energy=-0.25,
+                upper_energy=0.25,
+            ),
+        )
+    item = workspace.untitled
+    assert item is not None
+    path = export_data(
+        project,
+        sample,
+        tmp_path / "result.tsv",
+        dataset_name="Synthetic",
+        workspace=workspace,
+        item=item,
+    )
+    header, columns, rows = _read(path)
+    _assert_numeric_shape(path, header, columns, rows)
+    if case == "needs-fit":
+        assert header.count("status=Needs fit;") == 2
+    per_q = (
+        "E (meV)",
+        "I (arb)",
+        "dI (arb)",
+        "Used in fit",
+        "Fit (arb)",
+        *components,
+        "Residual (arb)",
+        "Std residual",
+        "E res (meV)",
+        "I res (arb)",
+        "dI res (arb)",
+    )
+    assert columns == [f"Q{i:02d} {name}" for i in (1, 2, 3) for name in per_q]
+    for index in range(3):
+        prefix = f"Q{index + 1:02d} "
+        mask = project.fitting_selections[0].selection.retained_mask(index)
+        curve_by_column = {}
+        if case != "needs-fit" and index < len(fits):
+            evaluation = fits[index].evaluation
+            if case == "mixed" and index == 0:
+                curve_by_column["Background (arb)"] = evaluation.background
+            else:
+                curve_by_column["Elastic (arb)"] = evaluation.elastic
+                curve_by_column["L1 (arb)"] = evaluation.lorentzians[0]
+        for name in components:
+            expected = np.full(mask.shape, np.nan)
+            if name in curve_by_column:
+                expected[mask] = curve_by_column[name]
+            np.testing.assert_array_equal(
+                [float(row[prefix + name]) for row in rows], expected
+            )
+        if case == "needs-fit":
+            assert all(
+                row[prefix + name] == "NaN"
+                for row in rows
+                for name in ("Fit (arb)", "Residual (arb)", "Std residual")
+            )
+
+
 @pytest.mark.parametrize("unit", ("arb", "counts /s", "1/meV", ' x/#"s" '))
 def test_untitled_background_fit_exports_without_absent_components(
     tmp_path: Path,
@@ -699,22 +801,29 @@ def test_untitled_background_fit_exports_without_absent_components(
     )
     item = workspace.untitled
     assert item is not None
-    header, columns, rows = _read(
-        export_data(
-            project,
-            sample,
-            tmp_path / "data.tsv",
-            dataset_name="Synthetic",
-            workspace=workspace,
-            item=item,
-        )
+    data_path = export_data(
+        project,
+        sample,
+        tmp_path / "data.tsv",
+        dataset_name="Synthetic",
+        workspace=workspace,
+        item=item,
     )
+    header, columns, rows = _read(data_path)
+    _assert_numeric_shape(data_path, header, columns, rows)
     assert "#Result: Untitled" in header
     assert f"#Y Units: {unit}" in header.splitlines()
     table_unit = unit.replace("#", " ")
     assert f"Q01 I ({table_unit})" in columns
     assert f"Q01 L1 ({table_unit})" not in columns
-    assert all(row[f"Q01 Elastic ({table_unit})"] == "NaN" for row in rows)
+    assert f"Q01 Elastic ({table_unit})" not in columns
+    assert execution.fit_result is not None
+    mask = project.fitting_selections[0].selection.retained_mask(0)
+    expected = np.full(mask.shape, np.nan)
+    expected[mask] = execution.fit_result.evaluation.background
+    np.testing.assert_array_equal(
+        [float(row[f"Q01 Background ({table_unit})"]) for row in rows], expected
+    )
     assert "eisf_undefined" not in header
     header, columns, rows = _read(
         export_parameters(
