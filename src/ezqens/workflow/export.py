@@ -204,6 +204,16 @@ def _measured_columns(
     return tuple(map(float, values) for values in (energy, intensity, uncertainty))
 
 
+def _has_elastic(fit: FitResult) -> bool:
+    model = fit.fitted_model
+    return model is not None and model.elastic_area is not None
+
+
+def _has_background(fit: FitResult) -> bool:
+    model = fit.fitted_model
+    return model is not None and model.background is not BackgroundModel.NONE
+
+
 def _data_columns(
     dataset: ProjectDataset,
     project: WorkflowProject,
@@ -219,6 +229,18 @@ def _data_columns(
         except ResolutionPreparationError:
             matched_resolution = False
     lmax = _max_lorentzians(rows)
+    fits = tuple(row.current_fit for row in rows if row.current_fit is not None)
+    has_elastic = any(map(_has_elastic, fits))
+    has_background = any(map(_has_background, fits))
+    intensity = data.intensity_unit
+    fit_names = (
+        f"Fit ({intensity})",
+        *((f"Elastic ({intensity})",) if has_elastic else ()),
+        *(f"L{k} ({intensity})" for k in range(1, lmax + 1)),
+        *((f"Background ({intensity})",) if has_background else ()),
+        f"Residual ({intensity})",
+        "Std residual",
+    )
     names: list[str] = []
     columns: list[Iterable[Cell]] = []
     for i, spectrum in enumerate(data.spectra):
@@ -245,42 +267,35 @@ def _data_columns(
         )
         if not rows:
             continue
-        names.extend(
-            prefix + f
-            for f in (
-                "Used in fit",
-                f"Fit ({intensity})",
-                f"Elastic ({intensity})",
-                *(f"L{k} ({intensity})" for k in range(1, lmax + 1)),
-                f"Background ({intensity})",
-                f"Residual ({intensity})",
-                "Std residual",
-            )
-        )
+        names.extend(prefix + f for f in ("Used in fit", *fit_names))
         mask = None if selection is None else selection.retained_mask(i)
         columns.append(() if mask is None else map(int, mask))
         row = rows[i]
         fit = row.current_fit
         if fit is None:
-            columns.extend([()] * (5 + lmax))
+            columns.extend([()] * len(fit_names))
         else:
             assert row.point is not None and mask is not None
             if not np.array_equal(spectrum.energy[mask], fit.evaluation.energy):
                 raise ValueError("stored fit points do not match the retained mask")
             evaluation = fit.evaluation
             numbers = {n: identity for identity, n in row.point.lorentzian_numbers}
-            fitted = fit.fitted_model
-            assert fitted is not None
             values = (
                 evaluation.total,
-                evaluation.elastic if fitted.elastic_area is not None else None,
+                *(
+                    (evaluation.elastic if _has_elastic(fit) else None,)
+                    if has_elastic
+                    else ()
+                ),
                 *(
                     evaluation.component_curve(numbers[k]) if k in numbers else None
                     for k in range(1, lmax + 1)
                 ),
-                evaluation.background
-                if fitted.background is not BackgroundModel.NONE
-                else None,
+                *(
+                    (evaluation.background if _has_background(fit) else None,)
+                    if has_background
+                    else ()
+                ),
                 fit.raw_residuals,
                 fit.standardized_residuals,
             )
@@ -502,7 +517,10 @@ def export_data(
             "Their rows need not share the Sample energy. Residual = model - data. "
             "Std residual = (model - data) / sigma, where sigma is the exported dI "
             "at retained points, with no floor. At a non-Success Q, Used in fit = 1 "
-            "means only that the point is eligible under the current mask"
+            "means only that the point is eligible under the current mask. "
+            "Elastic, L and Background columns appear only when at least one current "
+            "fitted Q has that component; elsewhere they are NaN, and an absent "
+            "component contributes zero to Fit"
         )
     return _write(
         destination,

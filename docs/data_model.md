@@ -853,8 +853,9 @@ missing from the data file is not evidence that the qualification is absent.
   status and reduced chi-square are NaN; per-Q warnings are limited to dataset
   import warnings. The legend states that no fit result was exported.
   A Sample with a Result item adds Used in fit (1/0 from the current committed
-  retained mask, NaN without one), total Fit, Elastic, L1 through Lmax,
-  Background, Residual (model minus data), Std residual (that difference over
+  retained mask, NaN without one), total Fit, any Elastic, L1 through Lmax,
+  and Background columns present in at least one current fitted Q, Residual
+  (model minus data), Std residual (that difference over
   the exported dI at retained points, with no floor), and measured E res, I res
   and dI res.
   Elastic is the shifted, scaled prepared-Resolution profile. Each L is a
@@ -865,9 +866,11 @@ missing from the data file is not evidence that the qualification is absent.
   They are NaN without a compatible applied Resolution; no interpolation is
   used. Fit curves and residuals are copied from stored fits at their exact
   retained points only for current fitted Qs. At a non-Success Q, Used in fit
-  = 1 means only mask eligibility. Missing components, other points and Q
-  statuses have NaN in the corresponding fit columns. All columns are padded
-  with NaN to the longest physical column.
+  = 1 means only mask eligibility. A component column, when present, appears
+  in every Q group. It contains NaN where that component is absent, at points
+  outside the retained mask, and at Qs without a current fit. An absent
+  component contributes zero to Fit. All columns are padded with NaN to the
+  longest physical column.
 - **Parameter file:** Each row contains a one-based Q index, Q (1/Angstrom),
   status, local fitted parameters and statistical errors, tau and its error
   per Lorentzian, EISF and its error, and Notes. Components use the fit-time
