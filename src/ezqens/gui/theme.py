@@ -313,7 +313,7 @@ QComboBox::down-arrow {{
     width: 7px;
     height: 7px;
 }}
-#newProjectButton, #importDataButton {{
+#newProjectButton, #importDataButton, #exportButton {{
     background: {tokens.surface};
     min-height: {layout.control_height}px;
     text-align: center;

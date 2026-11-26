@@ -1,0 +1,352 @@
+"""Selection and file-destination UI for the workflow's one-file exports."""
+
+from __future__ import annotations
+
+import os
+import unicodedata
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QCheckBox,
+    QDialog,
+    QFileDialog,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QPushButton,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ezqens.gui.dialogs import confirm_dialog, show_message_dialog
+from ezqens.gui.workspace import (
+    DatasetState,
+    ProjectState,
+    result_coverage,
+    saved_result_label,
+)
+from ezqens.workflow import ResultWorkingCopy, SavedFitResult
+
+type ResultItem = SavedFitResult | ResultWorkingCopy
+
+_LAST_DIRECTORY = "export/last_directory"
+_FILE_FILTER = "Tab-separated data (*.dat)"
+
+
+@dataclass(frozen=True, eq=False)
+class ExportTarget:
+    project: ProjectState
+    dataset: DatasetState
+    item: ResultItem | None = None
+
+
+@dataclass(frozen=True)
+class ExportFile:
+    target: ExportTarget
+    parameters: bool
+
+    @property
+    def name(self) -> str:
+        dataset = _file_part(self.target.dataset.name)
+        item = self.target.item
+        if item is None:
+            return f"{dataset}_data.dat"
+        assert isinstance(item, SavedFitResult)
+        suffix = "parameters" if self.parameters else "fit"
+        return f"{dataset}_{_file_part(item.name)}_{suffix}.dat"
+
+
+def _file_part(name: str) -> str:
+    return (
+        "".join(
+            "_" if char in '/\\:*?"<>|' or unicodedata.category(char) == "Cc" else char
+            for char in name
+        ).rstrip(". ")
+        or "_"
+    )
+
+
+def plan_files(
+    targets: tuple[ExportTarget, ...], *, data: bool, parameters: bool
+) -> tuple[ExportFile, ...]:
+    return tuple(
+        ExportFile(target, parameter_file)
+        for target in targets
+        for parameter_file in (False, True)
+        if (parameters and target.item is not None if parameter_file else data)
+    )
+
+
+class ExportDialog(QDialog):
+    def __init__(
+        self,
+        parent: QWidget,
+        targets: tuple[ExportTarget, ...],
+        checked: tuple[ExportTarget, ...],
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Export")
+        self.setModal(True)
+        self.resize(560, 460)
+        self.tree = QTreeWidget()
+        self.tree.setColumnCount(2)
+        self.tree.setHeaderLabels(("Workspace", "Role / Coverage"))
+        self.tree.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.tree.header().setStretchLastSection(False)
+        self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.tree.header().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.ResizeToContents
+        )
+        projects: dict[ProjectState, QTreeWidgetItem] = {}
+        datasets: dict[DatasetState, QTreeWidgetItem] = {}
+        self.rows: list[tuple[ExportTarget, QTreeWidgetItem]] = []
+        for target in targets:
+            project, dataset, item = target.project, target.dataset, target.item
+            if project not in projects:
+                root = _checkable_row(project.name, branch=True)
+                self.tree.addTopLevelItem(root)
+                projects[project] = root
+            if dataset not in datasets:
+                branch = _checkable_row(
+                    dataset.name,
+                    dataset.dataset.role.value.title(),
+                    branch=item is not None,
+                )
+                projects[project].addChild(branch)
+                datasets[dataset] = branch
+            row = datasets[dataset]
+            if item is not None:
+                snapshot = (
+                    item.working_copy.snapshot
+                    if isinstance(item, SavedFitResult)
+                    else item.snapshot
+                )
+                assert snapshot is not None
+                fitted, counted = result_coverage(snapshot)
+                child = _checkable_row(
+                    saved_result_label(item)
+                    if isinstance(item, SavedFitResult)
+                    else "Untitled *",
+                    f"{fitted}/{counted} Q",
+                )
+                if isinstance(item, ResultWorkingCopy):
+                    font = child.font(0)
+                    font.setItalic(True)
+                    child.setFont(0, font)
+                row.addChild(child)
+                row = child
+            self.rows.append((target, row))
+        for target, row in self.rows:
+            if target in checked:
+                row.setCheckState(0, Qt.CheckState.Checked)
+        self.tree.expandAll()
+
+        self.data_checkbox = QCheckBox("Data")
+        self.parameters_checkbox = QCheckBox("Parameters")
+        self.parameters_checkbox.setToolTip("Available for Result rows only")
+        self.data_checkbox.setChecked(True)
+        self.parameters_checkbox.setChecked(True)
+        self.file_count_label = QLabel()
+        self.export_button = QPushButton("Export…")
+        self.export_button.setDefault(True)
+        self.export_button.clicked.connect(self.accept)
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        options = QHBoxLayout()
+        options.addWidget(self.data_checkbox)
+        options.addWidget(self.parameters_checkbox)
+        options.addStretch()
+        options.addWidget(self.file_count_label)
+        commands = QHBoxLayout()
+        commands.addStretch()
+        commands.addWidget(cancel)
+        commands.addWidget(self.export_button)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.tree)
+        layout.addLayout(options)
+        layout.addLayout(commands)
+        self.tree.itemChanged.connect(self._update_count)
+        self.data_checkbox.toggled.connect(self._update_count)
+        self.parameters_checkbox.toggled.connect(self._update_count)
+        self._update_count()
+
+    @property
+    def selected_targets(self) -> tuple[ExportTarget, ...]:
+        return tuple(
+            target
+            for target, row in self.rows
+            if row.checkState(0) == Qt.CheckState.Checked
+        )
+
+    def _update_count(self) -> None:
+        count = len(
+            plan_files(
+                self.selected_targets,
+                data=self.data_checkbox.isChecked(),
+                parameters=self.parameters_checkbox.isChecked(),
+            )
+        )
+        self.file_count_label.setText(f"{count} {'file' if count == 1 else 'files'}")
+        self.export_button.setEnabled(count > 0)
+
+
+def _checkable_row(
+    name: str, detail: str = "", *, branch: bool = False
+) -> QTreeWidgetItem:
+    row = QTreeWidgetItem([name, detail])
+    if branch:
+        row.setFlags(row.flags() | Qt.ItemFlag.ItemIsAutoTristate)
+    row.setCheckState(0, Qt.CheckState.Unchecked)
+    return row
+
+
+def confirm_measured_only(
+    parent: QWidget, samples: tuple[tuple[str, bool], ...]
+) -> bool:
+    if not samples:
+        return True
+    if len(samples) == 1:
+        name, has_resolution = samples[0]
+        resolution = "" if has_resolution else " and no Resolution applied"
+        message = (
+            f"{name} has no fit Result{resolution}. Only the measured data "
+            "(E, I, dI) for all Q will be exported."
+        )
+    else:
+        lines = [
+            name if has_resolution else f"{name} (no Resolution applied)"
+            for name, has_resolution in samples
+        ]
+        message = (
+            "These Samples have no fit Result. Only their measured data "
+            "(E, I, dI) for all Q will be exported:\n" + "\n".join(lines)
+        )
+    return confirm_dialog(parent, "Export Measured Data Only", message)
+
+
+def _is_available_directory(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+def choose_destinations(
+    parent: QWidget, files: tuple[ExportFile, ...], settings: QSettings
+) -> tuple[Path, ...] | None:
+    remembered = settings.value(_LAST_DIRECTORY, "", type=str)
+    source = files[0].target.dataset.source_path
+    remembered_dir = (
+        Path(remembered) if isinstance(remembered, str) and remembered else None
+    )
+    source_dir = source.absolute().parent if source is not None else None
+    default = (
+        next(
+            (
+                path
+                for path in (remembered_dir, source_dir)
+                if path is not None and _is_available_directory(path)
+            ),
+            None,
+        )
+        or Path.home()
+    )
+    paths: tuple[Path, ...]
+    if len(files) == 1:
+        chosen, _filter = QFileDialog.getSaveFileName(
+            parent, "Export", str(default / files[0].name), _FILE_FILTER
+        )
+        if not chosen:
+            return None
+        path = Path(chosen)
+        if path.suffix.casefold() != ".dat":
+            path = Path(f"{path}.dat")
+            if os.path.lexists(path) and not _confirm_replace(parent, (path,)):
+                return None
+        paths = (path,)
+    else:
+        chosen = QFileDialog.getExistingDirectory(parent, "Export", str(default))
+        if not chosen:
+            return None
+        paths = _batch_paths(Path(chosen), files)
+        existing = tuple(path for path in paths if os.path.lexists(path))
+        if existing and not _confirm_replace(parent, existing):
+            return None
+    settings.setValue(_LAST_DIRECTORY, str(paths[0].parent))
+    return paths
+
+
+def _filename_key(name: str) -> str:
+    """Compare names canonically without changing the spelling on disk."""
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
+
+
+def _batch_paths(folder: Path, files: tuple[ExportFile, ...]) -> tuple[Path, ...]:
+    used: set[str] = set()
+    paths: list[Path] = []
+    for file in files:
+        name = file.name
+        stem = name.removesuffix(".dat")
+        suffix = 2
+        key = _filename_key(name)
+        while key in used:
+            name = f"{stem}_{suffix}.dat"
+            suffix += 1
+            key = _filename_key(name)
+        used.add(key)
+        paths.append(folder / name)
+    return tuple(paths)
+
+
+def _confirm_replace(parent: QWidget, paths: tuple[Path, ...]) -> bool:
+    return confirm_dialog(
+        parent,
+        "Replace Export Files",
+        "Replace these existing files?\n" + "\n".join(path.name for path in paths),
+        accept_text="Replace",
+        destructive=True,
+    )
+
+
+def write_exports(
+    parent: QWidget,
+    files: tuple[ExportFile, ...],
+    paths: tuple[Path, ...],
+    write: Callable[[ExportFile, Path], None],
+) -> None:
+    failures: list[tuple[Path, OSError]] = []
+    QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+    try:
+        for file, path in zip(files, paths, strict=True):
+            try:
+                write(file, path)
+            except OSError as error:
+                failures.append((path, error))
+    finally:
+        QApplication.restoreOverrideCursor()
+    if not failures:
+        return
+    if len(files) == 1:
+        message = (
+            "The file was not written. Any existing file at this location is "
+            f"unchanged.\n{failures[0][1]}"
+        )
+    else:
+        message = (
+            f"{len(failures)} of {len(files)} files were not written. Any existing "
+            "files at those locations are unchanged.\n"
+            + "\n".join(f"{path.name} — {error}" for path, error in failures)
+        )
+    if any(isinstance(error, PermissionError) for _, error in failures):
+        message += (
+            "\nThe file may be open in another program (for example Excel or Origin). "
+            "Close it and try again."
+        )
+    show_message_dialog(parent, "Export Failed", message)

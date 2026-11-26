@@ -10,7 +10,7 @@ from threading import Event
 from uuid import uuid4
 
 import numpy as np
-from PySide6.QtCore import QRect, QSignalBlocker, QSize, Qt, QThread, QTimer
+from PySide6.QtCore import QRect, QSettings, QSignalBlocker, QSize, Qt, QThread, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -65,6 +65,16 @@ from ezqens.gui.dialogs import (
     confirm_dialog,
     show_message_dialog,
 )
+from ezqens.gui.export_gui import (
+    ExportDialog,
+    ExportFile,
+    ExportTarget,
+    ResultItem,
+    choose_destinations,
+    confirm_measured_only,
+    plan_files,
+    write_exports,
+)
 from ezqens.gui.icons import IconName, apply_disclosure_icon, load_icon
 from ezqens.gui.manual_fit import ManualFitEditor, ManualFitLifecycle
 from ezqens.gui.manual_fit_all_q import (
@@ -107,6 +117,7 @@ from ezqens.workflow import (
     ProjectDataset,
     ResultDisplayStatus,
     ResultSnapshot,
+    ResultWorkingCopy,
     SavedFitResult,
     SingleQAutoFitOutcome,
     WorkflowDiagnostic,
@@ -129,6 +140,8 @@ from ezqens.workflow import (
     create_project,
     derive_result_in_context,
     draft_edit_items,
+    export_data,
+    export_parameters,
     fresh_analysis,
     join_center_group,
     join_parameter_tie,
@@ -457,8 +470,13 @@ class MainWindow(QMainWindow):
             )
         self._active_manual_session.execution_diagnostics = diagnostics
 
-    def __init__(self) -> None:
+    def __init__(self, *, export_settings: QSettings | None = None) -> None:
         super().__init__()
+        self._export_settings = (
+            export_settings
+            if export_settings is not None
+            else QSettings("ezQENS", "ezQENS")
+        )
         self.parameter_viewer: ParameterViewer | None = None
         self._parameter_viewer_key: tuple[object, ...] | None = None
         self.setObjectName("mainWindow")
@@ -518,6 +536,10 @@ class MainWindow(QMainWindow):
         self.workspace.set_fitting_started_resolver(self._dataset_fitting_started)
         self.workspace.set_saved_results_resolver(self._workspace_saved_results)
         self.workspace.set_active_result_resolver(self._workspace_active_result)
+        self.workspace.set_export_resolvers(
+            self._export_allowed,
+            lambda project, dataset: bool(self._export_result_items(project, dataset)),
+        )
         self.inspector = self._build_inspector()
         self._create_actions()
         self.central_workspace = self._build_central_workspace()
@@ -542,6 +564,10 @@ class MainWindow(QMainWindow):
         self.workspace.project_renamed.connect(self._on_project_renamed)
         self.workspace.import_files_requested.connect(self._prompt_import_files)
         self.workspace.import_folder_requested.connect(self._prompt_import_folder)
+        self.workspace.export_requested.connect(self.show_export)
+        self.workspace.export_rows_requested.connect(self._export_workspace_rows)
+        self.workspace.dataset_analysis_changed.connect(self._sync_export_actions)
+        self.workspace.dataset_analysis_changed.connect(self._refresh_parameter_viewer)
         self.workspace.dataset_open_requested.connect(self._open_workspace_dataset)
         self.workspace.dataset_fresh_requested.connect(self._fresh_workspace_dataset)
         self.workspace.saved_result_open_requested.connect(self._open_saved_result)
@@ -719,6 +745,11 @@ class MainWindow(QMainWindow):
         self.import_data_action.setEnabled(False)
         self.import_data_action.triggered.connect(self._prompt_import_files)
 
+        self.export_action = QAction("Export…", self)
+        self.export_action.setShortcut("Ctrl+E")
+        self.export_action.setEnabled(False)
+        self.export_action.triggered.connect(self.show_export)
+
         self.edit_mask_action = QAction("Edit Mask…", self)
         self.edit_mask_action.setEnabled(False)
         self.edit_mask_action.triggered.connect(
@@ -796,6 +827,7 @@ class MainWindow(QMainWindow):
         assert file_menu is not None
         file_menu.addAction(self.new_project_action)
         file_menu.addAction(self.import_data_action)
+        file_menu.addAction(self.export_action)
         file_menu.addSeparator()
         file_menu.addAction(self.quit_action)
 
@@ -1965,6 +1997,7 @@ class MainWindow(QMainWindow):
                 dialog, owner, draft, action, selections
             )
         )
+        dialog.running_changed.connect(self._sync_export_actions)
         return dialog
 
     def _finalize_auto_fit(
@@ -2735,6 +2768,7 @@ class MainWindow(QMainWindow):
         if self._fit_all_q_thread is thread:
             self._fit_all_q_thread = None
             self._fit_all_q_worker = None
+            self._sync_export_actions()
             if self._fit_all_q_close_pending:
                 anchor = self._fit_all_q_anchor_group
                 self._fit_all_q_cancel_event = None
@@ -2902,7 +2936,8 @@ class MainWindow(QMainWindow):
         if quitting:
             message += (
                 "\n\nezQENS does not yet save projects to disk. All Results, "
-                "including saved Results, are discarded on quit."
+                "including saved Results, are discarded on quit. "
+                "Use Export to keep data, fits and parameters as files."
             )
         message += "\nUnfitted Untitled setups cannot be saved and will be discarded."
         choice = choose_dialog(
@@ -2918,11 +2953,29 @@ class MainWindow(QMainWindow):
         )
         if choice != "save":
             return choice == "discard"
+        try:
+            return (
+                self._save_result_items(
+                    {
+                        session: unsaved_result_items(session.result_workspace)
+                        for session in sessions
+                    }
+                )
+                is not None
+            )
+        except ValueError as error:
+            show_message_dialog(self, "Save All", str(error))
+            return False
+
+    def _save_result_items(
+        self, selected: dict[ManualFitSession, tuple[ResultItem, ...]]
+    ) -> dict[int, SavedFitResult] | None:
+        """Save selected working copies atomically, without opening saved entries."""
+
         untitled_sessions = tuple(
             session
-            for session in sessions
-            if session.result_workspace.untitled is not None
-            and session.result_workspace.untitled.has_result
+            for session, items in selected.items()
+            if any(item is session.result_workspace.untitled for item in items)
         )
         names: tuple[str, ...] = ()
         if untitled_sessions:
@@ -2934,49 +2987,54 @@ class MainWindow(QMainWindow):
                 self,
             )
             if naming.exec() != QDialog.DialogCode.Accepted:
-                return False
+                return None
             names = naming.names
             if not all(name.strip() for name in names):
-                return False
+                return None
+        if self._fit_all_q_mutation_blocked():
+            return None
         updates: list[tuple[ManualFitSession, FittingWorkspaceState]] = []
-        try:
-            for session in sessions:
-                workspace = session.result_workspace
-                if session in untitled_sessions:
-                    workspace = save_current_result_as(
-                        workspace, names[untitled_sessions.index(session)].strip()
-                    )
-                active_index = workspace.current_saved_result_index
-                active_item, untitled = workspace.active_item, workspace.untitled
-                modified_indices = tuple(
-                    index
-                    for index, entry in enumerate(workspace.saved_results)
-                    if entry.modified_copy is not None
+        replacements: dict[int, SavedFitResult] = {}
+        for session, items in selected.items():
+            if not items:
+                continue
+            workspace = session.result_workspace
+            pending = unsaved_result_items(workspace)
+            if not all(any(item is current for current in pending) for item in items):
+                return None
+            if session in untitled_sessions:
+                old = workspace.untitled
+                assert old is not None
+                workspace = save_current_result_as(
+                    workspace, names[untitled_sessions.index(session)].strip()
                 )
-                for index in modified_indices:
-                    entry = workspace.saved_results[index]
-                    # Save the entry's existing working copy, without loading its
-                    # historical Q topology into the current Dataset/editor.
-                    workspace = save_current_result(
-                        replace(workspace, active_item=entry, untitled=None)
-                    )
-                workspace = replace(
-                    workspace,
-                    active_item=(
-                        workspace.saved_results[active_index]
-                        if active_index is not None
-                        else active_item
-                    ),
-                    untitled=untitled,
+                replacements[id(old)] = workspace.saved_results[-1]
+            active_index = workspace.current_saved_result_index
+            active_item, untitled = workspace.active_item, workspace.untitled
+            for index, entry in enumerate(workspace.saved_results):
+                if entry.modified_copy is None or not any(entry is i for i in items):
+                    continue
+                # Save without loading historical Q topology into the editor.
+                workspace = save_current_result(
+                    replace(workspace, active_item=entry, untitled=None)
                 )
-                updates.append((session, workspace))
-        except ValueError as error:
-            show_message_dialog(self, "Save All", str(error))
-            return False
+                replacements[id(entry)] = workspace.saved_results[index]
+            workspace = replace(
+                workspace,
+                active_item=(
+                    workspace.saved_results[active_index]
+                    if active_index is not None
+                    else active_item
+                ),
+                untitled=untitled,
+            )
+            updates.append((session, workspace))
+        # Publish all saves before updating any dependent GUI presentation.
         for session, workspace in updates:
             session.result_workspace = workspace
+        for session, _ in updates:
             self.workspace.refresh_dataset_analysis(session.owner[0])
-        return True
+        return replacements
 
     def _default_result_view(self, session: ManualFitSession) -> None:
         workspace = session.result_workspace
@@ -3556,6 +3614,7 @@ class MainWindow(QMainWindow):
         self._refresh_parameter_viewer()
 
     def _refresh_manual_fit(self) -> None:
+        self._sync_export_actions()
         session = self._active_manual_session
         if (
             session is None
@@ -3718,6 +3777,9 @@ class MainWindow(QMainWindow):
     def show_parameter_viewer(self) -> None:
         if self.parameter_viewer is None:
             self.parameter_viewer = ParameterViewer(self)
+            self.parameter_viewer.export_parameters_requested.connect(
+                self._export_viewer_parameters
+            )
         if not self.parameter_viewer.isVisible():
             self._parameter_viewer_key = None
         self.parameter_viewer.show()
@@ -3748,8 +3810,10 @@ class MainWindow(QMainWindow):
         ):
             if view.derived is not None:
                 view.set_result(None, {}, (), 0, "No Result open")
+            view.export_parameters_button.setEnabled(False)
             self._parameter_viewer_key = None
             return
+        view.export_parameters_button.setEnabled(self._export_allowed())
         entry = session.result_workspace.associated_saved_result
         title = f"{dataset.name} · {entry.name if entry is not None else 'Untitled'}"
         workflow = self._workflow_project_for(project)
@@ -3954,6 +4018,7 @@ class MainWindow(QMainWindow):
             if owner[0] is project:
                 self._sample_view_sessions.pop(owner)
         self.workspace.remove_project(project)
+        self._sync_export_actions()
         return True
 
     def remove_dataset(
@@ -4011,6 +4076,7 @@ class MainWindow(QMainWindow):
             if session.owner != removed_owner:
                 self._invalidate_manual_session(session)
         self.workspace.remove_dataset(project, dataset)
+        self._sync_export_actions()
         if manual_context_affected and not removing_open_dataset:
             self._refresh_inspector_context()
             self._refresh_manual_fit()
@@ -4338,6 +4404,7 @@ class MainWindow(QMainWindow):
         self._set_mask_operation("exclude", True)
         self.mask_task_bar.show()
         self._sync_mask_controls()
+        self._sync_export_actions()
 
     def save_mask_task(self) -> bool:
         """Commit the current local draft into in-memory project state."""
@@ -4433,6 +4500,7 @@ class MainWindow(QMainWindow):
         self.mask_task_bar.hide()
         self._sync_mask_controls()
         self._refresh_manual_result_actions()
+        self._sync_export_actions()
 
     def rerun_auto_mask(self, confirmed: bool = False) -> bool:
         """Replace the proposal after confirmation clears manual edits."""
@@ -4569,6 +4637,7 @@ class MainWindow(QMainWindow):
         )
         self.auto_fit_button.setEnabled(auto_available and not context_locked)
         self.auto_fit_button.setToolTip(auto_tooltip)
+        self._sync_export_actions()
 
     def _set_mask_tool(self, tool: str, enabled: bool) -> None:
         if self._fit_all_q_mutation_blocked() or self._mask_draft is None:
@@ -4912,6 +4981,269 @@ class MainWindow(QMainWindow):
             self.inspector_resolution_button.setText("Replace Resolution…")
         self._sync_inspector_context_visibility()
 
+    def _export_allowed(self) -> bool:
+        return (
+            self._mask_draft is None
+            and not self._fit_all_q_mutation_blocked()
+            and self._fit_all_q_thread is None
+            and not any(
+                dialog.is_running
+                for dialog in self.findChildren(AutoFitCandidateDialog)
+            )
+        )
+
+    def _export_result_items(
+        self, project: ProjectState, dataset: DatasetState
+    ) -> tuple[ResultItem, ...]:
+        if dataset.dataset.role is not SpectrumRole.SAMPLE:
+            return ()
+        session = self._manual_sessions.get((project, dataset.workflow_dataset_id))
+        if session is None:
+            return ()
+        workspace = session.result_workspace
+        untitled = workspace.untitled
+        return (
+            *sorted(workspace.saved_results, key=lambda entry: not entry.best),
+            *(
+                (untitled,)
+                if untitled is not None
+                and untitled.snapshot is not None
+                and untitled.snapshot.result.fitted_count > 0
+                else ()
+            ),
+        )
+
+    def _has_exportable_results(self) -> bool:
+        return any(
+            self._export_result_items(project, dataset)
+            for project in self.workspace.projects
+            for dataset in project.datasets
+        )
+
+    def _sync_export_actions(self) -> None:
+        allowed = self._export_allowed()
+        available = self._has_exportable_results()
+        self.workspace.export_button.setVisible(available)
+        self.workspace.export_button.setEnabled(available and allowed)
+        self.export_action.setEnabled(available and allowed)
+        view = self.parameter_viewer
+        if view is not None:
+            view.export_parameters_button.setEnabled(
+                allowed and view.derived is not None
+            )
+
+    def _export_dataset_targets(
+        self, project: ProjectState, datasets: Iterable[DatasetState]
+    ) -> tuple[ExportTarget, ...]:
+        return tuple(
+            ExportTarget(project, dataset, item)
+            for dataset in datasets
+            for item in self._export_result_items(project, dataset) or (None,)
+        )
+
+    def show_export(self) -> None:
+        if not self._export_allowed() or not self._has_exportable_results():
+            return
+        targets = tuple(
+            target
+            for project in self.workspace.projects
+            for target in self._export_dataset_targets(project, project.datasets)
+        )
+        selected = self.workspace.selected_saved_results()
+        if selected:
+            checked = tuple(
+                target
+                for target in targets
+                if any(
+                    project is target.project
+                    and dataset is target.dataset
+                    and entry is target.item
+                    for project, dataset, entry in selected
+                )
+            )
+        else:
+            checked = tuple(
+                target
+                for target in targets
+                if target.project is self._open_project
+                and target.dataset is self._open_dataset
+                and isinstance(target.item, ResultWorkingCopy)
+            )
+        dialog = ExportDialog(self, targets, checked)
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self._run_export(
+                    self,
+                    dialog.selected_targets,
+                    data=dialog.data_checkbox.isChecked(),
+                    parameters=dialog.parameters_checkbox.isChecked(),
+                )
+        finally:
+            dialog.deleteLater()
+
+    def _export_workspace_rows(
+        self,
+        project: ProjectState,
+        datasets: tuple[DatasetState, ...],
+        entries: tuple[SavedFitResult, ...],
+        parameters: bool,
+    ) -> None:
+        targets = (
+            tuple(ExportTarget(project, datasets[0], entry) for entry in entries)
+            if entries
+            else self._export_dataset_targets(project, datasets)
+        )
+        self._run_export(self, targets, data=not parameters, parameters=parameters)
+
+    def _export_viewer_parameters(self) -> None:
+        view, project, dataset = (
+            self.parameter_viewer,
+            self._open_project,
+            self._open_dataset,
+        )
+        if view is None or view.derived is None or project is None or dataset is None:
+            return
+        session = self._manual_sessions.get((project, dataset.workflow_dataset_id))
+        if session is not None and session.result_workspace.active_item is not None:
+            self._run_export(
+                view,
+                (ExportTarget(project, dataset, session.result_workspace.active_item),),
+                data=False,
+                parameters=True,
+            )
+
+    def _export_selection_is_current(self, targets: Iterable[ExportTarget]) -> bool:
+        projects = self.workspace.projects
+        for target in targets:
+            project, dataset, item = target.project, target.dataset, target.item
+            if project not in projects or dataset not in project.datasets:
+                return False
+            items = self._export_result_items(project, dataset)
+            if (item is None and items) or (
+                item is not None and not any(item is result for result in items)
+            ):
+                return False
+        return True
+
+    def _run_export(
+        self,
+        parent: QWidget,
+        targets: tuple[ExportTarget, ...],
+        *,
+        data: bool,
+        parameters: bool,
+    ) -> None:
+        if not self._export_allowed():
+            return
+        files = plan_files(targets, data=data, parameters=parameters)
+        # No destination or save prompt for a stale Workspace context-menu action.
+        targets = tuple(target for target in targets if data or target.item is not None)
+        if not files or not self._export_selection_is_current(targets):
+            return
+        pending: dict[ManualFitSession, tuple[ResultItem, ...]] = {}
+        lines: list[str] = []
+        for target in targets:
+            item = target.item
+            if item is None or (
+                isinstance(item, SavedFitResult) and item.modified_copy is None
+            ):
+                continue
+            session = self._manual_sessions[
+                (target.project, target.dataset.workflow_dataset_id)
+            ]
+            pending[session] = (*pending.get(session, ()), item)
+            label = f"{item.name} *" if isinstance(item, SavedFitResult) else "Untitled"
+            lines.append(f"{target.dataset.name} · {label}")
+        if pending:
+            if (
+                not confirm_dialog(
+                    parent,
+                    "Unsaved Results",
+                    "Exports use saved Results. Save these Results before exporting?\n"
+                    + "\n".join(lines),
+                    accept_text="Save and Export",
+                )
+                or not self._export_allowed()
+            ):
+                return
+            replacements = self._save_result_items(pending)
+            if replacements is None:
+                return
+            targets = tuple(
+                replace(target, item=replacements[id(target.item)])
+                if id(target.item) in replacements
+                else target
+                for target in targets
+            )
+            files = plan_files(targets, data=data, parameters=parameters)
+            self._refresh_manual_fit()
+
+        if not self._export_allowed() or not self._export_selection_is_current(targets):
+            return
+        measured = tuple(
+            (target.dataset.name, self._export_resolution(target) is not None)
+            for target in targets
+            if target.item is None
+            and target.dataset.dataset.role is SpectrumRole.SAMPLE
+        )
+        if not confirm_measured_only(parent, measured):
+            return
+        paths = choose_destinations(parent, files, self._export_settings)
+        if (
+            paths is not None
+            and self._export_allowed()
+            and self._export_selection_is_current(targets)
+        ):
+            write_exports(parent, files, paths, self._write_export)
+
+    def _export_resolution(self, target: ExportTarget) -> ProjectDataset | None:
+        workflow = self._workflow_project_for(target.project)
+        return applied_resolution(
+            workflow, self._workflow_dataset(workflow, target.dataset)
+        )
+
+    def _write_export(self, file: ExportFile, path: Path) -> None:
+        target = file.target
+        workflow = self._workflow_project_for(target.project)
+        dataset = self._workflow_dataset(workflow, target.dataset)
+        resolution = (
+            applied_resolution(workflow, dataset)
+            if dataset.dataset.role is SpectrumRole.SAMPLE
+            else None
+        )
+        resolution_name = next(
+            (
+                entry.name
+                for entry in target.project.datasets
+                if resolution is not None
+                and entry.workflow_dataset_id == resolution.dataset_id
+            ),
+            None,
+        )
+        if target.item is None:
+            export_data(
+                workflow,
+                dataset,
+                path,
+                dataset_name=target.dataset.name,
+                resolution_name=resolution_name,
+            )
+            return
+        assert isinstance(target.item, SavedFitResult)
+        workspace = self._manual_sessions[
+            (target.project, target.dataset.workflow_dataset_id)
+        ].result_workspace
+        writer = export_parameters if file.parameters else export_data
+        writer(
+            workflow,
+            dataset,
+            path,
+            dataset_name=target.dataset.name,
+            resolution_name=resolution_name,
+            workspace=workspace,
+            item=target.item,
+        )
+
     def _prompt_import_files(self) -> None:
         """Choose candidate Data or standalone Q Method files for a Project."""
 
@@ -5181,6 +5513,7 @@ class MainWindow(QMainWindow):
         elif manual_context_affected:
             self._refresh_inspector_context()
             self._refresh_manual_fit()
+        self._sync_export_actions()
 
     def _on_dataset_added(
         self,

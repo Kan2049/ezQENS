@@ -263,16 +263,24 @@ def test_context_menu_keeps_selection_or_reduces_without_loading(
     assert session.result_workspace is before
 
     def multiple(menu: QMenu) -> None:
-        assert [action.text() for action in menu.actions()] == ["Delete 2 Results"]
+        assert [action.text() for action in menu.actions()] == [
+            "Delete 2 Results",
+            "Export Data…",
+            "Export Parameters…",
+        ]
         assert _selected(state) == {id(a), id(b)}
 
     _context(state, b, multiple)
 
     def single(menu: QMenu) -> None:
-        assert [action.text() for action in menu.actions()] == [
+        assert [
+            action.text() for action in menu.actions() if not action.isSeparator()
+        ] == [
             "Rename…",
             "Mark as Best",
             "Delete Result",
+            "Export Data…",
+            "Export Parameters…",
         ]
         assert _selected(state) == {id(c)}
 

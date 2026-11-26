@@ -327,6 +327,7 @@ class AutoFitCandidateDialog(QDialog):
     """Compare AutoFit candidates and retain explicitly selected Q branches."""
 
     finalization_requested = Signal(str, object)
+    running_changed = Signal()
 
     def __init__(
         self,
@@ -1851,6 +1852,7 @@ class AutoFitCandidateDialog(QDialog):
         if not pending:
             return False
         self._running = True
+        self.running_changed.emit()
         self._run_candidates = pending
         self._run_result = None
         self._run_error = None
@@ -1954,6 +1956,7 @@ class AutoFitCandidateDialog(QDialog):
         self._running = False
         self._worker = None
         self._worker_thread = None
+        self.running_changed.emit()
         self._cancel_event = None
         self._active_run_generation = None
         self._live_processed_groups.clear()

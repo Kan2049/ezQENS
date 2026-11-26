@@ -7,7 +7,7 @@ from matplotlib.axes import Axes
 from matplotlib.backend_bases import MouseButton, MouseEvent
 from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QActionGroup, QCloseEvent, QKeyEvent
 from PySide6.QtWidgets import (
     QDialog,
@@ -45,6 +45,8 @@ from ezqens.workflow import NumberingMark, ResultDisplayStatus
 class ParameterViewer(QDialog):
     """One owned view with explicit panel scales and retained user limits."""
 
+    export_parameters_requested = Signal()
+
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         self.setObjectName("parameterViewer")
@@ -70,6 +72,13 @@ class ParameterViewer(QDialog):
         self.add_button.setMenu(self.add_menu)
         self.controls.addWidget(self.add_button)
         self.controls.addStretch()
+        self.export_parameters_button = QToolButton()
+        self.export_parameters_button.setText("Export Parameters…")
+        self.export_parameters_button.setEnabled(False)
+        self.export_parameters_button.clicked.connect(
+            self.export_parameters_requested.emit
+        )
+        self.controls.addWidget(self.export_parameters_button)
         self.message = QLabel("No Result open")
         self.canvas = ScientificCanvas()
         self._panel_minimum_width = self.canvas.minimumWidth()

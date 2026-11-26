@@ -72,7 +72,7 @@ from ezqens.gui.masking import (
     rebind_auto_mask_state,
 )
 from ezqens.gui.theme import DEFAULT_LAYOUT_TOKENS
-from ezqens.workflow import SavedFitResult
+from ezqens.workflow import ResultSnapshot, SavedFitResult
 
 PROJECT_INDEX_ROLE = Qt.ItemDataRole.UserRole
 ITEM_KIND_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -261,27 +261,35 @@ class WorkspaceTree(QTreeWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._result_selection_anchor = QPersistentModelIndex()
-        self._result_selection_press = False
+        self._selection_anchor = QPersistentModelIndex()
+        self._handled_selection_press = False
 
-    def select_result_for_menu(self, item: QTreeWidgetItem) -> None:
-        """Keep a selected Result range, or select just the context-menu row."""
+    def select_object_for_menu(self, item: QTreeWidgetItem) -> None:
+        """Keep a selected range, or select just the context-menu row."""
 
-        if not item.isSelected():
+        if not item.isSelected() or not self._same_selection_scope(item):
             self.clearSelection()
             item.setSelected(True)
-            self._result_selection_anchor = QPersistentModelIndex(
-                self.indexFromItem(item)
-            )
+            self._selection_anchor = QPersistentModelIndex(self.indexFromItem(item))
         self.setCurrentItem(item, 0, QItemSelectionModel.SelectionFlag.NoUpdate)
+
+    def _same_selection_scope(self, item: QTreeWidgetItem) -> bool:
+        return all(
+            row.parent() is item.parent()
+            and row.data(0, ITEM_KIND_ROLE) == item.data(0, ITEM_KIND_ROLE)
+            for row in self.selectedItems()
+        )
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         item = self.itemAt(event.position().toPoint())
-        self._result_selection_press = False
-        if item is not None and item.data(0, ITEM_KIND_ROLE) == "saved_result":
+        self._handled_selection_press = False
+        if item is not None and item.data(0, ITEM_KIND_ROLE) in {
+            "dataset",
+            "saved_result",
+        }:
             if event.button() is Qt.MouseButton.RightButton:
-                self.select_result_for_menu(item)
-                self._result_selection_press = True
+                self.select_object_for_menu(item)
+                self._handled_selection_press = True
                 event.accept()
                 return
             if event.button() is Qt.MouseButton.LeftButton:
@@ -291,29 +299,27 @@ class WorkspaceTree(QTreeWidget):
                     | Qt.KeyboardModifier.MetaModifier
                     | Qt.KeyboardModifier.ShiftModifier
                 ):
-                    self._select_result_range(item, modifiers)
-                    self._result_selection_press = True
+                    self._select_object_range(item, modifiers)
+                    self._handled_selection_press = True
                     self.setFocus()
                     event.accept()
                     return
-                self._result_selection_anchor = QPersistentModelIndex(
-                    self.indexFromItem(item)
-                )
+                self._selection_anchor = QPersistentModelIndex(self.indexFromItem(item))
         else:
-            self._result_selection_anchor = QPersistentModelIndex()
+            self._selection_anchor = QPersistentModelIndex()
         super().mousePressEvent(event)
 
-    def _select_result_range(
+    def _select_object_range(
         self, item: QTreeWidgetItem, modifiers: Qt.KeyboardModifier
     ) -> None:
-        """Select within one Dataset, without emitting a load/click request."""
+        """Select sibling Datasets or Results without emitting a load request."""
 
         parent = item.parent()
         assert parent is not None
-        if any(row.parent() is not parent for row in self.selectedItems()):
+        if not self._same_selection_scope(item):
             self.clearSelection()
-            self._result_selection_anchor = QPersistentModelIndex()
-        anchor_index = self._result_selection_anchor
+            self._selection_anchor = QPersistentModelIndex()
+        anchor_index = self._selection_anchor
         model = anchor_index.model()
         anchor = (
             None
@@ -343,14 +349,12 @@ class WorkspaceTree(QTreeWidget):
                 item.setSelected(True)
             else:
                 item.setSelected(not item.isSelected())
-            self._result_selection_anchor = QPersistentModelIndex(
-                self.indexFromItem(item)
-            )
+            self._selection_anchor = QPersistentModelIndex(self.indexFromItem(item))
         self.setCurrentItem(item, 0, QItemSelectionModel.SelectionFlag.NoUpdate)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
-        if self._result_selection_press:
-            self._result_selection_press = False
+        if self._handled_selection_press:
+            self._handled_selection_press = False
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -359,7 +363,7 @@ class WorkspaceTree(QTreeWidget):
         item = self.itemAt(event.position().toPoint())
         if (
             item is not None
-            and item.data(0, ITEM_KIND_ROLE) == "saved_result"
+            and item.data(0, ITEM_KIND_ROLE) in {"dataset", "saved_result"}
             and event.modifiers()
             & (
                 Qt.KeyboardModifier.ControlModifier
@@ -367,7 +371,7 @@ class WorkspaceTree(QTreeWidget):
                 | Qt.KeyboardModifier.ShiftModifier
             )
         ):
-            self._result_selection_press = True
+            self._handled_selection_press = True
             event.accept()
             return
         super().mouseDoubleClickEvent(event)
@@ -562,6 +566,9 @@ class WorkspaceSidebar(QWidget):
     project_renamed = Signal(object)
     import_files_requested = Signal()
     import_folder_requested = Signal()
+    export_requested = Signal()
+    export_rows_requested = Signal(object, object, object, bool)
+    dataset_analysis_changed = Signal()
     dataset_open_requested = Signal(object, object)
     saved_result_open_requested = Signal(object, object, object)
     saved_result_delete_requested = Signal(object, object, object)
@@ -621,6 +628,10 @@ class WorkspaceSidebar(QWidget):
         self._active_result_resolver: (
             Callable[[ProjectState, DatasetState], SavedFitResult | None] | None
         ) = None
+        self._can_export: Callable[[], bool] = lambda: False
+        self._has_export_results: Callable[[ProjectState, DatasetState], bool] = (
+            lambda _project, _dataset: False
+        )
 
         title = QLabel("ezQENS")
         title.setObjectName("workspaceTitle")
@@ -657,6 +668,15 @@ class WorkspaceSidebar(QWidget):
         folder_action.triggered.connect(self.import_folder_requested.emit)
         self.import_data_button.setMenu(import_menu)
         self.import_data_button.hide()
+
+        self.export_button = CenteredActionButton("Export")
+        self.export_button.setObjectName("exportButton")
+        self.export_button.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        self.export_button.setToolTip("Export data, fits and parameters")
+        self.export_button.clicked.connect(self.export_requested.emit)
+        self.export_button.hide()
 
         command_row = QHBoxLayout()
         command_row.setContentsMargins(0, 0, 0, 0)
@@ -702,8 +722,13 @@ class WorkspaceSidebar(QWidget):
         layout.addWidget(title)
         layout.addLayout(command_row)
         layout.addWidget(self.tree, 1)
+        layout.addWidget(self.export_button)
         self._layout = layout
-        for control in (self.new_project_button, self.import_data_button):
+        for control in (
+            self.new_project_button,
+            self.import_data_button,
+            self.export_button,
+        ):
             control.setMinimumHeight(DEFAULT_LAYOUT_TOKENS.control_height)
             control.setIconSize(
                 QSize(
@@ -1081,6 +1106,33 @@ class WorkspaceSidebar(QWidget):
         """Refresh only the presentation derived for one Project's Data rows."""
 
         self._rebuild_dataset_items(self._project_index(project))
+        self.dataset_analysis_changed.emit()
+
+    def set_export_resolvers(
+        self,
+        can_export: Callable[[], bool],
+        has_results: Callable[[ProjectState, DatasetState], bool],
+    ) -> None:
+        self._can_export = can_export
+        self._has_export_results = has_results
+
+    def selected_saved_results(
+        self,
+    ) -> tuple[tuple[ProjectState, DatasetState, SavedFitResult], ...]:
+        selected = []
+        for row in self.tree.selectedItems():
+            if row.data(0, ITEM_KIND_ROLE) != "saved_result":
+                continue
+            project = self._project_for_item(row)
+            dataset = self._dataset_for_item(row.parent())
+            entry = row.data(0, SAVED_RESULT_ENTRY_ROLE)
+            if (
+                project is not None
+                and dataset is not None
+                and isinstance(entry, SavedFitResult)
+            ):
+                selected.append((project, dataset, entry))
+        return tuple(selected)
 
     def set_active_result_resolver(
         self, resolver: Callable[[ProjectState, DatasetState], SavedFitResult | None]
@@ -1337,7 +1389,7 @@ class WorkspaceSidebar(QWidget):
             entry = item.data(0, SAVED_RESULT_ENTRY_ROLE)
             if dataset is None or not isinstance(entry, SavedFitResult):
                 return None
-            self.tree.select_result_for_menu(item)
+            self.tree.select_object_for_menu(item)
             project = self._projects[project_index]
             menu = QMenu(self)
             entries = tuple(
@@ -1356,6 +1408,7 @@ class WorkspaceSidebar(QWidget):
                         project, dataset, entries
                     )
                 )
+                self._add_export_actions(menu, project, (dataset,), entries)
                 return menu
             rename = menu.addAction("Rename…")
             rename.triggered.connect(
@@ -1376,16 +1429,26 @@ class WorkspaceSidebar(QWidget):
             action.triggered.connect(
                 lambda: self.saved_result_delete_requested.emit(project, dataset, entry)
             )
+            menu.addSeparator()
+            self._add_export_actions(menu, project, (dataset,), (entry,))
             return menu
         if item_kind != "dataset":
             return None
         dataset_index = item.data(0, DATASET_INDEX_ROLE)
         if not isinstance(dataset_index, int):
             return None
-        self.tree.setCurrentItem(item)
+        self.tree.select_object_for_menu(item)
         project = self._projects[project_index]
         dataset = project.datasets[dataset_index]
         menu = QMenu(self)
+        selected = tuple(
+            state
+            for row in self.tree.selectedItems()
+            if (state := self._dataset_for_item(row)) is not None
+        )
+        if len(selected) > 1:
+            self._add_export_actions(menu, project, selected)
+            return menu
         rename_action = menu.addAction("Rename")
         rename_action.triggered.connect(
             lambda: self._prompt_dataset_rename(project, dataset),
@@ -1440,7 +1503,39 @@ class WorkspaceSidebar(QWidget):
         menu.addSeparator()
         remove_action = menu.addAction("Remove from Project")
         remove_action.triggered.connect(lambda: self._request_item_removal(item))
+        menu.addSeparator()
+        self._add_export_actions(menu, project, (dataset,))
         return menu
+
+    def _add_export_actions(
+        self,
+        menu: QMenu,
+        project: ProjectState,
+        datasets: tuple[DatasetState, ...],
+        entries: tuple[SavedFitResult, ...] = (),
+    ) -> None:
+        data = menu.addAction("Export Data…")
+        resolution_only = (
+            len(datasets) == 1 and datasets[0].dataset.role is SpectrumRole.RESOLUTION
+        )
+        allowed = self._can_export() and not (entries and resolution_only)
+        data.setEnabled(allowed)
+        data.triggered.connect(
+            lambda: self.export_rows_requested.emit(project, datasets, entries, False)
+        )
+        if not entries and resolution_only:
+            return
+        parameters = menu.addAction("Export Parameters…")
+        parameters.setEnabled(
+            allowed
+            and (
+                bool(entries)
+                or any(self._has_export_results(project, d) for d in datasets)
+            )
+        )
+        parameters.triggered.connect(
+            lambda: self.export_rows_requested.emit(project, datasets, entries, True)
+        )
 
     def _request_result_removal(self, rows: tuple[QTreeWidgetItem, ...]) -> None:
         """Use the context-menu commands for one Dataset's Result selection."""
@@ -1633,9 +1728,10 @@ class WorkspaceSidebar(QWidget):
             if selected_result is not None and current_item is not None
             else None
         )
-        anchor = self.tree._result_selection_anchor
+        anchor = self.tree._selection_anchor
         restore_anchor = anchor.data(PROJECT_INDEX_ROLE) == project_index
-        anchor_entry = anchor.data(SAVED_RESULT_ENTRY_ROLE) if restore_anchor else None
+        anchor_entry = anchor.data(SAVED_RESULT_ENTRY_ROLE)
+        anchor_dataset = anchor.data(DATASET_ID_ROLE)
         data_item.takeChildren()
         for dataset_index, dataset in enumerate(project.datasets):
             item = rows[dataset_index]
@@ -1656,8 +1752,15 @@ class WorkspaceSidebar(QWidget):
                         self.tree.setCurrentItem(child)
                         break
         if restore_anchor:
-            self.tree._result_selection_anchor = QPersistentModelIndex()
+            self.tree._selection_anchor = QPersistentModelIndex()
             for item in rows:
+                if item.data(0, DATASET_ID_ROLE) != anchor_dataset:
+                    continue
+                if anchor_entry is None:
+                    self.tree._selection_anchor = QPersistentModelIndex(
+                        self.tree.indexFromItem(item)
+                    )
+                    break
                 for index in range(item.childCount()):
                     child = item.child(index)
                     if (
@@ -1665,7 +1768,7 @@ class WorkspaceSidebar(QWidget):
                         and anchor_entry is not None
                         and child.data(0, SAVED_RESULT_ENTRY_ROLE) is anchor_entry
                     ):
-                        self.tree._result_selection_anchor = QPersistentModelIndex(
+                        self.tree._selection_anchor = QPersistentModelIndex(
                             self.tree.indexFromItem(child)
                         )
         data_item.setExpanded(True)
@@ -1796,10 +1899,7 @@ class WorkspaceSidebar(QWidget):
                 result = entry.working_copy.snapshot
                 assert result is not None
                 summary = result.result
-                counted = summary.total_count - dict(summary.status_counts).get(
-                    MultiQFitStatus.EXCLUDED, 0
-                )
-                fitted = summary.fitted_count
+                fitted, counted = result_coverage(result)
                 color = self._analysis_state_colors[
                     DatasetAnalysisState.FULLY_FIT
                     if fitted == counted and counted > 0
@@ -1812,9 +1912,7 @@ class WorkspaceSidebar(QWidget):
                     color = self._result_partial_color
                 child = QTreeWidgetItem(
                     [
-                        ("★ " if entry.best else "")
-                        + entry.name
-                        + (" *" if entry.modified_copy is not None else ""),
+                        saved_result_label(entry),
                         f"{fitted}/{counted} Q",
                     ]
                 )
@@ -1841,6 +1939,22 @@ class WorkspaceSidebar(QWidget):
                 child.setFlags(child.flags() & ~Qt.ItemFlag.ItemIsDragEnabled)
                 item.addChild(child)
         return item
+
+
+def saved_result_label(entry: SavedFitResult) -> str:
+    return (
+        ("★ " if entry.best else "")
+        + entry.name
+        + (" *" if entry.modified_copy is not None else "")
+    )
+
+
+def result_coverage(snapshot: ResultSnapshot) -> tuple[int, int]:
+    result = snapshot.result
+    counted = result.total_count - dict(result.status_counts).get(
+        MultiQFitStatus.EXCLUDED, 0
+    )
+    return result.fitted_count, counted
 
 
 def _unit_is_unknown(unit: str) -> bool:
