@@ -10,6 +10,7 @@ from threading import Event
 from uuid import uuid4
 
 import numpy as np
+from matplotlib.figure import Figure
 from PySide6.QtCore import QRect, QSettings, QSignalBlocker, QSize, Qt, QThread, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
@@ -29,6 +30,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid
 
 from ezqens.batch import (
     MultiQFitOutcome,
@@ -72,7 +74,9 @@ from ezqens.gui.export_gui import (
     ResultItem,
     choose_destinations,
     confirm_measured_only,
+    export_filename_part,
     plan_files,
+    save_figure,
     write_exports,
 )
 from ezqens.gui.icons import IconName, apply_disclosure_icon, load_icon
@@ -358,6 +362,35 @@ class SampleViewSession:
     heatmap_scale: str = "linear"
 
 
+@dataclass(frozen=True, eq=False)
+class _FigureView:
+    """Display identity to recheck after the file picker's nested event loop."""
+
+    role: str
+    project: ProjectState
+    dataset_id: str
+    stem: str
+    group: int | None
+    figure: Figure
+    result_entry: SavedFitResult | ResultWorkingCopy | None
+    viewer: ParameterViewer | None
+    viewer_result: object | None
+
+    def matches(self, other: _FigureView | None) -> bool:
+        return (
+            other is not None
+            and self.role == other.role
+            and self.project is other.project
+            and self.dataset_id == other.dataset_id
+            and self.stem == other.stem
+            and self.group == other.group
+            and self.figure is other.figure
+            and self.result_entry is other.result_entry
+            and self.viewer is other.viewer
+            and self.viewer_result is other.viewer_result
+        )
+
+
 def _changed_fitting_selection_groups(
     before: FittingSelection | None,
     after: FittingSelection | None,
@@ -528,7 +561,6 @@ class MainWindow(QMainWindow):
         self._fit_all_q_run_context: FitAllQRunContext | None = None
         self._fit_all_q_live_statuses: list[FitDisplayStatus] | None = None
         self._fit_all_q_close_pending = False
-        self._mask_boundary_preview_active = False
         self.workspace.set_scientific_replacement_resolver(
             self._resolve_scientific_dataset_replacement,
         )
@@ -618,10 +650,22 @@ class MainWindow(QMainWindow):
         self.manual_fit_editor.series_swap_requested.connect(self._swap_result_series)
         self.dataset_view.mask_rectangle_requested.connect(self._exclude_rectangle)
         self.dataset_view.mask_lasso_requested.connect(self._exclude_lasso)
+        self.dataset_view.mask_boundary_preview_started.connect(
+            self._refresh_manual_result_actions
+        )
         self.dataset_view.mask_boundary_previewed.connect(self._preview_auto_boundary)
         self.dataset_view.mask_boundary_requested.connect(self._edit_auto_boundary)
+        self.dataset_view.mask_boundary_value_requested.connect(
+            self._edit_auto_boundary_value
+        )
+        self.dataset_view.save_spectrum_requested.connect(
+            lambda: self._save_displayed_figure("spectrum")
+        )
+        self.dataset_view.save_overview_requested.connect(
+            lambda: self._save_displayed_figure("overview")
+        )
         self.dataset_view.mask_boundary_preview_cancelled.connect(
-            self._cancel_mask_boundary_preview,
+            self._refresh_manual_result_actions,
         )
         self.dataset_view.mask_operation_feedback_changed.connect(
             self._set_mask_operation_feedback,
@@ -850,6 +894,8 @@ class MainWindow(QMainWindow):
         help_menu = menu_bar.addMenu("&Help")
         assert help_menu is not None
         help_menu.addAction(self.about_action)
+        for menu in (file_menu, analysis_menu, view_menu, appearance_menu, help_menu):
+            menu.aboutToShow.connect(self.dataset_view.cancel_active_mask_gesture)
 
     def _build_central_workspace(self) -> QWidget:
         central_workspace = QWidget()
@@ -3780,6 +3826,9 @@ class MainWindow(QMainWindow):
             self.parameter_viewer.export_parameters_requested.connect(
                 self._export_viewer_parameters
             )
+            self.parameter_viewer.save_figure_requested.connect(
+                lambda: self._save_displayed_figure("parameters")
+            )
         if not self.parameter_viewer.isVisible():
             self._parameter_viewer_key = None
         self.parameter_viewer.show()
@@ -4394,7 +4443,6 @@ class MainWindow(QMainWindow):
             show_message_dialog(self, "Mask", str(error))
             return
         self._mask_draft_owner = self._open_dataset
-        self._mask_boundary_preview_active = False
         self.dataset_view.set_mask_boundary_coordinates(
             self._mask_draft.boundary_coordinates
         )
@@ -4481,7 +4529,6 @@ class MainWindow(QMainWindow):
     def _teardown_mask_task(self) -> None:
         """Clear all task-local view state after a Mask task has been resolved."""
 
-        self._mask_boundary_preview_active = False
         self.dataset_view.set_mask_inspection_mode(False)
         self.dataset_view.set_mask_tool(None)
         self.dataset_view.set_mask_boundary_coordinates(None)
@@ -4540,7 +4587,6 @@ class MainWindow(QMainWindow):
                 current.dataset,
             )
             self._mask_draft_owner = current
-            self._mask_boundary_preview_active = False
         except ValueError as error:
             show_message_dialog(self, "Re-run AutoMask", str(error))
             return False
@@ -4721,51 +4767,92 @@ class MainWindow(QMainWindow):
         if edit(group_index, vertices):
             self._refresh_mask_preview()
 
+    @property
+    def _mask_boundary_preview_active(self) -> bool:
+        view = self.dataset_view
+        return isValid(view) and view.mask_boundary_gesture_active
+
     def _preview_auto_boundary(
         self,
         group_index: int,
         side: object,
         energy: float,
     ) -> None:
-        """Show an effective-mask preview while a boundary handle is dragged."""
+        """Preview the handle and shading without publishing a fitting selection."""
 
         if self._fit_all_q_mutation_blocked() or self._mask_draft is None:
             return
-        try:
-            selection, coordinates = self._mask_draft.preview_auto_boundary(
-                group_index,
-                side=BoundarySide(str(side)),
-                energy=energy,
+        with self.dataset_view.mask_gesture_cleanup_on_error():
+            boundary_side = BoundarySide(str(side))
+            try:
+                selection, coordinates = self._mask_draft.preview_auto_boundary(
+                    group_index,
+                    side=boundary_side,
+                    energy=energy,
+                )
+            except ValueError:
+                return
+            self.dataset_view.show_mask_boundary_preview(
+                str(side), coordinates[group_index].energy(boundary_side), selection
             )
-        except ValueError:
-            self._refresh_mask_preview()
-            return
-        self._mask_boundary_preview_active = True
-        self.dataset_view.set_mask_boundary_coordinates(coordinates)
-        self.dataset_view.set_selection(selection)
-        self._refresh_manual_result_actions()
-
-    def _cancel_mask_boundary_preview(self) -> None:
-        """Restore the task draft after its transient Boundary gesture ends."""
-
-        if self._mask_boundary_preview_active:
-            self._refresh_mask_preview()
 
     def _edit_auto_boundary(
         self,
         group_index: int,
         side: object,
         energy: float,
+        *,
+        typed: bool = False,
     ) -> None:
         if self._fit_all_q_mutation_blocked() or self._mask_draft is None:
             return
         boundary_side = BoundarySide(str(side))
-        self._mask_draft.set_auto_boundary(
-            group_index,
-            side=boundary_side,
-            energy=energy,
-        )
+        try:
+            self._mask_draft.set_auto_boundary(
+                group_index,
+                side=boundary_side,
+                energy=energy,
+            )
+        except ValueError:
+            if typed:
+                self._show_boundary_crossing(boundary_side)
         self._refresh_mask_preview()
+
+    def _edit_auto_boundary_value(
+        self, group_index: int, side: object, text: str
+    ) -> None:
+        draft = self._mask_draft
+        if (
+            self._fit_all_q_mutation_blocked()
+            or draft is None
+            or group_index != self.dataset_view.current_group_index
+        ):
+            return
+        try:
+            energy = float(text.replace("−", "-"))
+        except ValueError:
+            energy = float("nan")
+        if not np.isfinite(energy):
+            show_message_dialog(self, "Invalid Value", "Enter a number.")
+            return
+        boundary_side = BoundarySide(str(side))
+        bounds = draft.boundary_coordinates[group_index]
+        if (
+            energy > bounds.right_energy
+            if boundary_side is BoundarySide.LEFT
+            else energy < bounds.left_energy
+        ):
+            self._show_boundary_crossing(boundary_side)
+            return
+        self._edit_auto_boundary(group_index, side, energy, typed=True)
+
+    def _show_boundary_crossing(self, side: BoundarySide) -> None:
+        message = (
+            "The left boundary must not be greater than the right boundary."
+            if side is BoundarySide.LEFT
+            else "The right boundary must not be smaller than the left boundary."
+        )
+        show_message_dialog(self, "Invalid Value", message)
 
     def _apply_mask_boundary_to_all_groups(
         self,
@@ -4849,7 +4936,6 @@ class MainWindow(QMainWindow):
     def _refresh_mask_preview(self) -> None:
         if self._mask_draft is None:
             return
-        self._mask_boundary_preview_active = False
         self.dataset_view.set_mask_boundary_coordinates(
             self._mask_draft.boundary_coordinates
         )
@@ -4980,6 +5066,76 @@ class MainWindow(QMainWindow):
             )
             self.inspector_resolution_button.setText("Replace Resolution…")
         self._sync_inspector_context_visibility()
+
+    def _displayed_figure(self, role: str) -> _FigureView | None:
+        dataset, project = self._open_dataset, self._open_project
+        if dataset is None or project is None:
+            return None
+        view = self.dataset_view
+        name = export_filename_part(dataset.name)
+        result_entry = None
+        viewer = None
+        viewer_result = None
+        if role == "overview":
+            figure = view.overview_canvas.figure
+        else:
+            session = self._manual_sessions.get((project, dataset.workflow_dataset_id))
+            workspace = None if session is None else session.result_workspace
+            if workspace is not None:
+                result_entry = workspace.active_item
+                if workspace.current is not None:
+                    saved = workspace.associated_saved_result
+                    name += "_" + export_filename_part(
+                        saved.name if saved else "Untitled"
+                    )
+            if role == "parameters":
+                viewer = self.parameter_viewer
+                if (
+                    viewer is None
+                    or not isValid(viewer)
+                    or not viewer.isVisible()
+                    or viewer.derived is None
+                ):
+                    return None
+                viewer_result = viewer.derived
+                figure = viewer.canvas.figure
+            else:
+                figure = view.canvas.figure
+        if not figure.axes:
+            return None
+        group = view.current_group_index if role == "spectrum" else None
+        suffix = f"Q{group + 1:02}" if group is not None else role
+        return _FigureView(
+            role,
+            project,
+            dataset.workflow_dataset_id,
+            f"{name}_{suffix}",
+            group,
+            figure,
+            result_entry,
+            viewer,
+            viewer_result,
+        )
+
+    def _save_displayed_figure(self, role: str) -> None:
+        displayed = self._displayed_figure(role)
+        dataset = self._open_dataset
+        if displayed is None or dataset is None:
+            return
+        save_figure(
+            displayed.viewer if displayed.viewer is not None else self,
+            displayed.figure,
+            displayed.stem,
+            dataset.source_path,
+            self._export_settings,
+            view_is_current=lambda: displayed.matches(self._displayed_figure(role)),
+            fallback_parent=self,
+            overview_chrome=(
+                (lambda: self.dataset_view.overview_export_chrome)
+                if role == "overview"
+                else None
+            ),
+        )
 
     def _export_allowed(self) -> bool:
         return (

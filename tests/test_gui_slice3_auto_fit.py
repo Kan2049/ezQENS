@@ -64,6 +64,7 @@ from ezqens.fitting import (
 )
 from ezqens.gui import MainWindow, create_application
 from ezqens.gui.auto_fit import AutoFitCandidateDialog
+from ezqens.gui.dataset_view import _overview_x_cell_bounds
 from ezqens.gui.main_window import ManualFitSession
 from ezqens.gui.scientific_canvas import (
     SCIENTIFIC_BACKGROUND_COLOR,
@@ -1084,6 +1085,53 @@ def test_derived_panels_preserve_unavailable_gaps_and_authoritative_uncertainty(
         if line.get_label() == "L1"
     )
     assert np.isnan(np.asarray(refreshed.get_ydata())[1])
+    dialog.close()
+
+
+@pytest.mark.parametrize(
+    ("q_bins", "expected"),
+    [
+        (QBins.from_edges((0.3, 0.5, 1.1, 2.0)), ((0.3, 0.5), (0.5, 1.1), (1.1, 2.0))),
+        (QBins.from_q_values((0.4, 0.8, 1.6)), ((0.2, 0.6), (0.6, 1.2), (1.2, 2.0))),
+        (QBins.from_q_values((1.0,)), ((0.999, 1.001),)),
+    ],
+)
+def test_derived_selection_uses_display_cells_and_does_not_autoscale(
+    auto_fit_gui_problem: AutoFitGuiProblem,
+    q_bins: QBins,
+    expected: tuple[tuple[float, float], ...],
+) -> None:
+    window, _project, sample, workflow, session, outcome, _successful = (
+        auto_fit_gui_problem
+    )
+    dataset = replace(
+        sample.dataset,
+        q_bins=q_bins,
+        spectra=sample.dataset.spectra[: q_bins.group_count],
+    )
+    overview = _overview_x_cell_bounds(dataset, q_bins.q_values)
+    dialog = AutoFitCandidateDialog(
+        outcome, window, project=workflow, draft=session.draft
+    )
+    axes = dialog.preview_canvas.figure.add_subplot(111)
+    axes.plot(q_bins.q_values, np.ones(q_bins.group_count))
+    limits = axes.get_xlim()
+    for group, (left, right) in enumerate(expected):
+        if q_bins.group_count == 1:
+            center = float(q_bins.q_values[group])
+            assert overview[group] == pytest.approx((center - 0.5, center + 0.5))
+        else:
+            assert overview[group] == pytest.approx((left, right))
+        dialog.current_group_index = group
+        band = dialog._q_selection_box(axes, q_bins)
+        assert band.get_x() == pytest.approx(left)
+        assert band.get_x() + band.get_width() == pytest.approx(right)
+        assert band.get_clip_on() and band.get_height() == 1
+        assert axes.get_xlim() == limits
+        axes.relim()
+        axes.autoscale_view()
+        assert axes.get_xlim() == limits
+        band.remove()
     dialog.close()
 
 

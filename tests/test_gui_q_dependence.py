@@ -68,6 +68,8 @@ def fitted(
 ) -> Iterator[Problem]:
     window, previous_project, _sample, _session = problem
     project = window.workspace.new_project()
+    values = getattr(request, "param", (0.4, 0.6, 0.8))
+    bins = values if isinstance(values, QBins) else QBins.from_q_values(values)
     datasets = []
     for dataset in previous_project.datasets:
         spectra = (
@@ -78,8 +80,8 @@ def fitted(
             project,
             ReducedDataset(
                 role=dataset.dataset.role,
-                spectra=spectra,
-                q_bins=QBins.from_q_values(getattr(request, "param", (0.4, 0.6, 0.8))),
+                spectra=spectra[: bins.group_count],
+                q_bins=bins,
             ),
         )
         datasets.append(current)
@@ -109,7 +111,7 @@ def fitted(
         b0=ManualParameterIntent(0.5),
         b1=ManualParameterIntent(0.0, free=False),
     )
-    for index in range(3):
+    for index in range(bins.group_count):
         window._manual_draft = session.draft.with_model(index, model)
         window.dataset_view.set_current_group(index)
         window._run_manual_fit()
@@ -242,8 +244,7 @@ def test_click_does_not_navigate_marker_follows_main_and_needs_fit_gap(
     assert window.dataset_view.current_group_index == view.current_group == 0
     assert session.result_workspace is before
     window.dataset_view.set_current_group(index)
-    for ax in view.axes.values():
-        np.testing.assert_array_equal(ax.lines[-1].get_xdata(), [q, q])
+    assert view.current_group == index
     window.dataset_view.set_current_group(1)
     model = session.draft.setup(1).model
     assert model is not None
@@ -554,7 +555,51 @@ def test_nonmonotonic_gaps_keep_original_hit_indices_in_every_panel(
     np.testing.assert_array_equal(view.derived.q_bins.q_values, (0.4, 0.8, 0.6))
 
 
-def test_navigation_is_marker_only_and_closed_view_does_not_compute(
+@pytest.mark.parametrize(
+    ("fitted", "expected"),
+    [
+        (QBins.from_edges((0.3, 0.5, 1.1, 2.0)), ((0.3, 0.5), (0.5, 1.1), (1.1, 2.0))),
+        ((0.4, 0.8, 1.6), ((0.2, 0.6), (0.6, 1.2), (1.2, 2.0))),
+        ((0.8, 0.4, 1.6), ((0.6, 1.0), (0.2, 0.6), (1.2, 2.0))),
+        ((1.0,), ((0.5, 1.5),)),
+    ],
+    indirect=["fitted"],
+)
+def test_overview_cells_and_viewer_without_current_q_marker(
+    fitted: Problem,
+    expected: tuple[tuple[float, float], ...],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window, _project, sample, _session = fitted
+    view = _view(fitted)
+    q_bins = sample.dataset.q_bins
+    assert q_bins is not None
+    np.testing.assert_allclose(window.dataset_view.overview_x_cell_bounds, expected)
+    limits = {panel: (ax.get_xlim(), ax.get_ylim()) for panel, ax in view.axes.items()}
+    artists = {panel: tuple(ax.get_children()) for panel, ax in view.axes.items()}
+    redraws: list[bool] = []
+    monkeypatch.setattr(view.canvas, "draw_idle", lambda: redraws.append(True))
+
+    def verify_no_selection() -> None:
+        for panel, axes in view.axes.items():
+            assert not axes.patches
+            assert not any(
+                line.get_transform() is axes.get_xaxis_transform()
+                and line.get_linestyle() != "None"
+                for line in axes.lines
+            )
+            assert (axes.get_xlim(), axes.get_ylim()) == limits[panel]
+            assert tuple(axes.get_children()) == artists[panel]
+
+    verify_no_selection()
+    for group in range(len(expected)):
+        window.dataset_view.set_current_group(group)
+        assert view.current_group == group
+        verify_no_selection()
+    assert not redraws
+
+
+def test_navigation_preserves_figure_and_closed_view_does_not_compute(
     fitted: Problem, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import ezqens.gui.main_window as module
@@ -630,7 +675,7 @@ def test_navigation_is_marker_only_and_closed_view_does_not_compute(
         assert (ax.get_xlim(), ax.get_ylim()) == limits[name]
 
 
-def test_worker_navigation_moves_existing_markers(fitted: Problem) -> None:
+def test_worker_navigation_records_current_group(fitted: Problem) -> None:
     window, _project, _sample, session = fitted
     view = _view(fitted)
     result = session.result_workspace.current_result
@@ -645,10 +690,6 @@ def test_worker_navigation_moves_existing_markers(fitted: Problem) -> None:
             seen.append(group)
             assert view.current_group == group
             assert view.derived is not None
-            for marker in view.markers.values():
-                np.testing.assert_array_equal(
-                    marker.get_xdata(), [view.derived.points[group].q_value] * 2
-                )
 
     window.dataset_view.group_changed.connect(changed)
     window._start_fit_all_q(session, fit, MultiQConstraintTransferPolicy(model))
@@ -674,6 +715,7 @@ def test_context_menu_scales_and_reset_preserve_other_panel_views(
             "Linear",
             "Log",
             "Reset View",
+            "Save Figure…",
         ]
         action = next(a for a in menu.actions() if a.text() == "Log")
         QTest.mouseClick(
@@ -1256,8 +1298,6 @@ def test_box_zoom_links_q_only_target_y_and_owns_release_outside(
     assert window.dataset_view.current_group_index == 0
     window.dataset_view.set_current_group(1)
     assert view.current_group == 1
-    for marker in view.markers.values():
-        np.testing.assert_array_equal(marker.get_xdata(), (0.6, 0.6))
     assert not qt_slot_errors
 
 

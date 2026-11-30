@@ -1346,6 +1346,7 @@ def test_axes_edge_boundaries_are_hittable_and_require_explicit_manual_intent(
 
     with monkeypatch.context() as high_dpi:
         high_dpi.setattr(view.canvas, "devicePixelRatioF", lambda: 2.0)
+        view.canvas.draw()  # type: ignore[no-untyped-call]
         high_dpi_press = MouseEvent(
             "button_press_event",
             view.canvas,
@@ -1358,6 +1359,7 @@ def test_axes_edge_boundaries_are_hittable_and_require_explicit_manual_intent(
         assert view._boundary_drag_side == "left"
         view._cancel_mask_gesture()
 
+    view.canvas.draw()  # type: ignore[no-untyped-call]
     view.set_mask_tool("rectangle")
     view.canvas.callbacks.process("button_press_event", high_dpi_press)
     assert view._boundary_drag_side is None
@@ -1542,12 +1544,15 @@ def test_log_boundary_press_drag_uses_normal_preview_and_request_path(
         )
     )
     assert previews[-1] == (0, "left", -1.0)
-    assert view.selection is not None
-    assert view.selection.excluded_mask(0)[0]
+    assert view._boundary_handle_positions["left"] == -1.0
+    assert view.selection is draft.selection
+    assert not view.selection.excluded_mask(0)[0]
     view._on_spectrum_button_release(
         cast(
             MouseEvent,
-            SimpleNamespace(inaxes=view.spectrum_axes, xdata=-1.0, x=None),
+            SimpleNamespace(
+                inaxes=view.spectrum_axes, xdata=-1.0, x=None, button=MouseButton.LEFT
+            ),
         )
     )
     assert requests[-1] == (0, "left", -1.0)
@@ -2963,6 +2968,7 @@ def test_mask_edit_direct_boundary_preview_commits_once_and_restores_outward(
     window.open_dataset(project, state)
     window.enter_mask_task()
     view = window.dataset_view
+    view.canvas.draw()  # type: ignore[no-untyped-call]
     axes = view.spectrum_axes
     assert axes is not None
     assert set(view._boundary_handle_artists) == {"left", "right"}
@@ -2980,17 +2986,21 @@ def test_mask_edit_direct_boundary_preview_commits_once_and_restores_outward(
     view._on_spectrum_button_press(press)
     view._on_spectrum_mouse_motion(drag)
     assert view.selection is not None
-    assert view.selection.excluded_mask(0)[0]
+    assert not view.selection.excluded_mask(0)[0]
+    assert view._boundary_handle_positions["left"] == -1.0
     view._on_spectrum_button_release(
         cast(
             MouseEvent,
-            SimpleNamespace(inaxes=view.spectrum_axes, xdata=-1.0, x=None),
+            SimpleNamespace(
+                inaxes=view.spectrum_axes, xdata=-1.0, x=None, button=MouseButton.LEFT
+            ),
         ),
     )
     assert window._mask_draft is not None
     assert window._mask_draft.can_undo
     assert window._mask_draft.selection.excluded_mask(0)[0]
 
+    view.canvas.draw()  # type: ignore[no-untyped-call]
     axes = view.spectrum_axes
     assert axes is not None
     outward = cast(
@@ -3012,7 +3022,9 @@ def test_mask_edit_direct_boundary_preview_commits_once_and_restores_outward(
     view._on_spectrum_button_release(
         cast(
             MouseEvent,
-            SimpleNamespace(inaxes=view.spectrum_axes, xdata=-2.0, x=None),
+            SimpleNamespace(
+                inaxes=view.spectrum_axes, xdata=-2.0, x=None, button=MouseButton.LEFT
+            ),
         ),
     )
     assert not window._mask_draft.selection.manual_exclusion_mask(0)[0]
@@ -3028,6 +3040,7 @@ def test_boundary_preview_is_canonical_transactional_and_commits_outside_axes(
     window.open_dataset(project, state)
     window.enter_mask_task()
     view = window.dataset_view
+    view.canvas.draw()  # type: ignore[no-untyped-call]
     draft = window._mask_draft
     axes = view.spectrum_axes
     assert draft is not None
@@ -3052,7 +3065,10 @@ def test_boundary_preview_is_canonical_transactional_and_commits_outside_axes(
         float(np.asarray(view._boundary_handle_artists["left"].get_xdata())[0]) == 0.0
     )
     view._on_spectrum_button_release(
-        cast(MouseEvent, SimpleNamespace(inaxes=None, xdata=None, x=None))
+        cast(
+            MouseEvent,
+            SimpleNamespace(inaxes=None, xdata=None, x=None, button=MouseButton.LEFT),
+        )
     )
     assert view._boundary_handle_positions["left"] == 0.0
     assert draft.can_undo
@@ -3061,6 +3077,7 @@ def test_boundary_preview_is_canonical_transactional_and_commits_outside_axes(
         [True, True, False, False, False],
     )
 
+    view.canvas.draw()  # type: ignore[no-untyped-call]
     view._on_spectrum_button_press(
         cast(
             MouseEvent,
@@ -3082,7 +3099,9 @@ def test_boundary_preview_is_canonical_transactional_and_commits_outside_axes(
     view._on_spectrum_button_release(
         cast(
             MouseEvent,
-            SimpleNamespace(inaxes=view.spectrum_axes, xdata=-1.1, x=None),
+            SimpleNamespace(
+                inaxes=view.spectrum_axes, xdata=-1.1, x=None, button=MouseButton.LEFT
+            ),
         )
     )
     assert not draft.selection.manual_exclusion_mask(0)[1]
@@ -3090,6 +3109,7 @@ def test_boundary_preview_is_canonical_transactional_and_commits_outside_axes(
     assert draft.set_auto_boundary(0, side=BoundarySide.RIGHT, energy=1.0)
     window._refresh_mask_preview()
     before_crossing = draft.selection
+    view.canvas.draw()  # type: ignore[no-untyped-call]
     view._on_spectrum_button_press(
         cast(
             MouseEvent,
@@ -3113,7 +3133,10 @@ def test_boundary_preview_is_canonical_transactional_and_commits_outside_axes(
         float(np.asarray(view._boundary_handle_artists["left"].get_xdata())[0]) == -1.0
     )
     view._on_spectrum_button_release(
-        cast(MouseEvent, SimpleNamespace(inaxes=None, xdata=None, x=None))
+        cast(
+            MouseEvent,
+            SimpleNamespace(inaxes=None, xdata=None, x=None, button=MouseButton.LEFT),
+        )
     )
     assert draft.selection is before_crossing
     window.close()
@@ -3128,6 +3151,7 @@ def test_mask_rectangle_lasso_show_provisional_geometry_and_escape_cancels(
     window.open_dataset(project, state)
     window.enter_mask_task()
     view = window.dataset_view
+    view.canvas.draw()  # type: ignore[no-untyped-call]
     axes = view.spectrum_axes
     assert axes is not None
     window._set_mask_tool("rectangle", True)
@@ -3169,6 +3193,7 @@ def test_mask_rectangle_and_lasso_commit_the_last_visible_geometry_outside_axes(
     window.open_dataset(project, state)
     window.enter_mask_task()
     view = window.dataset_view
+    view.canvas.draw()  # type: ignore[no-untyped-call]
     axes = view.spectrum_axes
     assert axes is not None
 
@@ -3204,7 +3229,12 @@ def test_mask_rectangle_and_lasso_commit_the_last_visible_geometry_outside_axes(
     )
     assert rectangle.get_bbox().bounds == visible_bounds
     view._on_spectrum_button_release(
-        cast(MouseEvent, SimpleNamespace(inaxes=None, xdata=None, ydata=None)),
+        cast(
+            MouseEvent,
+            SimpleNamespace(
+                inaxes=None, xdata=None, ydata=None, button=MouseButton.LEFT
+            ),
+        ),
     )
     assert rectangle_requests == [(-1.0, 1.0, 1.0, 3.0)]
     assert view._mask_preview_rectangle is None
@@ -3212,6 +3242,7 @@ def test_mask_rectangle_and_lasso_commit_the_last_visible_geometry_outside_axes(
     assert window._mask_draft.can_undo
     assert np.any(window._mask_draft.selection.manual_exclusion_mask(0))
 
+    view.canvas.draw()  # type: ignore[no-untyped-call]
     window._set_mask_tool("lasso", True)
     lasso_requests: list[tuple[tuple[float, float], ...]] = []
     view.mask_lasso_requested.connect(
@@ -3239,7 +3270,12 @@ def test_mask_rectangle_and_lasso_commit_the_last_visible_geometry_outside_axes(
     assert line is not None
     visible_vertices = tuple(view._mask_points)
     view._on_spectrum_button_release(
-        cast(MouseEvent, SimpleNamespace(inaxes=None, xdata=None, ydata=None)),
+        cast(
+            MouseEvent,
+            SimpleNamespace(
+                inaxes=None, xdata=None, ydata=None, button=MouseButton.LEFT
+            ),
+        ),
     )
     assert lasso_requests == [visible_vertices]
     assert view._mask_preview_line is None
@@ -3256,6 +3292,7 @@ def test_mask_gesture_outside_release_cancellation_and_start_policy(
     window.open_dataset(project, state)
     window.enter_mask_task()
     view = window.dataset_view
+    view.canvas.draw()  # type: ignore[no-untyped-call]
     axes = view.spectrum_axes
     assert axes is not None
     window._set_mask_tool("rectangle", True)
@@ -3309,7 +3346,10 @@ def test_mask_gesture_outside_release_cancellation_and_start_policy(
         ),
     )
     view._on_spectrum_button_release(
-        cast(MouseEvent, SimpleNamespace(inaxes=axes, xdata=1.0, ydata=3.0)),
+        cast(
+            MouseEvent,
+            SimpleNamespace(inaxes=axes, xdata=1.0, ydata=3.0, button=MouseButton.LEFT),
+        ),
     )
     assert window._mask_draft.is_dirty
     window.close()

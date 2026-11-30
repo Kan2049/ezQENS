@@ -1402,13 +1402,14 @@ class WorkspaceSidebar(QWidget):
                 )
             )
             if len(entries) > 1:
+                self._add_export_actions(menu, project, (dataset,), entries)
+                menu.addSeparator()
                 delete = menu.addAction(f"Delete {len(entries)} Results")
                 delete.triggered.connect(
                     lambda: self.saved_results_delete_requested.emit(
                         project, dataset, entries
                     )
                 )
-                self._add_export_actions(menu, project, (dataset,), entries)
                 return menu
             rename = menu.addAction("Rename…")
             rename.triggered.connect(
@@ -1425,12 +1426,13 @@ class WorkspaceSidebar(QWidget):
                         project, dataset, entry
                     )
                 )
+            menu.addSeparator()
+            self._add_export_actions(menu, project, (dataset,), (entry,))
+            menu.addSeparator()
             action = menu.addAction("Delete Result")
             action.triggered.connect(
                 lambda: self.saved_result_delete_requested.emit(project, dataset, entry)
             )
-            menu.addSeparator()
-            self._add_export_actions(menu, project, (dataset,), (entry,))
             return menu
         if item_kind != "dataset":
             return None

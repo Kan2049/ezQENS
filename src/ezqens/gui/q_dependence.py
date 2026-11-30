@@ -38,7 +38,6 @@ from ezqens.gui.scientific_canvas import (
     clamped_axes_data_point,
     zoom_limits,
 )
-from ezqens.gui.theme import Q_NAVIGATION_SELECTION
 from ezqens.workflow import NumberingMark, ResultDisplayStatus
 
 
@@ -46,6 +45,7 @@ class ParameterViewer(QDialog):
     """One owned view with explicit panel scales and retained user limits."""
 
     export_parameters_requested = Signal()
+    save_figure_requested = Signal()
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
@@ -65,6 +65,7 @@ class ParameterViewer(QDialog):
             self.controls.addWidget(button)
         self.add_button = QToolButton()
         self.add_button.setText("+")
+        self.add_button.setProperty("compactDisclosure", True)
         self.add_button.setToolTip("Add a fitted parameter panel")
         self.add_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.add_menu = QMenu(self.add_button)
@@ -92,7 +93,6 @@ class ParameterViewer(QDialog):
         self.current_group = 0
         self.energy_unit = "meV"
         self.axes: dict[str, Axes] = {}
-        self.markers: dict[str, Line2D] = {}
         self.hits: list[tuple[Axes, int, float, float, str]] = []
         self.unavailable: list[tuple[Axes, int, float, str]] = []
         self.scales = {"fwhm": "linear", "tau": "log", "eisf": "linear"}
@@ -220,13 +220,8 @@ class ParameterViewer(QDialog):
         )
 
     def set_current_group(self, group: int) -> None:
-        """Only move artists: no derivation, axes creation or autoscaling."""
+        """Record the current group without changing the figure."""
         self.current_group = group
-        if self.derived is not None:
-            q = self.derived.points[group].q_value
-            for marker in self.markers.values():
-                marker.set_xdata([q, q])
-            self.canvas.draw_idle()  # type: ignore[no-untyped-call]
 
     def _capture_limits(self) -> None:
         for panel, axes in self.axes.items():
@@ -249,7 +244,7 @@ class ParameterViewer(QDialog):
         self._capture_limits()
         self._cancel_zoom()
         self.canvas.figure.clear()
-        self.axes, self.markers = {}, {}
+        self.axes = {}
         self.hits, self.unavailable = [], []
         derived = self.derived
         panels = [
@@ -510,13 +505,6 @@ class ParameterViewer(QDialog):
                 labels.append(label)
             if handles:
                 axes.legend(handles, labels, fontsize="small")
-            limits = axes.get_xlim()
-            self.markers[panel] = axes.axvline(
-                derived.points[self.current_group].q_value,
-                color=Q_NAVIGATION_SELECTION.outline,
-                linewidth=Q_NAVIGATION_SELECTION.default_linewidth,
-            )
-            axes.set_xlim(limits, auto=True)
             if panel in self._y_limits:
                 limits = self._y_limits[panel]
                 if self._valid_limits(limits, self.scales[panel]):
@@ -679,6 +667,10 @@ class ParameterViewer(QDialog):
         if panel in self._parameter_items:
             menu.addSeparator()
             menu.addAction("Remove").triggered.connect(lambda: self.remove_panel(panel))
+        menu.addSeparator()
+        save = menu.addAction("Save Figure…")
+        save.setEnabled(self.derived is not None and bool(self.axes))
+        save.triggered.connect(self.save_figure_requested.emit)
         return menu
 
     def _show_menu(self, position: QPoint) -> None:

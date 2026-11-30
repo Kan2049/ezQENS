@@ -7,6 +7,8 @@ from matplotlib.axes import Axes
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 
+from ezqens.domain import QBins
+
 SCIENTIFIC_BACKGROUND = "#ffffff"
 SCIENTIFIC_MEASURED_COLOR = "#292928"
 SCIENTIFIC_UNCERTAINTY_COLOR = "#727272"
@@ -22,6 +24,53 @@ SCIENTIFIC_LORENTZIAN_COLORS = (
 )
 SCIENTIFIC_BACKGROUND_COLOR = "#8a7564"
 SCIENTIFIC_RESIDUAL_COLOR = "#496d91"
+
+
+def display_q_cell_bounds(
+    q_bins: QBins | None, coordinates: np.ndarray, *, narrow_single_q: bool = False
+) -> tuple[tuple[float, float], ...]:
+    """Use known bin edges or display-only cells in original group order."""
+    edges = None if q_bins is None else q_bins.edges
+    if edges is None:
+        if coordinates.size == 1:
+            center = float(coordinates[0])
+            half_width = max(abs(center) * 0.001, 0.0001) if narrow_single_q else 0.5
+            return ((center - half_width, center + half_width),)
+        if not np.all(np.diff(coordinates) > 0.0):
+            return tuple(
+                _individual_cell_bounds(coordinates, index)
+                for index in range(len(coordinates))
+            )
+        edges = center_cell_edges(coordinates)
+    return tuple(
+        (float(lower), float(upper))
+        for lower, upper in zip(edges[:-1], edges[1:], strict=True)
+    )
+
+
+def _individual_cell_bounds(coordinates: np.ndarray, index: int) -> tuple[float, float]:
+    """Return a display-only width for unordered representative Q values."""
+    coordinate = float(coordinates[index])
+    distances = np.abs(coordinates - coordinate)
+    positive_distances = distances[distances > 0.0]
+    half_width = (
+        float(np.min(positive_distances) / 2.0) if positive_distances.size else 0.5
+    )
+    return (coordinate - half_width, coordinate + half_width)
+
+
+def center_cell_edges(centers: np.ndarray) -> np.ndarray:
+    """Derive display cell boundaries from ordered center coordinates only."""
+    if centers.size == 1:
+        return np.array([centers[0] - 0.5, centers[0] + 0.5])
+    middle = (centers[:-1] + centers[1:]) / 2.0
+    return np.concatenate(
+        (
+            [centers[0] - (middle[0] - centers[0])],
+            middle,
+            [centers[-1] + (centers[-1] - middle[-1])],
+        )
+    )
 
 
 def log_display_values(values: np.ndarray) -> np.ndarray:
