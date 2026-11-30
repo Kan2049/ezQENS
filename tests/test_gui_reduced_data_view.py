@@ -917,6 +917,8 @@ def test_spectrum_view_scale_and_lock_controls_preserve_source_arrays(
         "Lock Y Range",
         "",
         "Edit Mask…",
+        "",
+        "Save Figure…",
     ]
 
     assert view.set_y_scale("log") is True
@@ -2108,7 +2110,7 @@ def test_workspace_selection_style_has_no_corner_focus_decoration(
     assert isinstance(window.workspace.item_delegate, WorkspaceItemDelegate)
     assert "QTreeWidget::item:selected" not in application.styleSheet()
     assert "outline:" not in application.styleSheet()
-    assert "QTreeWidget::branch:selected" in application.styleSheet()
+    assert "QTreeWidget::branch:selected" not in application.styleSheet()
     assert "show-decoration-selected: 0;" in application.styleSheet()
     window.close()
 

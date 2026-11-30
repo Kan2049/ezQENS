@@ -301,6 +301,7 @@ def _spectrum_pointer_event(
 
 def _begin_left_mask_boundary_preview(window: MainWindow) -> None:
     view = window.dataset_view
+    view.canvas.draw()  # type: ignore[no-untyped-call]
     assert view.spectrum_axes is not None
     start = view._boundary_handle_positions["left"]
     view._on_spectrum_button_press(
@@ -3537,6 +3538,7 @@ def test_spectrum_zoom_is_display_only_respects_owners_and_resets(
     view._cancel_spectrum_zoom()
 
     view.set_mask_tool("rectangle")
+    view.canvas.draw()
     view._on_spectrum_button_press(
         _spectrum_pointer_event(window, -1.0, 1.2, pressed=True),
     )
@@ -5423,9 +5425,8 @@ def test_fit_all_q_blocks_clean_boundary_preview_until_cancel_or_discard(
     _begin_left_mask_boundary_preview(window)
     assert window._mask_boundary_preview_active
     assert not draft.is_dirty
-    assert window.dataset_view.selection is not selection
-    assert window.dataset_view.selection is not None
-    assert np.count_nonzero(~window.dataset_view.selection.excluded_mask(0)) == 4
+    assert window.dataset_view._boundary_handle_positions["left"] == -1.0
+    assert window.dataset_view.selection is draft.selection is selection
     assert np.count_nonzero(~selection.excluded_mask(0)) == 5
     assert not window.manual_fit_editor.fit_all_q_button.isEnabled()
     window._start_fit_all_q(
@@ -5475,7 +5476,10 @@ def test_fit_all_q_boundary_preview_apply_requires_new_single_q_anchor(
         cast(
             MouseEvent,
             SimpleNamespace(
-                inaxes=window.dataset_view.spectrum_axes, xdata=-1.0, x=None
+                inaxes=window.dataset_view.spectrum_axes,
+                xdata=-1.0,
+                x=None,
+                button=MouseButton.LEFT,
             ),
         )
     )

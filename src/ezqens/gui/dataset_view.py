@@ -2,19 +2,40 @@
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from math import isclose
+from sys import platform
+from typing import Any, Literal, cast
 
 import numpy as np
 from matplotlib.axes import Axes
-from matplotlib.backend_bases import DrawEvent, KeyEvent, MouseButton, MouseEvent
+from matplotlib.backend_bases import (
+    DrawEvent,
+    KeyEvent,
+    MouseButton,
+    MouseEvent,
+    RendererBase,
+)
 from matplotlib.collections import PathCollection, QuadMesh
 from matplotlib.colors import ListedColormap, LogNorm, Normalize
 from matplotlib.font_manager import FontProperties
 from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
-from matplotlib.text import Text
-from PySide6.QtCore import QPoint, QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QActionGroup, QDragEnterEvent, QDragMoveEvent, QDropEvent
+from matplotlib.text import Annotation, Text
+from matplotlib.transforms import Bbox
+from PySide6.QtCore import QEvent, QObject, QPoint, QSignalBlocker, Qt, Signal
+from PySide6.QtGui import (
+    QActionGroup,
+    QDragEnterEvent,
+    QDragMoveEvent,
+    QDropEvent,
+    QKeyEvent,
+    QKeySequence,
+    QMouseEvent,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
@@ -23,6 +44,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMenu,
     QSizePolicy,
     QSpinBox,
@@ -45,7 +67,9 @@ from ezqens.gui.result_presentation import series_color
 from ezqens.gui.scientific_canvas import (
     SCIENTIFIC_BACKGROUND,
     ScientificCanvas,
+    center_cell_edges,
     clamped_axes_data_point,
+    display_q_cell_bounds,
     log_display_values,
     symlog_linthresh,
     zoom_limits,
@@ -95,6 +119,67 @@ def axis_label(quantity: str, unit: str) -> str:
     return f"{quantity} ({unit})"
 
 
+@dataclass(frozen=True)
+class _MaskGestureMapping:
+    axes: Axes
+    limits: tuple[tuple[float, float], tuple[float, float]]
+    pixel_bounds: tuple[float, float, float, float]
+    canvas_size: tuple[int, int]
+    pixel_ratios: tuple[float, float]
+
+    def matches(self, other: _MaskGestureMapping | None) -> bool:
+        return (
+            other is not None
+            and self.axes is other.axes
+            and self.limits == other.limits
+            and self.canvas_size == other.canvas_size
+            and self.pixel_ratios == other.pixel_ratios
+            # Constrained layout can round-trip the same bounds with FP noise.
+            and all(
+                isclose(old, new, rel_tol=0, abs_tol=1e-9)
+                for old, new in zip(self.pixel_bounds, other.pixel_bounds, strict=True)
+            )
+        )
+
+
+class _BoundaryValueLabel(Annotation):
+    """Resolve collisions at the final renderer geometry and retain the painted box."""
+
+    base_offset: tuple[float, float] = (0, 0)
+    previous: _BoundaryValueLabel | None = None
+    painted_box: Bbox | None = None
+
+    def _label_box(self, renderer: RendererBase) -> Bbox:
+        self.update_positions(renderer)
+        self.update_bbox_position_size(renderer)
+        patch = self.get_bbox_patch()
+        assert patch is not None
+        return patch.get_window_extent(renderer)
+
+    def draw(self, renderer: RendererBase) -> None:
+        figure = self.get_figure(root=True)
+        assert figure is not None
+        saving = figure.canvas.is_saving()
+        original_position = self.get_position()
+        x, y = self.base_offset
+        try:
+            self.set_position((x, y))
+            if self.previous is not None:
+                previous = self.previous._label_box(renderer)
+                box = self._label_box(renderer)
+                if previous.overlaps(box):
+                    shift = (box.ymax - previous.ymin) / cast(
+                        float, renderer.points_to_pixels(1)
+                    )
+                    self.set_position((x, y - shift - 2))
+            super().draw(renderer)
+            if not saving:
+                self.painted_box = self._label_box(renderer).frozen()
+        finally:
+            if saving:
+                self.set_position(original_position)
+
+
 class ReducedDatasetView(QWidget):
     """Compact group navigation around a real Matplotlib scientific view."""
 
@@ -105,8 +190,10 @@ class ReducedDatasetView(QWidget):
     mask_edit_requested = Signal()
     mask_rectangle_requested = Signal(int, float, float, float, float, str)
     mask_lasso_requested = Signal(int, object, str)
+    mask_boundary_preview_started = Signal()
     mask_boundary_previewed = Signal(int, object, float)
     mask_boundary_requested = Signal(int, object, float)
+    mask_boundary_value_requested = Signal(int, object, str)
     mask_boundary_preview_cancelled = Signal()
     mask_operation_feedback_changed = Signal(str)
     manual_fit_requested = Signal()
@@ -115,6 +202,8 @@ class ReducedDatasetView(QWidget):
     manual_component_cancelled = Signal()
     y_scale_changed = Signal(str)
     heatmap_scale_changed = Signal(str)
+    save_spectrum_requested = Signal()
+    save_overview_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -139,10 +228,25 @@ class ReducedDatasetView(QWidget):
         self.mask_operation = "exclude"
         self.mask_operation_feedback = "Exclude"
         self._mask_points: list[tuple[float, float]] = []
+        self._mask_press_mapping: _MaskGestureMapping | None = None
+        self._painted_mask_mapping: _MaskGestureMapping | None = None
+        self._mask_owner_button: MouseButton | None = None
+        self._mask_ignore_control_release = False
+        self._mask_press_pixel: tuple[float, float] | None = None
+        self._mask_dragged = False
         self._boundary_drag_side: str | None = None
+        self._boundary_drag_start: float | None = None
+        self._boundary_press_x: float | None = None
+        self._boundary_moved_horizontally = False
+        self._boundary_preview_value: float | None = None
+        self._mask_inspection_spans: tuple[Rectangle, ...] = ()
+        self._boundary_preview_spans: tuple[Rectangle, ...] | None = None
         self._mask_interaction_enabled = True
         self._boundary_handle_artists: dict[str, Line2D] = {}
         self._boundary_handle_positions: dict[str, float] = {}
+        self._boundary_labels: dict[str, _BoundaryValueLabel] = {}
+        self._boundary_label_places = 2
+        self._boundary_value_editor: QLineEdit | None = None
         self._mask_boundary_coordinates: tuple[BoundaryCoordinates, ...] | None = None
         self._mask_preview_rectangle: Rectangle | None = None
         self._mask_preview_line: Line2D | None = None
@@ -359,6 +463,13 @@ class ReducedDatasetView(QWidget):
         )
         self.canvas.mpl_connect("scroll_event", self._on_scroll)
         self.canvas.mpl_connect("key_press_event", self._on_spectrum_key_press)
+        self.canvas.mpl_connect("draw_event", self._record_spectrum_paint)
+        self.canvas.installEventFilter(self)
+        self.installEventFilter(self)
+        self._mask_escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        self._mask_escape.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._mask_escape.setEnabled(False)
+        self._mask_escape.activated.connect(self.cancel_active_mask_gesture)
         self.q_editor.q_center_draft_changed.connect(self._draw_q_center_draft)
         for control in (
             self.previous_button,
@@ -488,7 +599,13 @@ class ReducedDatasetView(QWidget):
         self._end_navigation_drag()
         self.cancel_manual_component_interaction()
         self._cancel_spectrum_zoom(redraw=False)
+        if self._mask_press_mapping is not None:
+            self._cancel_mask_gesture()
+        self._close_boundary_value_editor()
+        self._boundary_labels.clear()
+        self._mask_inspection_spans = ()
         self.dataset = None
+        self._painted_mask_mapping = None
         self.overview_source_dataset = None
         self.overview_provenance_label.clear()
         self.overview_provenance_label.hide()
@@ -766,7 +883,7 @@ class ReducedDatasetView(QWidget):
     def set_current_group(self, group_index: int) -> None:
         """Select a zero-based group and synchronize controls and plots."""
 
-        if self._boundary_drag_side is not None:
+        if self._mask_press_mapping is not None:
             self._cancel_mask_gesture()
         self.cancel_manual_component_interaction()
         dataset = self._require_dataset()
@@ -924,7 +1041,13 @@ class ReducedDatasetView(QWidget):
     def _draw_spectrum_figure(self, dataset: ReducedDataset) -> None:
         """Rebuild only the white Spectrum/result figure role."""
 
+        self._painted_mask_mapping = None
+        if self._mask_press_mapping is not None:
+            self._cancel_mask_gesture()
         self._cancel_spectrum_zoom(redraw=False)
+        self._close_boundary_value_editor()
+        self._boundary_labels.clear()
+        self._mask_inspection_spans = ()
         spectrum_figure = self.canvas.figure
         spectrum_figure.clear()
         self.spectrum_q_title = None
@@ -954,6 +1077,14 @@ class ReducedDatasetView(QWidget):
                 self.residual_axes,
                 self._manual_fit_result,
             )
+        if self._boundary_labels:
+            self._position_boundary_labels(self.spectrum_axes)
+        self.spectrum_axes.callbacks.connect(
+            "xlim_changed", self._on_spectrum_xlim_changed
+        )
+        self.spectrum_axes.callbacks.connect(
+            "ylim_changed", self._invalidate_spectrum_mapping
+        )
 
     def _draw_standardized_residual(
         self,
@@ -1061,11 +1192,13 @@ class ReducedDatasetView(QWidget):
                 capsize=1.5,
             )
         if self.mask_inspection_mode:
-            masked_points = finite_coordinates & excluded
-            if self.y_scale == "log":
-                masked_points = masked_points & (spectrum.intensity > 0.0)
+            masked_points = _visible_masked_points(
+                spectrum.energy, spectrum.intensity, excluded, self.y_scale
+            )
+            self._mask_inspection_spans = _draw_mask_inspection_spans(
+                axes, spectrum.energy, masked_points
+            )
             if np.any(masked_points):
-                _draw_mask_inspection_spans(axes, spectrum.energy, masked_points)
                 axes.scatter(
                     spectrum.energy[masked_points],
                     spectrum.intensity[masked_points],
@@ -1192,6 +1325,12 @@ class ReducedDatasetView(QWidget):
         self._boundary_handle_positions = {}
         if self._mask_boundary_coordinates is None:
             return
+        spectrum = self._require_dataset().spectra[self.current_group_index]
+        points = np.unique(spectrum.energy[np.isfinite(spectrum.energy)])
+        min_spacing = np.min(np.diff(points)) if points.size > 1 else np.inf
+        self._boundary_label_places = next(
+            (digits for digits in range(2, 6) if min_spacing > 10.0**-digits), 6
+        )
         coordinates = self._mask_boundary_coordinates[self.current_group_index]
         for side, value in (
             ("left", coordinates.left_energy),
@@ -1206,6 +1345,158 @@ class ReducedDatasetView(QWidget):
             )
             self._boundary_handle_artists[side] = line
             self._boundary_handle_positions[side] = value
+            left = side == "left"
+            label = _BoundaryValueLabel(
+                f"{value:.{self._boundary_label_places}f}",
+                (value, 1.0),
+                xycoords=axes.get_xaxis_transform(),
+                xytext=(-2 if left else 2, -2),
+                textcoords="offset points",
+                ha="right" if left else "left",
+                va="top",
+                fontsize=8,
+                color="#496d91",
+                bbox={
+                    "facecolor": SCIENTIFIC_BACKGROUND,
+                    "edgecolor": "none",
+                    "pad": 1,
+                },
+                annotation_clip=False,
+                clip_on=False,
+                zorder=7,
+            )
+            label.set_in_layout(False)
+            label.previous = self._boundary_labels.get("left")
+            axes.add_artist(label)
+            self._boundary_labels[side] = label
+
+    def _on_spectrum_xlim_changed(self, axes: Axes) -> None:
+        self._invalidate_spectrum_mapping(axes)
+        self._close_boundary_value_editor()
+        self._position_boundary_labels(axes)
+
+    def _invalidate_spectrum_mapping(self, _axes: Axes) -> None:
+        painted = self._painted_mask_mapping
+        if painted is not None and not painted.matches(self._spectrum_mask_mapping()):
+            self._painted_mask_mapping = None
+
+    def _record_spectrum_paint(self, event: DrawEvent) -> None:
+        if not event.canvas.is_saving():
+            self._painted_mask_mapping = self._spectrum_mask_mapping()
+
+    def _position_boundary_labels(self, axes: Axes) -> None:
+        xmin, xmax = sorted(axes.get_xlim())
+        pinned = {"left": 0, "right": 0}
+        for side, label in self._boundary_labels.items():
+            value = self._boundary_handle_positions[side]
+            text = f"{value:.{self._boundary_label_places}f}"
+            if xmin <= value <= xmax:
+                label.xycoords = axes.get_xaxis_transform()
+                label.xy = (value, 1.0)
+                label.base_offset = (-2 if side == "left" else 2, -2)
+                label.set_horizontalalignment("right" if side == "left" else "left")
+            else:
+                at_left = (value < xmin) != axes.xaxis_inverted()
+                edge = "left" if at_left else "right"
+                label.xycoords = axes.transAxes
+                label.xy = (0.0 if at_left else 1.0, 1.0)
+                label.base_offset = (3 if at_left else -3, -2 - 14 * pinned[edge])
+                label.set_horizontalalignment("left" if at_left else "right")
+                text = f"◀ {text}" if at_left else f"{text} ▶"
+                pinned[edge] += 1
+            label.set_text(text)
+            label.set_position(label.base_offset)
+
+    def _boundary_label_at(self, event: MouseEvent) -> str | None:
+        x, y = getattr(event, "x", None), getattr(event, "y", None)
+        if x is None or y is None:
+            return None
+        for side, label in self._boundary_labels.items():
+            if label.painted_box is not None and label.painted_box.contains(x, y):
+                return side
+        return None
+
+    def _start_boundary_value_edit(self, event: MouseEvent) -> bool:
+        if (
+            not self.mask_inspection_mode
+            or not self._mask_interaction_enabled
+            or event.button is not MouseButton.LEFT
+        ):
+            return False
+        side = self._boundary_label_at(event)
+        if side is not None:
+            label = self._boundary_labels[side]
+            bbox = label.painted_box
+            assert bbox is not None
+            self._close_boundary_value_editor()
+            value = label.get_text().removeprefix("◀ ").removesuffix(" ▶")
+            editor = QLineEdit(value, self.canvas)
+            editor.setObjectName("maskBoundaryValueEditor")
+            width = max(72, editor.fontMetrics().horizontalAdvance(editor.text()) + 16)
+            ratio = self.canvas.device_pixel_ratio
+            x = round(bbox.x0 / ratio)
+            y = round((self.canvas.figure.bbox.height - bbox.y1) / ratio)
+            editor.resize(width, editor.sizeHint().height())
+            editor.move(max(0, min(x, self.canvas.width() - width)), max(0, y))
+            group = self.current_group_index
+            original = editor.text()
+
+            def submit(
+                field: QLineEdit = editor,
+                group_index: int = group,
+                boundary_side: str = side,
+                initial: str = original,
+            ) -> None:
+                text = field.text()
+                self._close_boundary_value_editor()
+                if text != initial:
+                    self.mask_boundary_value_requested.emit(
+                        group_index, boundary_side, text
+                    )
+
+            editor.installEventFilter(self)
+            editor.returnPressed.connect(submit)
+            self._boundary_value_editor = editor
+            editor.show()
+            editor.setFocus()
+            editor.selectAll()
+            return True
+        return False
+
+    def _close_boundary_value_editor(self) -> None:
+        editor, self._boundary_value_editor = self._boundary_value_editor, None
+        if editor is not None:
+            editor.hide()
+            editor.deleteLater()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        kind = event.type()
+        if watched is self.canvas:
+            if kind in {QEvent.Type.Resize, QEvent.Type.DevicePixelRatioChange}:
+                self._painted_mask_mapping = None
+                self._close_boundary_value_editor()
+            if kind == QEvent.Type.ContextMenu and not self._mask_gesture_allows(
+                "idle"
+            ):
+                return True
+            if kind in {QEvent.Type.UngrabMouse, QEvent.Type.Hide, QEvent.Type.Close}:
+                self.cancel_active_mask_gesture()
+        elif (watched is self and kind == QEvent.Type.DeferredDelete) or (
+            watched is self.window()
+            and kind
+            in {
+                QEvent.Type.WindowDeactivate,
+                QEvent.Type.WindowBlocked,
+            }
+        ):
+            self.cancel_active_mask_gesture()
+        elif watched is self._boundary_value_editor:
+            if event.type() == QEvent.Type.FocusOut:
+                self._close_boundary_value_editor()
+            elif isinstance(event, QKeyEvent) and event.key() == Qt.Key.Key_Escape:
+                self._close_boundary_value_editor()
+                return True
+        return super().eventFilter(watched, event)
 
     def _effective_excluded_mask(self, point_count: int) -> np.ndarray:
         if self.selection is None:
@@ -1587,11 +1878,15 @@ class ReducedDatasetView(QWidget):
             )
         self._q_scale_layout_width = float(axes.bbox.width)
 
-    def _refresh_labels_after_canvas_resize(self, _event: DrawEvent) -> None:
+    def _refresh_labels_after_canvas_resize(self, event: DrawEvent) -> None:
         """Reflow sparse labels after Qt has resized the Matplotlib canvas."""
 
         dataset = self.dataset
-        if dataset is None:
+        if (
+            dataset is None
+            or event.canvas is not self.overview_canvas
+            or event.canvas.is_saving()
+        ):
             return
         if self.overview_visible and self.overview_axes is not None:
             layout_changed = self._refresh_q_scale_space_for_width(
@@ -1836,7 +2131,8 @@ class ReducedDatasetView(QWidget):
 
     def _on_spectrum_units_press(self, event: MouseEvent) -> None:
         if (
-            self._manual_component_kind is None
+            self._mask_gesture_allows("idle")
+            and self._manual_component_kind is None
             and getattr(event, "dblclick", False)
             and event.button is MouseButton.LEFT
             and self.spectrum_axes is not None
@@ -1846,7 +2142,8 @@ class ReducedDatasetView(QWidget):
 
     def _on_spectrum_q_press(self, event: MouseEvent) -> None:
         if (
-            self._manual_component_kind is None
+            self._mask_gesture_allows("idle")
+            and self._manual_component_kind is None
             and getattr(event, "dblclick", False)
             and event.button is MouseButton.LEFT
             and self.dataset is not None
@@ -1932,16 +2229,119 @@ class ReducedDatasetView(QWidget):
         self._navigation_drag_axes = None
         self.overview_canvas.end_pointer_capture()
 
+    def _spectrum_mask_mapping(self) -> _MaskGestureMapping | None:
+        axes = self.spectrum_axes
+        if axes is None:
+            return None
+        return _MaskGestureMapping(
+            axes,
+            (axes.get_xlim(), axes.get_ylim()),
+            axes.bbox.bounds,
+            (self.canvas.width(), self.canvas.height()),
+            (self.canvas.device_pixel_ratio, self.canvas.devicePixelRatioF()),
+        )
+
+    def _mask_mapping_changed(self) -> bool:
+        if self._mask_press_mapping is not None and (
+            not self._mask_press_mapping.matches(self._spectrum_mask_mapping())
+            or not self._mask_press_mapping.matches(self._painted_mask_mapping)
+        ):
+            self._cancel_mask_gesture()
+            return True
+        return False
+
+    def _mask_gesture_allows(
+        self,
+        kind: Literal["idle", "press", "motion", "release"],
+        event: MouseEvent | None = None,
+    ) -> bool:
+        owner = self._mask_owner_button
+        if kind == "idle":
+            return owner is None
+        assert event is not None
+        if kind == "press":
+            if event.button is not MouseButton.LEFT:
+                return False
+            if owner is not None:
+                # A native macOS Control-click can arrive as a left press.
+                qt_event = getattr(event, "guiEvent", None)
+                if (
+                    platform == "darwin"
+                    and isinstance(qt_event, QMouseEvent)
+                    and qt_event.modifiers() & Qt.KeyboardModifier.MetaModifier
+                ):
+                    self._mask_ignore_control_release = True
+                    return False
+                self._cancel_mask_gesture()
+            return True
+        if kind == "release":
+            if event.button is owner and self._mask_ignore_control_release:
+                self._mask_ignore_control_release = False
+                return False
+            return owner is not None and event.button is owner
+        buttons = getattr(event, "buttons", None)
+        if owner is not None and buttons is not None and owner not in buttons:
+            self._cancel_mask_gesture()
+            return False
+        return True
+
+    def _begin_mask_ownership(self, button: MouseButton) -> None:
+        self._mask_press_mapping = self._spectrum_mask_mapping()
+        self._mask_owner_button = button
+        self.window().installEventFilter(self)
+        self._mask_escape.setEnabled(True)
+
+    @property
+    def mask_boundary_gesture_active(self) -> bool:
+        return (
+            self._mask_owner_button is not None and self._boundary_drag_side is not None
+        )
+
+    @contextmanager
+    def mask_gesture_cleanup_on_error(self) -> Iterator[None]:
+        try:
+            yield
+        except Exception:
+            self.cancel_active_mask_gesture()
+            raise
+
+    def cancel_active_mask_gesture(self) -> None:
+        """Cancel before a native menu takes over pointer delivery."""
+
+        if not self._mask_gesture_allows("idle"):
+            self._cancel_mask_gesture()
+
     def _on_spectrum_button_press(self, event: MouseEvent) -> None:
+        with self.mask_gesture_cleanup_on_error():
+            self._handle_spectrum_button_press(event)
+
+    def _handle_spectrum_button_press(self, event: MouseEvent) -> None:
         if self._manual_component_kind is not None:
             self._handle_manual_component_press(event)
+            return
+        if self._mask_tool is not None and not self._mask_gesture_allows(
+            "press", event
+        ):
+            return
+        if self._start_boundary_value_edit(event):
             return
         if self._mask_tool is None:
             self._handle_spectrum_zoom_press(event)
             return
         if not self._mask_interaction_enabled:
             return
-        if event.button is not MouseButton.LEFT:
+        if getattr(event, "dblclick", False):
+            on_handle = self._boundary_side_at(event) is not None
+            self._cancel_mask_gesture()
+            if (
+                event.inaxes is self.spectrum_axes
+                and not on_handle
+                and not self._event_hits_spectrum_label(event)
+            ):
+                self.reset_view()
+            return
+        painted = self._painted_mask_mapping
+        if painted is None or not painted.matches(self._spectrum_mask_mapping()):
             return
         if self._mask_tool == "boundary":
             if not self.mask_inspection_mode:
@@ -1949,12 +2349,22 @@ class ReducedDatasetView(QWidget):
             side = self._boundary_side_at(event)
             if side is None:
                 return
+            self._begin_mask_ownership(MouseButton.LEFT)
             self._boundary_drag_side = side
+            self._boundary_drag_start = self._boundary_handle_positions[side]
+            self._boundary_press_x = self._boundary_event_pointer_x(event)
+            self.mask_boundary_preview_started.emit()
             return
         if event.inaxes is not self.spectrum_axes:
             return
         if event.xdata is None or event.ydata is None:
             return
+        self._begin_mask_ownership(MouseButton.LEFT)
+        x, y = getattr(event, "x", None), getattr(event, "y", None)
+        self._mask_press_pixel = (
+            (float(x), float(y)) if x is not None and y is not None else None
+        )
+        self._mask_dragged = False
         self._mask_points = [(float(event.xdata), float(event.ydata))]
         if self._mask_tool == "rectangle":
             self._mask_preview_rectangle = Rectangle(
@@ -1968,17 +2378,17 @@ class ReducedDatasetView(QWidget):
                 zorder=6,
             )
             assert self.spectrum_axes is not None
-            self.spectrum_axes.add_patch(self._mask_preview_rectangle)
+            self.spectrum_axes.add_artist(self._mask_preview_rectangle)
         else:
             assert self.spectrum_axes is not None
-            line = self.spectrum_axes.plot(
+            self._mask_preview_line = Line2D(
                 [event.xdata],
                 [event.ydata],
                 color=_mask_operation_color(self._effective_mask_operation()),
                 linewidth=1.0,
                 zorder=6,
             )
-            self._mask_preview_line = line[0]
+            self.spectrum_axes.add_artist(self._mask_preview_line)
         self._set_mask_operation_feedback(
             self._effective_mask_operation(),
             inverted=self._modifier_active(),
@@ -1986,21 +2396,33 @@ class ReducedDatasetView(QWidget):
         self.canvas.draw_idle()  # type: ignore[no-untyped-call]
 
     def _on_spectrum_mouse_motion(self, event: MouseEvent) -> None:
+        with self.mask_gesture_cleanup_on_error():
+            self._handle_spectrum_mouse_motion(event)
+
+    def _handle_spectrum_mouse_motion(self, event: MouseEvent) -> None:
         if self._manual_component_kind is not None:
             self._handle_manual_component_motion(event)
             return
         if self._mask_tool is None:
             self._handle_spectrum_zoom_motion(event)
             return
-        if not self._mask_interaction_enabled:
+        if (
+            not self._mask_interaction_enabled
+            or not self._mask_gesture_allows("motion", event)
+            or self._mask_mapping_changed()
+        ):
             return
         if self._boundary_drag_side is not None:
+            pointer_x = self._boundary_event_pointer_x(event)
+            if pointer_x is not None and pointer_x != self._boundary_press_x:
+                self._boundary_moved_horizontally = True
             if event.inaxes is self.spectrum_axes and event.xdata is not None:
                 self._move_boundary_preview(
                     self._boundary_drag_side,
                     float(event.xdata),
                 )
             return
+        self._track_mask_drag(event)
         if not self._mask_points:
             self._set_boundary_cursor(event)
             return
@@ -2014,24 +2436,55 @@ class ReducedDatasetView(QWidget):
         self.canvas.draw_idle()  # type: ignore[no-untyped-call]
 
     def _on_spectrum_button_release(self, event: MouseEvent) -> None:
+        with self.mask_gesture_cleanup_on_error():
+            self._handle_spectrum_button_release(event)
+
+    def _handle_spectrum_button_release(self, event: MouseEvent) -> None:
+        if self._boundary_value_editor is not None:
+            return
         if self._manual_component_kind is not None:
             self._handle_manual_component_release(event)
             return
         if self._mask_tool is None:
             self._handle_spectrum_zoom_release(event)
             return
+        if (
+            not self._mask_gesture_allows("release", event)
+            or self._mask_mapping_changed()
+        ):
+            return
         if self._boundary_drag_side is not None:
             side = self._boundary_drag_side
-            self._boundary_drag_side = None
-            energy = self._boundary_handle_positions.get(side)
-            if energy is not None:
+            energy = None
+            if event.inaxes is self.spectrum_axes and event.xdata is not None:
+                pointer_x = self._boundary_event_pointer_x(event)
+                # Pressing within the handle's hit tolerance is not itself a drag.
+                energy = (
+                    self._boundary_drag_start
+                    if not self._boundary_moved_horizontally
+                    and pointer_x is not None
+                    and pointer_x == self._boundary_press_x
+                    else self._move_boundary_preview(side, float(event.xdata))
+                )
+            if self._mask_owner_button is None:  # A Qt preview slot may have cancelled.
+                return
+            if energy is None:
+                # Outside or rejected release: keep the last shown snap.
+                energy = self._boundary_handle_positions.get(side)
+            start = self._boundary_drag_start
+            self._cancel_mask_gesture()
+            if energy is not None and energy != start:
                 self.mask_boundary_requested.emit(
                     self.current_group_index,
                     side,
                     energy,
                 )
-            self._set_boundary_cursor(event)
             return
+        self._track_mask_drag(event)
+        if self._mask_press_pixel is not None and not self._mask_dragged:
+            self._cancel_mask_gesture()
+            return
+        self._mask_press_pixel = None
         if self._mask_tool not in {"rectangle", "lasso"} or not self._mask_points:
             self._cancel_mask_gesture()
             return
@@ -2043,11 +2496,12 @@ class ReducedDatasetView(QWidget):
             self._update_mask_gesture(float(event.xdata), float(event.ydata))
         group_index = self.current_group_index
         operation = self._effective_mask_operation()
-        self._clear_mask_preview_artists()
+        vertices = tuple(self._mask_points)
+        self._cancel_mask_gesture()
         if self._mask_tool == "rectangle":
-            if len(self._mask_points) >= 2:
-                start_x, start_y = self._mask_points[0]
-                end_x, end_y = self._mask_points[-1]
+            if len(vertices) >= 2 and vertices[0] != vertices[-1]:
+                start_x, start_y = vertices[0]
+                end_x, end_y = vertices[-1]
                 self.mask_rectangle_requested.emit(
                     group_index,
                     start_x,
@@ -2057,13 +2511,28 @@ class ReducedDatasetView(QWidget):
                     operation,
                 )
         else:
-            vertices = tuple(self._mask_points)
             if len(vertices) >= 3:
                 self.mask_lasso_requested.emit(group_index, vertices, operation)
-        self._mask_points = []
-        self._set_mask_operation_feedback(self.mask_operation, inverted=False)
+
+    def _track_mask_drag(self, event: MouseEvent) -> None:
+        """Distinguish a Mask drag from the first click of a double-click."""
+        start = self._mask_press_pixel
+        if start is None:
+            return
+        x, y = getattr(event, "x", None), getattr(event, "y", None)
+        if x is None or y is None:
+            return
+        distance = QApplication.styleHints().mouseDoubleClickDistance()
+        if max(abs(x - start[0]), abs(y - start[1])) > (
+            distance * self.canvas.device_pixel_ratio
+        ):
+            self._mask_dragged = True
 
     def _on_spectrum_key_press(self, event: KeyEvent) -> None:
+        if not self._mask_gesture_allows("idle"):
+            if event.key == "escape":
+                self._cancel_mask_gesture()
+            return
         if event.key == "escape":
             if self._manual_component_kind is not None:
                 self.cancel_manual_component_interaction()
@@ -2341,6 +2810,7 @@ class ReducedDatasetView(QWidget):
 
         if self.spectrum_axes is None:
             return None
+        xmin, xmax = sorted(self.spectrum_axes.get_xlim())
         event_x = getattr(event, "x", None)
         event_y = getattr(event, "y", None)
         if event_x is not None:
@@ -2354,6 +2824,8 @@ class ReducedDatasetView(QWidget):
             ):
                 return None
             for side, x_data in self._boundary_handle_positions.items():
+                if not xmin <= x_data <= xmax:
+                    continue
                 handle_x = self.spectrum_axes.get_xaxis_transform().transform(
                     (x_data, 0.5)
                 )[0]
@@ -2365,20 +2837,65 @@ class ReducedDatasetView(QWidget):
         left, right = self.spectrum_axes.get_xlim()
         tolerance = abs(right - left) * 0.02
         for side, x_data in self._boundary_handle_positions.items():
-            if abs(float(event.xdata) - x_data) <= tolerance:
+            if xmin <= x_data <= xmax and abs(float(event.xdata) - x_data) <= tolerance:
                 return side
         return None
 
-    def _move_boundary_preview(self, side: str, energy: float) -> None:
-        """Move the visible handle and request a non-committing core preview."""
+    @staticmethod
+    def _boundary_event_pointer_x(event: MouseEvent) -> float | None:
+        qt_event = getattr(event, "guiEvent", None)
+        if isinstance(qt_event, QMouseEvent):
+            return qt_event.position().x()
+        x = getattr(event, "x", None)
+        return None if x is None else float(x)
 
-        if not self._mask_interaction_enabled:
+    def _move_boundary_preview(self, side: str, energy: float) -> float | None:
+        """Request snapping and return the coordinate accepted synchronously."""
+
+        self._boundary_preview_value = None
+        if self._mask_interaction_enabled:
+            self.mask_boundary_previewed.emit(self.current_group_index, side, energy)
+        return self._boundary_preview_value
+
+    def show_mask_boundary_preview(
+        self, side: str, energy: float, selection: FittingSelection
+    ) -> None:
+        """Move the handle and shading without publishing the preview selection."""
+
+        axes = self.spectrum_axes
+        if side != self._boundary_drag_side or axes is None:
             return
+        self._boundary_preview_value = energy
+        group = self.current_group_index
+        spectrum = self._require_dataset().spectra[group]
+        masked_points = _visible_masked_points(
+            spectrum.energy,
+            spectrum.intensity,
+            selection.excluded_mask(group),
+            self.y_scale,
+        )
+        for span in self._boundary_preview_spans or ():
+            span.remove()
+        for span in self._mask_inspection_spans:
+            span.set_visible(False)
+        self._boundary_preview_spans = _draw_mask_inspection_spans(
+            axes, spectrum.energy, masked_points
+        )
+        self._position_boundary_handle(side, energy)
+        self.canvas.draw_idle()  # type: ignore[no-untyped-call]
+
+    def _position_boundary_handle(self, side: str, energy: float) -> None:
         artist = self._boundary_handle_artists.get(side)
-        if artist is not None:
-            artist.set_xdata([energy, energy])
+        axes = self.spectrum_axes
+        if (
+            artist is None
+            or axes is None
+            or self._boundary_handle_positions.get(side) == energy
+        ):
+            return
+        artist.set_xdata([energy, energy])
         self._boundary_handle_positions[side] = energy
-        self.mask_boundary_previewed.emit(self.current_group_index, side, energy)
+        self._position_boundary_labels(axes)
         self.canvas.draw_idle()  # type: ignore[no-untyped-call]
 
     def _update_mask_gesture(self, x_data: float, y_data: float) -> None:
@@ -2442,12 +2959,35 @@ class ReducedDatasetView(QWidget):
             self._mask_preview_line = None
 
     def _cancel_mask_gesture(self) -> None:
-        boundary_drag_active = self._boundary_drag_side is not None
+        self._close_boundary_value_editor()
+        side, start = self._boundary_drag_side, self._boundary_drag_start
+        if self._mask_owner_button is not None:
+            self._mask_owner_button = None
+            self.window().removeEventFilter(self)
+            self._mask_escape.setEnabled(False)
+            self.canvas.unsetCursor()
+        self._mask_press_mapping = None
+        self._mask_ignore_control_release = False
+        self._mask_press_pixel = None
         self._boundary_drag_side = None
+        self._boundary_drag_start = None
+        self._boundary_press_x = None
+        self._boundary_moved_horizontally = False
+        self._boundary_preview_value = None
+        if self._boundary_preview_spans is not None:
+            for span in self._boundary_preview_spans:
+                span.remove()
+            self._boundary_preview_spans = None
+            for span in self._mask_inspection_spans:
+                span.set_visible(True)
+            self.canvas.draw_idle()  # type: ignore[no-untyped-call]
+
+        self._mask_dragged = False
         self._mask_points = []
         self._clear_mask_preview_artists()
         self._set_mask_operation_feedback(self.mask_operation, inverted=False)
-        if boundary_drag_active:
+        if side is not None and start is not None:
+            self._position_boundary_handle(side, start)
             self.mask_boundary_preview_cancelled.emit()
         self.canvas.draw_idle()  # type: ignore[no-untyped-call]
 
@@ -2551,12 +3091,17 @@ class ReducedDatasetView(QWidget):
         lock_action.setCheckable(True)
         lock_action.setChecked(self.y_range_locked)
         lock_action.triggered.connect(self.set_y_range_locked)
+        if self.mask_edit_available:
+            menu.addSeparator()
+            self._add_mask_edit_action(menu)
         menu.addSeparator()
-        self._add_mask_edit_action(menu)
+        save = menu.addAction("Save Figure…")
+        save.setEnabled(self.spectrum_axes is not None)
+        save.triggered.connect(self.save_spectrum_requested.emit)
         return menu
 
     def _show_spectrum_context_menu(self, position: QPoint) -> None:
-        if self.spectrum_axes is None:
+        if not self._mask_gesture_allows("idle") or self.spectrum_axes is None:
             return
         menu = self._build_spectrum_context_menu()
         menu.exec(self.canvas.mapToGlobal(position))
@@ -2587,7 +3132,17 @@ class ReducedDatasetView(QWidget):
         menu.addSeparator()
         self._add_q_assignment_action(menu)
         self._add_mask_edit_action(menu)
+        menu.addSeparator()
+        save = menu.addAction("Save Figure…")
+        save.setEnabled(
+            self.overview_axes is not None or self.navigator_axes is not None
+        )
+        save.triggered.connect(self.save_overview_requested.emit)
         return menu
+
+    @property
+    def overview_export_chrome(self) -> tuple[str, str]:
+        return self._overview_text, self._overview_border
 
     def _show_navigation_q_context_menu(
         self,
@@ -2616,6 +3171,8 @@ class ReducedDatasetView(QWidget):
         action.triggered.connect(self.mask_edit_requested.emit)
 
     def _on_scroll(self, event: MouseEvent) -> None:
+        if not self._mask_gesture_allows("idle"):
+            return
         if self.spectrum_axes is not None and _event_touches_axes(
             event,
             self.spectrum_axes,
@@ -2650,6 +3207,7 @@ class ReducedDatasetView(QWidget):
         in_y_axis = bbox.y0 <= event.y <= bbox.y1 and event.x < bbox.x0
         if not (inside_body or in_x_axis or in_y_axis):
             return
+        self._close_boundary_value_editor()
         x_cursor, y_cursor = axes.transData.inverted().transform((event.x, event.y))
         scale = 0.8 if event.button == "up" else 1.25
         if inside_body or in_x_axis:
@@ -2674,27 +3232,7 @@ def _overview_x_cell_bounds(
 ) -> tuple[tuple[float, float], ...]:
     """Return display-only contiguous x-cell bounds around Group/Q centers."""
 
-    if dataset.q_bins is not None and dataset.q_bins.edges is not None:
-        return tuple(
-            (float(lower), float(upper))
-            for lower, upper in zip(
-                dataset.q_bins.edges[:-1],
-                dataset.q_bins.edges[1:],
-                strict=True,
-            )
-        )
-    if coordinates.size == 1:
-        coordinate = float(coordinates[0])
-        return ((coordinate - 0.5, coordinate + 0.5),)
-    if np.all(np.diff(coordinates) > 0.0):
-        edges = _center_cell_edges(coordinates)
-        return tuple(
-            (float(lower), float(upper))
-            for lower, upper in zip(edges[:-1], edges[1:], strict=True)
-        )
-    return tuple(
-        _individual_cell_bounds(coordinates, index) for index in range(len(coordinates))
-    )
+    return display_q_cell_bounds(dataset.q_bins, coordinates)
 
 
 def _overview_group_index_at_coordinate(
@@ -2777,36 +3315,6 @@ def _discrete_label_indices(
     return ()
 
 
-def _individual_cell_bounds(
-    coordinates: np.ndarray,
-    index: int,
-) -> tuple[float, float]:
-    """Return a display-only width for unordered representative Q values."""
-
-    coordinate = float(coordinates[index])
-    distances = np.abs(coordinates - coordinate)
-    positive_distances = distances[distances > 0.0]
-    half_width = (
-        float(np.min(positive_distances) / 2.0) if positive_distances.size else 0.5
-    )
-    return (coordinate - half_width, coordinate + half_width)
-
-
-def _center_cell_edges(centers: np.ndarray) -> np.ndarray:
-    """Derive display cell boundaries from ordered center coordinates only."""
-
-    if centers.size == 1:
-        return np.array([centers[0] - 0.5, centers[0] + 0.5])
-    middle = (centers[:-1] + centers[1:]) / 2.0
-    return np.concatenate(
-        (
-            [centers[0] - (middle[0] - centers[0])],
-            middle,
-            [centers[-1] + (centers[-1] - middle[-1])],
-        )
-    )
-
-
 class _NonpositiveUnderLogNorm(LogNorm):
     """Log-normalize positives while mapping finite nonpositives below range."""
 
@@ -2870,7 +3378,7 @@ def _draw_spectrum_overview_column(
     masked_intensity = np.ma.masked_invalid(column_intensity).reshape(-1, 1)
     return axes.pcolormesh(
         np.asarray(x_bounds),
-        _center_cell_edges(column_energy),
+        center_cell_edges(column_energy),
         masked_intensity,
         cmap=OVERVIEW_COLORMAP,
         norm=norm,
@@ -2908,7 +3416,7 @@ def _draw_mask_overlay_column(
     )
     axes.pcolormesh(
         np.asarray(x_bounds),
-        _center_cell_edges(coordinates),
+        center_cell_edges(coordinates),
         overlay,
         cmap=ListedColormap([color]),
         shading="flat",
@@ -2945,27 +3453,42 @@ def _plot_visible_spectrum_segments(
         )
 
 
+def _visible_masked_points(
+    energy: np.ndarray, intensity: np.ndarray, excluded: np.ndarray, y_scale: str
+) -> np.ndarray:
+    masked = np.isfinite(energy) & np.isfinite(intensity) & excluded
+    return np.asarray(masked & (intensity > 0.0) if y_scale == "log" else masked)
+
+
 def _draw_mask_inspection_spans(
     axes: Axes,
     energy: np.ndarray,
     masked: np.ndarray,
-) -> None:
+) -> tuple[Rectangle, ...]:
     """Add restrained task-only range cues behind individually inspectable points."""
 
     indices = np.flatnonzero(masked)
     if not indices.size:
-        return
+        return ()
+    spans = []
     starts = np.r_[0, np.flatnonzero(np.diff(indices) != 1) + 1]
     stops = np.r_[starts[1:], indices.size]
     for start, stop in zip(starts, stops, strict=True):
         run = indices[start:stop]
-        axes.axvspan(
-            energy[run[0]],
-            energy[run[-1]],
+        left = energy[run[0]]
+        span = Rectangle(
+            (left, 0),
+            energy[run[-1]] - left,
+            1,
+            transform=axes.get_xaxis_transform(which="grid"),
             facecolor="#8d819d",
             alpha=0.12,
             zorder=1,
         )
+        span.set_in_layout(False)
+        axes.add_artist(span)  # Unlike axvspan, this does not update data limits.
+        spans.append(span)
+    return tuple(spans)
 
 
 def _mask_operation_color(operation: str) -> str:

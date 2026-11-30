@@ -72,6 +72,7 @@ from ezqens.gui.scientific_canvas import (
     SCIENTIFIC_UNCERTAINTY_COLOR,
     ScientificCanvas,
     clamped_axes_data_point,
+    display_q_cell_bounds,
     log_display_values,
     symlog_linthresh,
     zoom_limits,
@@ -1553,7 +1554,7 @@ class AutoFitCandidateDialog(QDialog):
             self._establish_derived_q_extent(fwhm_axes, derived)
             self.fwhm_current_markers_by_candidate[candidate] = self._q_selection_box(
                 fwhm_axes,
-                derived,
+                derived.q_bins,
             )
             fwhm_axes.set_ylabel("FWHM (meV)" if show_ylabels else "")
             if self.fwhm_y_scale == "log":
@@ -1579,7 +1580,7 @@ class AutoFitCandidateDialog(QDialog):
             self._establish_derived_q_extent(eisf_axes, derived)
             self.eisf_current_markers_by_candidate[candidate] = self._q_selection_box(
                 eisf_axes,
-                derived,
+                derived.q_bins,
             )
             eisf_axes.set_xlabel("Q (Å⁻¹)")
             eisf_axes.set_ylabel("EISF" if show_ylabels else "")
@@ -1600,18 +1601,14 @@ class AutoFitCandidateDialog(QDialog):
         )
         axes.autoscale_view(scalex=True, scaley=False)
 
-    def _q_selection_box(self, axes: Axes, derived: DerivedQENSResult) -> Rectangle:
-        edges = derived.q_bins.edges
-        if edges is not None:
-            left = float(edges[self.current_group_index])
-            right = float(edges[self.current_group_index + 1])
-            geometry_name = "currentQBinSelection"
-        else:
-            current_q = derived.point(self.current_group_index).q_value
-            display_half_width = (axes.get_xlim()[1] - axes.get_xlim()[0]) * 0.012
-            left = current_q - display_half_width
-            right = current_q + display_half_width
-            geometry_name = "currentRepresentativeQSelection"
+    def _q_selection_box(self, axes: Axes, q_bins: QBins) -> Rectangle:
+        cells = display_q_cell_bounds(q_bins, q_bins.q_values, narrow_single_q=True)
+        left, right = cells[self.current_group_index]
+        geometry_name = (
+            "currentQBinSelection"
+            if q_bins.edges is not None
+            else "currentRepresentativeQSelection"
+        )
         box = Rectangle(
             (left, 0.0),
             right - left,
@@ -1619,12 +1616,12 @@ class AutoFitCandidateDialog(QDialog):
             transform=axes.get_xaxis_transform(),
             fill=True,
             zorder=6,
-            clip_on=False,
+            clip_on=True,
             label="_current_q_selection",
         )
         box.set_gid(geometry_name)
         self._style_q_selection(box, "drag" if self._q_drag_source else "default")
-        axes.add_patch(box)
+        axes.add_artist(box)  # Selection must not contribute to data limits.
         return box
 
     @staticmethod

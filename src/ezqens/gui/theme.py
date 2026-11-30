@@ -533,9 +533,6 @@ QTreeWidget::item:hover {{
 QTreeWidget::item:focus {{
     border: 1px solid {tokens.border_focus};
 }}
-QTreeWidget::branch:selected {{
-    background: transparent;
-}}
 QSplitter::handle {{
     background: transparent;
     border: 0;

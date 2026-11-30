@@ -5,9 +5,17 @@ from __future__ import annotations
 import os
 import unicodedata
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import uuid4
 
+from matplotlib import rc_context
+from matplotlib.colors import to_rgba
+from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
+from matplotlib.spines import Spine
+from matplotlib.text import Text
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -24,8 +32,14 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid
 
 from ezqens.gui.dialogs import confirm_dialog, show_message_dialog
+from ezqens.gui.scientific_canvas import (
+    SCIENTIFIC_BACKGROUND,
+    SCIENTIFIC_MEASURED_COLOR,
+    SCIENTIFIC_UNCERTAINTY_COLOR,
+)
 from ezqens.gui.workspace import (
     DatasetState,
     ProjectState,
@@ -38,6 +52,15 @@ type ResultItem = SavedFitResult | ResultWorkingCopy
 
 _LAST_DIRECTORY = "export/last_directory"
 _FILE_FILTER = "Tab-separated data (*.dat)"
+_FIGURE_FORMATS = {
+    "PNG image (*.png)": "png",
+    "PDF document (*.pdf)": "pdf",
+    "SVG image (*.svg)": "svg",
+}
+_LOCKED_FILE_HINT = (
+    "\nThe file may be open in another program (for example Excel or Origin). "
+    "Close it and try again."
+)
 
 
 @dataclass(frozen=True, eq=False)
@@ -54,16 +77,16 @@ class ExportFile:
 
     @property
     def name(self) -> str:
-        dataset = _file_part(self.target.dataset.name)
+        dataset = export_filename_part(self.target.dataset.name)
         item = self.target.item
         if item is None:
             return f"{dataset}_data.dat"
         assert isinstance(item, SavedFitResult)
         suffix = "parameters" if self.parameters else "fit"
-        return f"{dataset}_{_file_part(item.name)}_{suffix}.dat"
+        return f"{dataset}_{export_filename_part(item.name)}_{suffix}.dat"
 
 
-def _file_part(name: str) -> str:
+def export_filename_part(name: str) -> str:
     return (
         "".join(
             "_" if char in '/\\:*?"<>|' or unicodedata.category(char) == "Cc" else char
@@ -238,16 +261,13 @@ def _is_available_directory(path: Path) -> bool:
         return False
 
 
-def choose_destinations(
-    parent: QWidget, files: tuple[ExportFile, ...], settings: QSettings
-) -> tuple[Path, ...] | None:
+def _default_directory(source: Path | None, settings: QSettings) -> Path:
     remembered = settings.value(_LAST_DIRECTORY, "", type=str)
-    source = files[0].target.dataset.source_path
     remembered_dir = (
         Path(remembered) if isinstance(remembered, str) and remembered else None
     )
     source_dir = source.absolute().parent if source is not None else None
-    default = (
+    return (
         next(
             (
                 path
@@ -258,6 +278,12 @@ def choose_destinations(
         )
         or Path.home()
     )
+
+
+def choose_destinations(
+    parent: QWidget, files: tuple[ExportFile, ...], settings: QSettings
+) -> tuple[Path, ...] | None:
+    default = _default_directory(files[0].target.dataset.source_path, settings)
     paths: tuple[Path, ...]
     if len(files) == 1:
         chosen, _filter = QFileDialog.getSaveFileName(
@@ -281,6 +307,107 @@ def choose_destinations(
             return None
     settings.setValue(_LAST_DIRECTORY, str(paths[0].parent))
     return paths
+
+
+def save_figure(
+    parent: QWidget,
+    figure: Figure,
+    name: str,
+    source: Path | None,
+    settings: QSettings,
+    *,
+    view_is_current: Callable[[], bool],
+    fallback_parent: QWidget,
+    overview_chrome: Callable[[], tuple[str, str]] | None = None,
+) -> None:
+    def dialog_parent() -> QWidget:
+        return parent if isValid(parent) and parent.isVisible() else fallback_parent
+
+    def check_view() -> bool:
+        if view_is_current():
+            return True
+        show_message_dialog(
+            dialog_parent(),
+            "Save Figure",
+            "The displayed figure changed while choosing a file. "
+            "The figure was not saved.",
+        )
+        return False
+
+    chosen, selected_filter = QFileDialog.getSaveFileName(
+        parent,
+        "Save Figure",
+        str(_default_directory(source, settings) / f"{name}.png"),
+        ";;".join(_FIGURE_FORMATS),
+    )
+    if not chosen or not check_view():
+        return
+    path = Path(chosen)
+    if path.suffix[1:].casefold() not in _FIGURE_FORMATS.values():
+        path = Path(f"{path}.{_FIGURE_FORMATS.get(selected_filter, 'png')}")
+        if os.path.lexists(path):
+            confirmed = _confirm_replace(dialog_parent(), (path,))
+            if not check_view() or not confirmed:
+                return
+    temporary = path.with_name(f".ezqens-figure-{uuid4().hex}")
+    try:
+        # Exclusive create with the ordinary process umask, like data export.
+        stream = temporary.open("xb")
+        installed = False
+        try:
+            with stream, rc_context({"savefig.bbox": None}), ExitStack() as restore:
+                # Export the current geometry, not a new layout at the output DPI.
+                restore.callback(figure.set_layout_engine, figure.get_layout_engine())
+                figure.set_layout_engine("none")
+                if overview_chrome is not None:
+                    _prepare_white_overview(figure, overview_chrome(), restore)
+                figure.savefig(
+                    stream,
+                    format=path.suffix[1:].casefold(),
+                    dpi=300,
+                    facecolor=SCIENTIFIC_BACKGROUND,
+                    transparent=False,
+                )
+            os.replace(temporary, path)
+            installed = True
+        finally:
+            if not installed:
+                temporary.unlink(missing_ok=True)
+    except Exception as error:
+        message = (
+            "The figure was not saved. Any existing file at this location is "
+            f"unchanged.\n{error}"
+        )
+        if isinstance(error, PermissionError):
+            message += _LOCKED_FILE_HINT
+        show_message_dialog(dialog_parent(), "Save Figure Failed", message)
+    else:
+        settings.setValue(_LAST_DIRECTORY, str(path.parent))
+
+
+def _prepare_white_overview(
+    figure: Figure, chrome: tuple[str, str], restore: ExitStack
+) -> None:
+    """Keep overview labels readable on white without changing live styling."""
+    text_color, border_color = map(to_rgba, chrome)
+    for axes in figure.axes:
+        restore.callback(axes.set_facecolor, axes.get_facecolor())
+        axes.set_facecolor(SCIENTIFIC_BACKGROUND)
+    for text in figure.findobj(Text):
+        color = text.get_color()
+        if to_rgba(color) == text_color:
+            restore.callback(text.set_color, color)
+            text.set_color(SCIENTIFIC_MEASURED_COLOR)
+    for spine in figure.findobj(Spine):
+        color = spine.get_edgecolor()
+        if color == border_color:
+            restore.callback(spine.set_edgecolor, color)
+            spine.set_edgecolor(SCIENTIFIC_UNCERTAINTY_COLOR)
+    for line in figure.findobj(Line2D):
+        color = line.get_color()
+        if to_rgba(color) == border_color:
+            restore.callback(line.set_color, color)
+            line.set_color(SCIENTIFIC_UNCERTAINTY_COLOR)
 
 
 def _filename_key(name: str) -> str:
@@ -345,8 +472,5 @@ def write_exports(
             + "\n".join(f"{path.name} — {error}" for path, error in failures)
         )
     if any(isinstance(error, PermissionError) for _, error in failures):
-        message += (
-            "\nThe file may be open in another program (for example Excel or Origin). "
-            "Close it and try again."
-        )
+        message += _LOCKED_FILE_HINT
     show_message_dialog(parent, "Export Failed", message)

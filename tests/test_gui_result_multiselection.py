@@ -264,23 +264,24 @@ def test_context_menu_keeps_selection_or_reduces_without_loading(
 
     def multiple(menu: QMenu) -> None:
         assert [action.text() for action in menu.actions()] == [
-            "Delete 2 Results",
             "Export Data…",
             "Export Parameters…",
+            "",
+            "Delete 2 Results",
         ]
         assert _selected(state) == {id(a), id(b)}
 
     _context(state, b, multiple)
 
     def single(menu: QMenu) -> None:
-        assert [
-            action.text() for action in menu.actions() if not action.isSeparator()
-        ] == [
+        assert [action.text() for action in menu.actions()] == [
             "Rename…",
             "Mark as Best",
-            "Delete Result",
+            "",
             "Export Data…",
             "Export Parameters…",
+            "",
+            "Delete Result",
         ]
         assert _selected(state) == {id(c)}
 
@@ -345,7 +346,7 @@ def test_bulk_delete_confirms_counts_and_restores_default_once(
     def delete(menu: QMenu) -> None:
         nonlocal messages
         messages = _respond(("Delete Results", choice))
-        action = menu.actions()[0]
+        action = menu.actions()[-1]
         QTest.mouseClick(
             menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(action).center()
         )
@@ -375,7 +376,8 @@ def test_bulk_delete_skips_entry_replaced_while_menu_is_open(state: Problem) -> 
 
     def delete(menu: QMenu) -> None:
         nonlocal messages
-        assert menu.actions()[0].text() == "Delete 3 Results"
+        action = menu.actions()[-1]
+        assert action.text() == "Delete 3 Results"
         session.result_workspace = rename_saved_result(
             session.result_workspace, c, "New identity"
         )
@@ -384,7 +386,7 @@ def test_bulk_delete_skips_entry_replaced_while_menu_is_open(state: Problem) -> 
         QTest.mouseClick(
             menu,
             Qt.MouseButton.LeftButton,
-            pos=menu.actionGeometry(menu.actions()[0]).center(),
+            pos=menu.actionGeometry(action).center(),
         )
 
     _context(state, b, delete)
@@ -427,7 +429,7 @@ def test_bulk_delete_rechecks_identity_after_confirmation_and_counts_inactive_ed
         QTest.mouseClick(
             menu,
             Qt.MouseButton.LeftButton,
-            pos=menu.actionGeometry(menu.actions()[0]).center(),
+            pos=menu.actionGeometry(menu.actions()[-1]).center(),
         )
 
     _context(state, b, delete)
