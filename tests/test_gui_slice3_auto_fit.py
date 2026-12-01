@@ -1374,6 +1374,7 @@ def test_amber_q_selector_drag_snaps_groups_without_changing_views(
     dialog.fwhm_view_button.setChecked(True)
     dialog.eisf_view_button.setChecked(True)
     dialog.preview_canvas.draw()  # type: ignore[no-untyped-call]
+    dialog.preview_canvas.draw()  # type: ignore[no-untyped-call]
     axes_by_candidate = (
         dialog.fwhm_axes_by_candidate
         if source_plot == "fwhm"
@@ -1457,6 +1458,8 @@ def test_amber_q_selector_drag_snaps_groups_without_changing_views(
     )
     assert dialog.residual_axes_by_candidate[evidence.candidate] is not None
     current_spectrum = dialog.spectrum_axes_by_candidate[evidence.candidate]
+    dialog.preview_canvas.draw()  # type: ignore[no-untyped-call]
+    dialog.preview_canvas.draw()  # type: ignore[no-untyped-call]
     dialog._on_mouse_motion(pointer(float(edges[2] + 0.01)))
     assert dialog.spectrum_axes_by_candidate[evidence.candidate] is current_spectrum
     for current_marker in (
@@ -1477,6 +1480,8 @@ def test_amber_q_selector_drag_snaps_groups_without_changing_views(
         )
     )
     assert dialog.current_group_index == 0
+    dialog.preview_canvas.draw()  # type: ignore[no-untyped-call]
+    dialog.preview_canvas.draw()  # type: ignore[no-untyped-call]
     last_axes = axes_by_candidate[evidence.candidate]
     dialog._on_mouse_motion(
         cast(
@@ -1485,6 +1490,8 @@ def test_amber_q_selector_drag_snaps_groups_without_changing_views(
         )
     )
     assert dialog.current_group_index == 9
+    dialog.preview_canvas.draw()  # type: ignore[no-untyped-call]
+    dialog.preview_canvas.draw()  # type: ignore[no-untyped-call]
     dialog._on_button_release(pointer(float((edges[9] + edges[10]) / 2.0)))
     assert dialog._q_drag_source is None
     assert not dialog.preview_canvas.pointer_capture_active
@@ -1552,6 +1559,8 @@ def test_nonmonotonic_q_selector_drag_maps_physical_q_to_stored_group(
     dialog._sync_controls()
     dialog.fwhm_view_button.setChecked(True)
     dialog.eisf_view_button.setChecked(True)
+    dialog.preview_canvas.draw()  # type: ignore[no-untyped-call]
+    dialog.preview_canvas.draw()  # type: ignore[no-untyped-call]
     axes = dialog.fwhm_axes_by_candidate[evidence.candidate]
     start_display = axes.get_xaxis_transform().transform((0.5, 0.5))
     dialog._on_button_press(
@@ -1582,6 +1591,8 @@ def test_nonmonotonic_q_selector_drag_maps_physical_q_to_stored_group(
     assert current_marker.get_x() + current_marker.get_width() / 2.0 == pytest.approx(
         1.0
     )
+    dialog.preview_canvas.draw()  # type: ignore[no-untyped-call]
+    dialog.preview_canvas.draw()  # type: ignore[no-untyped-call]
     q_one_five_axes = dialog.fwhm_axes_by_candidate[evidence.candidate]
     q_one_five_display = q_one_five_axes.get_xaxis_transform().transform((1.5, 0.5))
     dialog._on_mouse_motion(
@@ -1594,8 +1605,15 @@ def test_nonmonotonic_q_selector_drag_maps_physical_q_to_stored_group(
     )
     assert dialog.current_group_index == 1
     assert dialog.preview_title.text() == "Group 2 / 10"
+    dialog.preview_canvas.draw()  # type: ignore[no-untyped-call]
+    dialog.preview_canvas.draw()  # type: ignore[no-untyped-call]
     dialog._on_button_release(
-        cast(MouseEvent, SimpleNamespace(x=float(q_one_five_display[0]), y=0.0))
+        cast(
+            MouseEvent,
+            SimpleNamespace(
+                button=MouseButton.LEFT, x=float(q_one_five_display[0]), y=0.0
+            ),
+        )
     )
     np.testing.assert_array_equal(
         nonmonotonic_q.q_values,
@@ -1914,11 +1932,16 @@ def test_autofit_wheel_routes_axes_to_zoom_and_canvas_gutters_to_scroll(
     assert scrollbar.value() > before_scroll
     assert dialog.spectrum_axes_by_candidate[evidence.candidate].get_xlim() == before_x
 
-    dialog.preview_canvas.begin_pointer_capture()
+    canvas = dialog.preview_canvas
+    canvas.draw()  # type: ignore[no-untyped-call]
+    canvas.draw()  # type: ignore[no-untyped-call]
+    target = dialog.spectrum_axes
+    assert target is not None
+    assert canvas.gesture.arm(target, lambda: None)
     captured_scroll = scrollbar.value()
     wheel_at((3.0, canvas_height - 3.0), -120)
     assert scrollbar.value() == captured_scroll
-    dialog.preview_canvas.end_pointer_capture()
+    canvas.gesture.finish()
     dialog.close()
 
 
@@ -1943,6 +1966,8 @@ def test_comparison_rectangle_zoom_owns_outside_drag_and_clamps_to_source_axes(
     dialog.preview_canvas.draw()  # type: ignore[no-untyped-call]
 
     def press_at(axes: Axes, data_point: tuple[float, float]) -> None:
+        dialog.preview_canvas.draw()  # type: ignore[no-untyped-call]
+        dialog.preview_canvas.draw()  # type: ignore[no-untyped-call]
         display = axes.transData.transform(data_point)
         dialog._on_button_press(
             cast(
@@ -2070,7 +2095,7 @@ def test_comparison_rectangle_zoom_owns_outside_drag_and_clamps_to_source_axes(
     before_cancel = (eisf.get_xlim(), eisf.get_ylim())
     center = (float(np.mean(before_cancel[0])), float(np.mean(before_cancel[1])))
     press_at(eisf, center)
-    dialog._cancel_zoom()
+    dialog.preview_canvas.gesture.finish()
     assert not dialog.preview_canvas.pointer_capture_active
     assert eisf.get_xlim() == before_cancel[0]
     assert eisf.get_ylim() == before_cancel[1]
@@ -2762,6 +2787,9 @@ def test_autofit_dialog_preview_and_explicit_adoption_are_group_local(
     assert dialog.residual_axes.get_xlim() == pytest.approx(zoomed_x_limits)
     assert dialog.residual_axes.get_yscale() == "linear"
 
+    # The draw callback can adjust the comparison margin for the next paint.
+    dialog.preview_canvas.draw()  # type: ignore[no-untyped-call]
+    dialog.preview_canvas.draw()  # type: ignore[no-untyped-call]
     axes = dialog.spectrum_axes
     start = (-0.2, max(float(axes.get_ylim()[0]), 0.01))
     end = (0.2, float(axes.get_ylim()[1]) * 0.9)
@@ -2796,6 +2824,7 @@ def test_autofit_dialog_preview_and_explicit_adoption_are_group_local(
             MouseEvent,
             SimpleNamespace(
                 inaxes=axes,
+                button=MouseButton.LEFT,
                 xdata=end[0],
                 ydata=end[1],
                 x=end_display[0],

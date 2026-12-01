@@ -465,6 +465,8 @@ class MainWindow(QMainWindow):
         if self._active_manual_session is None:
             raise RuntimeError("Manual draft assignment requires an active session")
         session = self._active_manual_session
+        if draft is not session.draft:
+            self._discard_pending_manual_interaction()
         session.draft = draft
 
     @property
@@ -712,6 +714,8 @@ class MainWindow(QMainWindow):
         ):
             event.ignore()
             return
+        if isValid(self.dataset_view):
+            self.dataset_view.cancel_canvas_gestures()
         if self._appearance_listener_connected:
             self._appearance_controller.theme_changed.disconnect(self._on_theme_changed)
             self._appearance_listener_connected = False
@@ -895,7 +899,7 @@ class MainWindow(QMainWindow):
         assert help_menu is not None
         help_menu.addAction(self.about_action)
         for menu in (file_menu, analysis_menu, view_menu, appearance_menu, help_menu):
-            menu.aboutToShow.connect(self.dataset_view.cancel_active_mask_gesture)
+            menu.aboutToShow.connect(self.dataset_view.cancel_canvas_gestures)
 
     def _build_central_workspace(self) -> QWidget:
         central_workspace = QWidget()
@@ -2191,6 +2195,8 @@ class MainWindow(QMainWindow):
                 owner, original_draft, dialog.outcome.group_index
             )
             self._manual_sessions[owner] = session
+        if (action != "save" or load_first) and session is self._active_manual_session:
+            self._discard_pending_manual_interaction()
         session.result_workspace = workspace
         if action == "save":
             self.workspace.refresh_dataset_analysis(owner[0])
@@ -2220,6 +2226,8 @@ class MainWindow(QMainWindow):
     ) -> None:
         """Bind one retained Sample session to the current editor and plot view."""
 
+        if self._active_manual_session is not session:
+            self._discard_pending_manual_interaction()
         self._active_manual_session = session
         session.context_for = lambda index: self._manual_context(session, index)
         self.set_inspector_visible(True)
@@ -2370,6 +2378,14 @@ class MainWindow(QMainWindow):
                     candidate.dataset,
                 ),
             )
+        association_changed = (
+            updated_workflow.resolution_associations != workflow.resolution_associations
+        )
+        if association_changed and self._manual_owner == (
+            target_project,
+            target_dataset.workflow_dataset_id,
+        ):
+            self._discard_pending_manual_interaction()
         self._workflow_projects[target_project] = updated_workflow
         if synchronized_resolution is not None:
             self.workspace.dataset_updated.emit(
@@ -2377,22 +2393,13 @@ class MainWindow(QMainWindow):
                 candidate,
                 synchronized_resolution,
             )
-        association_changed = (
-            updated_workflow.resolution_associations != workflow.resolution_associations
-        )
         target_session = self._manual_sessions.get(
             (
                 target_project,
                 target_dataset.workflow_dataset_id,
             )
         )
-        active_manual_sample = self._manual_owner == (
-            target_project,
-            target_dataset.workflow_dataset_id,
-        )
         if association_changed and target_session is not None:
-            if active_manual_sample:
-                self._discard_pending_manual_interaction()
             self._invalidate_manual_session(target_session)
         self._sync_manual_fit_entry()
         self._refresh_inspector_context()
@@ -2434,16 +2441,26 @@ class MainWindow(QMainWindow):
             replacement.role is not SpectrumRole.SAMPLE
             or len(previous.dataset.spectra) != len(replacement.spectra)
         )
-        if not retires:
-            return True
-        if self._fit_all_q_mutation_blocked():
-            return False
-        session = self._manual_sessions.get((project, previous.workflow_dataset_id))
-        return session is None or self._resolve_untitled(session)
+        if retires:
+            if self._fit_all_q_mutation_blocked():
+                return False
+            session = self._manual_sessions.get((project, previous.workflow_dataset_id))
+            if session is not None and not self._resolve_untitled(session):
+                return False
+        if self._open_project is project and self._open_dataset is previous:
+            if replacement is previous.dataset:
+                self.dataset_view.cancel_active_mask_gesture()
+            else:
+                self.dataset_view.cancel_canvas_gestures()
+        if self._manual_context_uses_dataset(project, previous):
+            self._discard_pending_manual_interaction()
+        return True
 
     def _retire_manual_editing(self, session: ManualFitSession) -> None:
         """Retire a preflight-approved draft; notifications cannot offer a veto."""
 
+        if session is self._active_manual_session:
+            self._discard_pending_manual_interaction()
         session.result_workspace, _draft = fresh_analysis(
             session.result_workspace, session.draft, discard_untitled=True
         )
@@ -2657,6 +2674,7 @@ class MainWindow(QMainWindow):
             or self._has_unresolved_fitting_context_draft()
         ):
             return
+        self._discard_pending_manual_interaction()
         anchor = self.dataset_view.current_group_index
         self._fit_all_q_generation += 1
         generation = self._fit_all_q_generation
@@ -2767,6 +2785,8 @@ class MainWindow(QMainWindow):
         ):
             self._finish_fit_all_q_run(generation)
             return
+        if session is self._active_manual_session:
+            self._discard_pending_manual_interaction()
         session.draft = outcome.adopted_draft
         workspace = session.result_workspace
         session.result_workspace = set_current_result(
@@ -3088,6 +3108,8 @@ class MainWindow(QMainWindow):
             return
         entry = workspace.best_saved_result or next(iter(workspace.saved_results), None)
         if entry is not None and entry.result.total_count == len(session.draft.setups):
+            if session is self._active_manual_session:
+                self._discard_pending_manual_interaction()
             session.result_workspace, _draft = load_saved_result(
                 workspace, session.draft, entry
             )
@@ -3236,6 +3258,8 @@ class MainWindow(QMainWindow):
         if not any(item is entry for item in session.result_workspace.saved_results):
             return
         was_active = session.result_workspace.active_item is entry
+        if was_active and session is self._active_manual_session:
+            self._discard_pending_manual_interaction()
         session.result_workspace = remove_saved_result(session.result_workspace, entry)
         if was_active:
             session.execution_by_group.clear()
@@ -3284,9 +3308,10 @@ class MainWindow(QMainWindow):
                 continue
             removed_active |= workspace.active_item is entry
             workspace = remove_saved_result(workspace, entry)
+        if removed_active and session is self._active_manual_session:
+            self._discard_pending_manual_interaction()
         session.result_workspace = workspace
         if removed_active:
-            self._discard_pending_manual_interaction()
             session.execution_by_group.clear()
             self._default_result_view(session)
         self.workspace.refresh_dataset_analysis(project)
@@ -3310,12 +3335,13 @@ class MainWindow(QMainWindow):
                     _manual_interaction_blocker_message(resolution.diagnostics),
                 )
                 return
-        self._pending_manual_interaction = begin_component_interaction(
+        pending = begin_component_interaction(
             self._manual_draft,
             group_index,
             kind,
         )
         self.dataset_view.begin_manual_component_interaction(kind)
+        self._pending_manual_interaction = pending
 
     def _cancel_manual_component_interaction(self) -> None:
         """Forget pending geometry before another task can commit it."""
@@ -3390,15 +3416,24 @@ class MainWindow(QMainWindow):
     ) -> None:
         """Render only the public workflow's transient scientific evaluation."""
 
+        with self.dataset_view.canvas.gesture.cleanup_on_error():
+            self._render_manual_component_preview(kind, hints)
+
+    def _render_manual_component_preview(
+        self, kind: ManualComponentKind, hints: dict[str, float] | None
+    ) -> None:
         pending = self._pending_manual_interaction
         if (
-            hints is None
-            or self._manual_draft is None
+            self._manual_draft is None
             or pending is None
             or pending.component_kind is not kind
+            or pending.group_index != self.dataset_view.current_group_index
             or self._open_project is None
             or self._open_dataset is None
         ):
+            self._discard_pending_manual_interaction()
+            return
+        if hints is None:
             self.dataset_view.set_manual_pending_preview(None)
             return
         workflow = self._workflow_project_for(self._open_project)
@@ -3437,7 +3472,7 @@ class MainWindow(QMainWindow):
         except WorkflowError:
             self.dataset_view.set_manual_pending_preview(None)
             return
-        self.dataset_view.set_manual_pending_preview(preview.evaluation)
+        self.dataset_view.set_manual_pending_preview(preview.evaluation, hints=hints)
 
     def _update_manual_parameter(
         self,
@@ -3946,6 +3981,7 @@ class MainWindow(QMainWindow):
         except ValueError as error:
             show_message_dialog(self, "Swap positions", str(error))
             return
+        self._discard_pending_manual_interaction()
         session.result_workspace = state
         session._template = draft
         self._refresh_manual_fit()
@@ -4467,6 +4503,7 @@ class MainWindow(QMainWindow):
             or self._mask_boundary_preview_active
         ):
             return False
+        self.dataset_view.cancel_active_mask_gesture()
         current = self.workspace.update_auto_mask(
             self._open_project,
             self._open_dataset,
@@ -4506,6 +4543,7 @@ class MainWindow(QMainWindow):
             )
         if choice == "cancel":
             return False
+        self.dataset_view.cancel_active_mask_gesture()
         if choice == "save" and not self.save_mask_task():
             return False
         if self._open_dataset is not None:
@@ -4529,6 +4567,7 @@ class MainWindow(QMainWindow):
     def _teardown_mask_task(self) -> None:
         """Clear all task-local view state after a Mask task has been resolved."""
 
+        self.dataset_view.cancel_active_mask_gesture()
         self.dataset_view.set_mask_inspection_mode(False)
         self.dataset_view.set_mask_tool(None)
         self.dataset_view.set_mask_boundary_coordinates(None)
@@ -4574,6 +4613,7 @@ class MainWindow(QMainWindow):
         try:
             # Validate the new core proposal before replacing the committed baseline.
             MaskTaskDraft(state, self._open_dataset.dataset)
+            self.dataset_view.cancel_active_mask_gesture()
             current = self.workspace.update_auto_mask(
                 self._open_project,
                 self._open_dataset,
@@ -4742,6 +4782,7 @@ class MainWindow(QMainWindow):
             if operation == "restore"
             else self._mask_draft.exclude_rectangle
         )
+        self.dataset_view.cancel_active_mask_gesture()
         if edit(
             group_index,
             lower_energy=lower_energy,
@@ -4764,6 +4805,7 @@ class MainWindow(QMainWindow):
             if operation == "restore"
             else self._mask_draft.exclude_lasso
         )
+        self.dataset_view.cancel_active_mask_gesture()
         if edit(group_index, vertices):
             self._refresh_mask_preview()
 
@@ -4782,7 +4824,7 @@ class MainWindow(QMainWindow):
 
         if self._fit_all_q_mutation_blocked() or self._mask_draft is None:
             return
-        with self.dataset_view.mask_gesture_cleanup_on_error():
+        with self.dataset_view.canvas.gesture.cleanup_on_error():
             boundary_side = BoundarySide(str(side))
             try:
                 selection, coordinates = self._mask_draft.preview_auto_boundary(
@@ -4807,6 +4849,7 @@ class MainWindow(QMainWindow):
         if self._fit_all_q_mutation_blocked() or self._mask_draft is None:
             return
         boundary_side = BoundarySide(str(side))
+        self.dataset_view.cancel_active_mask_gesture()
         try:
             self._mask_draft.set_auto_boundary(
                 group_index,
@@ -4873,6 +4916,7 @@ class MainWindow(QMainWindow):
             if not accepted:
                 return False
         try:
+            self.dataset_view.cancel_active_mask_gesture()
             changed = self._mask_draft.apply_boundary_to_all_groups(
                 self.dataset_view.current_group_index,
             )
@@ -4884,14 +4928,24 @@ class MainWindow(QMainWindow):
         return changed
 
     def _undo_mask(self) -> None:
-        if self._fit_all_q_mutation_blocked() or self._mask_draft is None:
+        if (
+            self._fit_all_q_mutation_blocked()
+            or self._mask_draft is None
+            or not self._mask_draft.can_undo
+        ):
             return
+        self.dataset_view.cancel_active_mask_gesture()
         self._mask_draft.undo()
         self._refresh_mask_preview()
 
     def _redo_mask(self) -> None:
-        if self._fit_all_q_mutation_blocked() or self._mask_draft is None:
+        if (
+            self._fit_all_q_mutation_blocked()
+            or self._mask_draft is None
+            or not self._mask_draft.can_redo
+        ):
             return
+        self.dataset_view.cancel_active_mask_gesture()
         self._mask_draft.redo()
         self._refresh_mask_preview()
 
@@ -4901,14 +4955,17 @@ class MainWindow(QMainWindow):
         if (
             not self._fit_all_q_mutation_blocked()
             and self._mask_draft is not None
-            and self._mask_draft.disable_auto_mask()
+            and self._mask_draft.can_disable_auto_mask
         ):
-            self._refresh_mask_preview()
+            self.dataset_view.cancel_active_mask_gesture()
+            if self._mask_draft.disable_auto_mask():
+                self._refresh_mask_preview()
 
     def _reset_mask_group(self) -> None:
         if self._fit_all_q_mutation_blocked() or self._mask_draft is None:
             return
         group_index = self.dataset_view.current_group_index
+        self.dataset_view.cancel_active_mask_gesture()
         if self._mask_draft.reset_group(group_index):
             self._refresh_mask_preview()
 
@@ -4928,6 +4985,7 @@ class MainWindow(QMainWindow):
             )
             if not accepted:
                 return False
+        self.dataset_view.cancel_active_mask_gesture()
         if self._mask_draft.reset_all():
             self._refresh_mask_preview()
             return True
