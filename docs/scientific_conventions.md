@@ -501,7 +501,7 @@ recommendation input, warning input, nor threshold.
 
 ## 7. Batch fitting
 
-Milestone-6 Multi-Q fitting applies one fixed branch topology through ordinary,
+Milestone-6 Multi-Q fitting applies one fixed branch composition through ordinary,
 independent Single-Q fits. It is not global or simultaneous fitting and creates
 no parameter coupling between Q groups.
 
@@ -523,8 +523,13 @@ At an edge anchor, only the available direction runs. A target uses fitted
 values from the nearest successful predecessor in its direction solely as
 execution-time optimizer starts. Failure at one Q does not stop the direction,
 does not seed the next Q, and does not erase completed neighboring results.
+Only Manual Fit to all Q uses the resolved target's legal start for a free
+shared slot with unequal predecessor member values—from the target's own
+current value for a kept relationship or the anchor relationship's current
+value for a transferred relationship—and records an INFO diagnostic for that
+slot.
 
-Continuation is Result-to-Result: ordinary fitted/current free-parameter values
+Continuation normally proceeds Result-to-Result: fitted free-parameter values
 come from a concrete successful Result, while a Method remains a reusable
 configuration system. Every production Result is bound to the exact dataset,
 Q assignment, retained fitting selection, prepared measured Resolution, and
@@ -556,13 +561,21 @@ The direct AutoFit B0 topology remains CONSTANT. An applied B0 Current Fit
 retains the frozen editable Manual representation: LINEAR with the fitted
 Offset and an exact fixed-zero Slope. No Multi-Q-specific B0 topology is added.
 
-Model topology is mandatory for a branch. User-selected Method categories may
+Model composition is mandatory for a branch. User-selected Method categories may
 also be transferred where applicable, including user bounds, Free/Fixed state
 and fixed values, parameter relationships, Resolution, Q-bin configuration,
 and fitting selection/context. When user-bound transfer is off, a target retains
 its own user-bound state; when on, the source Method's user bounds overwrite the
 target state. Group-local scientific/core constraints are always recomputed and
 remain authoritative.
+
+Manual Fit to all Q resolves Bounds, Fixed and Tie independently of Method
+application. Target settings match by visible slot, not component identity.
+Unchecked items keep their own setting if present; checked items overwrite
+with the anchor setting (including No limit, Free or Not tied) unless the
+keep-existing choice preserves a differing active own setting. Ties resolve
+as whole relationships; a target with infeasible resolved constraints is
+blocked rather than changing them.
 
 Component identities and Lorentzian numbering follow the anchor model through
 the branch. The workflow does not automatically relabel components by FWHM,

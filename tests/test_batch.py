@@ -23,7 +23,13 @@ from ezqens.batch import (
 )
 from ezqens.convolution import build_convolution_plan
 from ezqens.derived import DerivedPointStatus, derive_unified_qens
-from ezqens.domain import QBins, ReducedDataset, Spectrum, SpectrumRole
+from ezqens.domain import (
+    DiagnosticSeverity,
+    QBins,
+    ReducedDataset,
+    Spectrum,
+    SpectrumRole,
+)
 from ezqens.fitting import (
     BACKGROUND_COMPONENT,
     ELASTIC_COMPONENT,
@@ -36,6 +42,7 @@ from ezqens.fitting import (
     FitResult,
     FittingError,
     LorentzianComponent,
+    ManualFitDiagnosticCode,
     ManualParameterIntent,
     ParameterConfiguration,
     ParameterFamily,
@@ -58,8 +65,6 @@ from ezqens.resolution import (
 )
 from ezqens.workflow import (
     AutoFitCandidateBranchResult,
-    CenterTieIdentity,
-    CenterTieKind,
     FittingWorkspaceState,
     ManualCenterGroupState,
     ManualComponentKind,
@@ -84,6 +89,10 @@ from ezqens.workflow import (
     SelectedAutoFitMultiQResult,
     SelectedAutoFitProgressEvent,
     SingleQAutoFitOutcome,
+    TieIdentity,
+    TieKind,
+    TransferCategory,
+    TransferItemKey,
     UnifiedResult,
     WorkflowProject,
     active_manual_draft,
@@ -114,6 +123,7 @@ from ezqens.workflow import (
     load_saved_result,
     materialize_manual_model,
     open_manual_fit_draft,
+    preview_fit_all_q_transfer_conflicts,
     remove_manual_component,
     remove_saved_result,
     rename_saved_result,
@@ -136,6 +146,7 @@ from ezqens.workflow import (
     update_manual_parameter,
     update_working_draft,
 )
+from ezqens.workflow.constraint_transfer import _target_model
 from ezqens.workflow.manual_state import replace_parameter_intent
 from ezqens.workflow.results import _issue_result_snapshot as _issue_snapshot
 
@@ -1565,6 +1576,9 @@ def test_many_to_one_seed_mapping_blocks_when_source_values_disagree(
     assert blocked.status is MultiQFitStatus.BLOCKED
     assert blocked.seed_group_index is None
     assert "unambiguously" in blocked.diagnostics[0].message
+    assert {item.code for item in blocked.diagnostics} == {
+        ManualFitDiagnosticCode.INVALID_PARAMETER_CONFIGURATION
+    }
 
 
 def test_lorentzian_values_propagate_by_identity_without_width_rematching(
@@ -1937,7 +1951,7 @@ def _s5_constraint_model() -> ManualModelState:
     )
 
 
-def test_active_transferable_constraints_expose_only_effective_s5_state() -> None:
+def test_active_transferable_constraints_expose_active_and_cleared_s5_state() -> None:
     model = _s5_constraint_model()
     active = active_transferable_constraints(model)
     disabled_area = ParameterReference(L2, ParameterFamily.AREA)
@@ -1945,15 +1959,17 @@ def test_active_transferable_constraints_expose_only_effective_s5_state() -> Non
 
     bounds = {item.reference: item for item in active.bounds}
     elastic_area = ParameterReference(ELASTIC_COMPONENT, ParameterFamily.AREA)
-    assert disabled_area not in bounds
+    assert (bounds[disabled_area].lower, bounds[disabled_area].upper) == (None, None)
     assert bounds[elastic_area].lower == 0.0
     assert bounds[elastic_area].upper == 2.0
-    assert {item.reference for item in active.fixed} == {fixed_offset}
-    assert active.fixed[0].value == pytest.approx(-0.03)
+    fixed = {item.reference: item.value for item in active.fixed}
+    assert fixed.keys() == set(model.parameter_references()) == bounds.keys()
+    assert fixed[fixed_offset] == pytest.approx(-0.03)
+    assert fixed[elastic_area] is None
 
     ties = {item.identity: item.members for item in active.center_ties}
-    group_identity = CenterTieIdentity(CenterTieKind.CENTER_GROUP, "shared-center")
-    chain_identity = CenterTieIdentity(CenterTieKind.PARAMETER_TIE, "center-chain")
+    group_identity = TieIdentity(TieKind.CENTER_GROUP, "shared-center")
+    chain_identity = TieIdentity(TieKind.PARAMETER_TIE, "center-chain")
     assert ties[group_identity] == (
         ParameterReference(ELASTIC_COMPONENT, ParameterFamily.CENTER),
         ParameterReference(L1, ParameterFamily.CENTER),
@@ -1966,6 +1982,9 @@ def test_active_transferable_constraints_expose_only_effective_s5_state() -> Non
         ),
     )
     assert all(item.identity.group_id != "width-chain" for item in active.center_ties)
+    assert any(item.identity.group_id == "width-chain" for item in active.ties)
+    assert disabled_area in active.not_tied
+    assert fixed_offset not in active.not_tied
 
 
 def test_active_transferable_constraints_derive_legacy_tie_from_structure() -> None:
@@ -1973,7 +1992,7 @@ def test_active_transferable_constraints_derive_legacy_tie_from_structure() -> N
     legacy = next(
         item
         for item in active.center_ties
-        if item.identity.kind is CenterTieKind.LEGACY_SHARED_CENTER
+        if item.identity.kind is TieKind.LEGACY_SHARED_CENTER
     )
     assert legacy.identity.group_id is None
     assert legacy.members == (
@@ -1987,44 +2006,47 @@ def test_s5_transfer_policy_selects_active_constraints_atomically() -> None:
     model = _s5_constraint_model()
     bounds_reference = ParameterReference(ELASTIC_COMPONENT, ParameterFamily.AREA)
     fixed_reference = ParameterReference(BACKGROUND_COMPONENT, ParameterFamily.OFFSET)
-    tie_identity = CenterTieIdentity(CenterTieKind.PARAMETER_TIE, "center-chain")
+    tie_identity = TieIdentity(TieKind.PARAMETER_TIE, "center-chain")
 
     policy = MultiQConstraintTransferPolicy(
         model,
         bounds=frozenset((bounds_reference,)),
         fixed=frozenset((fixed_reference,)),
-        center_ties=frozenset((tie_identity,)),
+        ties=frozenset((tie_identity,)),
     )
     assert policy.bounds == frozenset((bounds_reference,))
     assert policy.fixed == frozenset((fixed_reference,))
-    assert policy.center_ties == frozenset((tie_identity,))
+    assert policy.ties == frozenset((tie_identity,))
+    assert TransferItemKey(TransferCategory.TIE, tie_identity) in policy.checked_items
+    with pytest.raises(ValueError, match="must be checked"):
+        MultiQConstraintTransferPolicy(
+            model,
+            keep_existing=frozenset(
+                (TransferItemKey(TransferCategory.TIE, tie_identity),)
+            ),
+        )
     assert MultiQConstraintTransferPolicy(model) == MultiQConstraintTransferPolicy(
         model
     )
 
-    inactive_bounds = ParameterReference(L2, ParameterFamily.AREA)
-    with pytest.raises(ValueError, match="inactive or unknown reference"):
-        MultiQConstraintTransferPolicy(model, bounds=frozenset((inactive_bounds,)))
-    with pytest.raises(ValueError, match="inactive or unknown reference"):
+    cleared = ParameterReference(L2, ParameterFamily.AREA)
+    assert MultiQConstraintTransferPolicy(
+        model, bounds=frozenset((cleared,)), ties=frozenset((cleared,))
+    ).bounds == {cleared}
+    foreign = ParameterReference(
+        ComponentIdentity(ComponentFamily.LORENTZIAN, "foreign"), ParameterFamily.AREA
+    )
+    with pytest.raises(ValueError, match="unknown anchor item"):
+        MultiQConstraintTransferPolicy(model, fixed=frozenset((foreign,)))
+    with pytest.raises(ValueError, match="unknown anchor item"):
         MultiQConstraintTransferPolicy(
             model,
-            fixed=frozenset(
-                (ParameterReference(BACKGROUND_COMPONENT, ParameterFamily.SLOPE),)
-            ),
+            ties=frozenset((TieIdentity(TieKind.CENTER_GROUP, "missing"),)),
         )
-    with pytest.raises(ValueError, match="inactive or unknown tie"):
+    with pytest.raises(ValueError, match="unknown anchor item"):
         MultiQConstraintTransferPolicy(
             model,
-            center_ties=frozenset(
-                (CenterTieIdentity(CenterTieKind.CENTER_GROUP, "missing"),)
-            ),
-        )
-    with pytest.raises(ValueError, match="CenterTieIdentity"):
-        MultiQConstraintTransferPolicy(
-            model,
-            center_ties=frozenset(
-                (ParameterReference(L2, ParameterFamily.CENTER),)  # type: ignore[arg-type]
-            ),
+            ties=frozenset((ParameterReference(L2, ParameterFamily.CENTER),)),
         )
 
 
@@ -2490,15 +2512,15 @@ def test_fit_all_q_applies_only_selected_s5_constraints(
     anchor = run_manual_fit(project, draft, 2, max_nfev=800)
     selected_bounds = ParameterReference(ELASTIC_COMPONENT, ParameterFamily.AREA)
     selected_fixed = ParameterReference(BACKGROUND_COMPONENT, ParameterFamily.OFFSET)
-    selected_tie = CenterTieIdentity(
-        CenterTieKind.CENTER_GROUP,
+    selected_tie = TieIdentity(
+        TieKind.CENTER_GROUP,
         "selected-center",
     )
     policy = MultiQConstraintTransferPolicy(
         source,
         bounds=frozenset((selected_bounds,)),
         fixed=frozenset((selected_fixed,)),
-        center_ties=frozenset((selected_tie,)),
+        ties=frozenset((selected_tie,)),
     )
     calls: list[tuple[int, SpectralModelDefinition]] = []
     monkeypatch.setattr(batch_core, "fit_single_q", _recording_fit(anchor, calls))
@@ -2578,10 +2600,10 @@ def test_fit_all_q_transfers_selected_general_center_tie_atomically(
     anchor = run_manual_fit(project, draft, 2, max_nfev=800)
     policy = MultiQConstraintTransferPolicy(
         source,
-        center_ties=frozenset(
+        ties=frozenset(
             (
-                CenterTieIdentity(
-                    CenterTieKind.PARAMETER_TIE,
+                TieIdentity(
+                    TieKind.PARAMETER_TIE,
                     "selected-center-chain",
                 ),
             )
@@ -2675,10 +2697,10 @@ def _run_s5b_center_tie_transfer(
         source,
         bounds=bounds,
         fixed=fixed,
-        center_ties=frozenset(
+        ties=frozenset(
             (
-                CenterTieIdentity(
-                    CenterTieKind.PARAMETER_TIE,
+                TieIdentity(
+                    TieKind.PARAMETER_TIE,
                     "selected-center-chain",
                 ),
             )
@@ -2696,7 +2718,7 @@ def _run_s5b_center_tie_transfer(
     return result, calls
 
 
-def test_s5_center_tie_only_blocks_conflicting_target_free_fixed_state(
+def test_s5_center_tie_uses_anchor_free_state_when_members_disagree(
     multi_q_problem: tuple[
         PreparedResolution,
         FittingSelection,
@@ -2718,11 +2740,14 @@ def test_s5_center_tie_only_blocks_conflicting_target_free_fixed_state(
         target,
     )
 
-    assert result.outcome(1).status is MultiQFitStatus.BLOCKED
-    assert all(group_index != 1 for group_index, _model in calls)
+    assert result.outcome(1).status is MultiQFitStatus.SUCCESS
+    submitted = next(model for index, model in calls if index == 1)
+    shared = submitted.parameter_ties[0].parameter
+    assert shared.free
+    assert (shared.lower_bound, shared.upper_bound) == (-0.3, 0.3)
 
 
-def test_s5_center_tie_only_blocks_conflicting_enabled_target_bounds(
+def test_s5_center_tie_uses_anchor_bounds_when_members_disagree(
     multi_q_problem: tuple[
         PreparedResolution,
         FittingSelection,
@@ -2732,7 +2757,7 @@ def test_s5_center_tie_only_blocks_conflicting_enabled_target_bounds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source, target, _members = _s5b_center_tie_models(
-        ManualParameterIntent(0.01),
+        ManualParameterIntent(0.01, -0.15, 0.15),
         ManualParameterIntent(0.1, -0.3, 0.3),
         ManualParameterIntent(0.1, -0.1, 0.2),
     )
@@ -2744,8 +2769,10 @@ def test_s5_center_tie_only_blocks_conflicting_enabled_target_bounds(
         target,
     )
 
-    assert result.outcome(1).status is MultiQFitStatus.BLOCKED
-    assert all(group_index != 1 for group_index, _model in calls)
+    assert result.outcome(1).status is MultiQFitStatus.SUCCESS
+    submitted = next(model for index, model in calls if index == 1)
+    shared = submitted.parameter_ties[0].parameter
+    assert (shared.lower_bound, shared.upper_bound) == (-0.15, 0.15)
 
 
 @pytest.mark.parametrize("reverse_members", [False, True])
@@ -2785,7 +2812,7 @@ def test_s5_free_center_tie_uses_predecessor_seed_despite_different_currents(
     )
 
 
-def test_s5_center_tie_only_blocks_unequal_fixed_target_values(
+def test_s5_center_tie_uses_anchor_fixed_value_when_members_disagree(
     multi_q_problem: tuple[
         PreparedResolution,
         FittingSelection,
@@ -2795,7 +2822,7 @@ def test_s5_center_tie_only_blocks_unequal_fixed_target_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source, target, _members = _s5b_center_tie_models(
-        ManualParameterIntent(0.01),
+        ManualParameterIntent(0.01, free=False),
         ManualParameterIntent(0.1, -0.3, 0.3, free=False),
         ManualParameterIntent(0.2, -0.3, 0.3, free=False),
     )
@@ -2807,8 +2834,11 @@ def test_s5_center_tie_only_blocks_unequal_fixed_target_values(
         target,
     )
 
-    assert result.outcome(1).status is MultiQFitStatus.BLOCKED
-    assert all(group_index != 1 for group_index, _model in calls)
+    assert result.outcome(1).status is MultiQFitStatus.SUCCESS
+    submitted = next(model for index, model in calls if index == 1)
+    shared = submitted.parameter_ties[0].parameter
+    assert not shared.free
+    assert shared.initial_value == 0.01
 
 
 def test_s5_center_tie_only_preserves_compatible_target_intent(
@@ -5644,7 +5674,7 @@ def test_s5_empty_target_preserves_independent_centers_after_manual_adoption(
             if transfer_all
             else frozenset()
         ),
-        center_ties=(
+        ties=(
             frozenset(item.identity for item in active.center_ties)
             if transfer_all
             else frozenset()
@@ -5731,7 +5761,7 @@ def test_s5_empty_target_applies_only_selected_shared_center_group(
         current_fit=execution.fit_result,
         transfer_policy=MultiQConstraintTransferPolicy(
             anchor_model,
-            center_ties=center_ties,
+            ties=center_ties,
         ),
         fit_excluded_groups=(0, 3, 4),
         max_nfev=800,
@@ -5791,8 +5821,8 @@ def test_s5_empty_target_applies_only_selected_manual_center_bond(
     assert anchor_model is not None
     active = active_transferable_constraints(anchor_model)
     assert len(active.center_ties) == 1
-    assert active.center_ties[0].identity == CenterTieIdentity(
-        CenterTieKind.PARAMETER_TIE, "center-bond"
+    assert active.center_ties[0].identity == TieIdentity(
+        TieKind.PARAMETER_TIE, "center-bond"
     )
     policy = MultiQConstraintTransferPolicy(
         anchor_model,
@@ -5806,7 +5836,7 @@ def test_s5_empty_target_applies_only_selected_manual_center_bond(
             if transfer_all
             else frozenset()
         ),
-        center_ties=(
+        ties=(
             frozenset(item.identity for item in active.center_ties)
             if transfer_all
             else frozenset()
@@ -5834,7 +5864,7 @@ def test_s5_empty_target_applies_only_selected_manual_center_bond(
     } == ({"center-bond"} if transfer_all else set())
 
 
-def test_s5_selected_center_bond_cannot_detach_populated_legacy_center(
+def test_s5_selected_center_bond_replaces_overlapping_populated_legacy_center(
     multi_q_problem: tuple[
         PreparedResolution,
         FittingSelection,
@@ -5873,7 +5903,7 @@ def test_s5_selected_center_bond_cannot_detach_populated_legacy_center(
     assert execution.adopted_draft is not None
     anchor_model = execution.adopted_draft.setup(2).model
     assert anchor_model is not None
-    tie = CenterTieIdentity(CenterTieKind.PARAMETER_TIE, "center-bond")
+    tie = TieIdentity(TieKind.PARAMETER_TIE, "center-bond")
 
     baseline = fit_all_q_from_current(
         project,
@@ -5892,13 +5922,15 @@ def test_s5_selected_center_bond_cannot_detach_populated_legacy_center(
         current_fit=execution.fit_result,
         transfer_policy=MultiQConstraintTransferPolicy(
             anchor_model,
-            center_ties=frozenset((tie,)),
+            ties=frozenset((tie,)),
         ),
         fit_excluded_groups=(0, 3, 4),
         max_nfev=800,
     )
-    assert selected.outcome(1).status is MultiQFitStatus.BLOCKED
-    assert selected.outcome(1).fit_result is None
+    assert selected.outcome(1).status is MultiQFitStatus.SUCCESS
+    fitted = selected.outcome(1).fit_result
+    assert fitted is not None
+    assert fitted.configuration.parameter_ties[0].group_id == "center-bond"
 
 
 @pytest.mark.parametrize("background", [BackgroundModel.NONE, BackgroundModel.CONSTANT])
@@ -6023,7 +6055,7 @@ def test_s5_success_adopts_selected_center_tie_and_constraints(
         anchor_model,
         bounds=frozenset(item.reference for item in active.bounds),
         fixed=frozenset(item.reference for item in active.fixed),
-        center_ties=frozenset(item.identity for item in active.center_ties),
+        ties=frozenset(item.identity for item in active.center_ties),
     )
     assert elastic_area in policy.bounds
     assert offset in policy.fixed
@@ -6096,7 +6128,7 @@ def test_s5_success_adopts_selected_center_group(
         current_fit=execution.fit_result,
         transfer_policy=MultiQConstraintTransferPolicy(
             anchor_model,
-            center_ties=frozenset(item.identity for item in active.center_ties),
+            ties=frozenset(item.identity for item in active.center_ties),
         ),
         fit_excluded_groups=(0, 3, 4),
         max_nfev=800,
@@ -6115,13 +6147,17 @@ def test_s5_success_adopts_selected_center_group(
     )
 
 
-def test_s5_success_preserves_untransferred_target_local_manual_intent(
+@pytest.mark.parametrize(
+    "mode", ["unchecked", "no-limit-dormant", "no-limit-active", "active"]
+)
+def test_s5_adoption_preserves_target_stored_limits_unless_replaced_by_active_limits(
     multi_q_problem: tuple[
         PreparedResolution,
         FittingSelection,
         tuple[SpectralModelDefinition, ...],
         FitResult,
     ],
+    mode: str,
 ) -> None:
     prepared, selection, _configurations, _anchor = multi_q_problem
     project, _sample, draft = _workflow_problem(prepared, selection)
@@ -6135,14 +6171,19 @@ def test_s5_success_preserves_untransferred_target_local_manual_intent(
     )
     area = ParameterReference(ELASTIC_COMPONENT, ParameterFamily.AREA)
     offset = ParameterReference(BACKGROUND_COMPONENT, ParameterFamily.OFFSET)
+    source = replace_parameter_intent(
+        source,
+        area,
+        ManualParameterIntent(0.65, 0.1, 2.0, user_bounds_enabled=mode == "active"),
+    )
+    own_limits = (0.1, 1.5) if mode == "no-limit-active" else (1.5, 0.5)
     target_model = replace_parameter_intent(
         source,
         area,
         ManualParameterIntent(
             0.65,
-            1.5,
-            0.5,
-            user_bounds_enabled=False,
+            *own_limits,
+            user_bounds_enabled=mode == "no-limit-active",
         ),
     )
     target_model = replace_parameter_intent(
@@ -6157,12 +6198,26 @@ def test_s5_success_preserves_untransferred_target_local_manual_intent(
     assert execution.adopted_draft is not None
     anchor_model = execution.adopted_draft.setup(2).model
     assert anchor_model is not None
+    policy = MultiQConstraintTransferPolicy(
+        anchor_model, bounds=frozenset() if mode == "unchecked" else frozenset((area,))
+    )
+    if mode == "no-limit-dormant":
+        assert (
+            preview_fit_all_q_transfer_conflicts(
+                project,
+                execution.adopted_draft,
+                anchor_group_index=2,
+                policy=policy,
+                fit_excluded_groups=(0, 3, 4),
+            )
+            == ()
+        )
     continued = fit_all_q_from_current_with_adoption(
         project,
         execution.adopted_draft,
         anchor_group_index=2,
         current_fit=execution.fit_result,
-        transfer_policy=MultiQConstraintTransferPolicy(anchor_model),
+        transfer_policy=policy,
         fit_excluded_groups=(0, 3, 4),
         max_nfev=800,
     )
@@ -6171,9 +6226,10 @@ def test_s5_success_preserves_untransferred_target_local_manual_intent(
     adopted = continued.adopted_draft.setup(1).model
     assert adopted is not None
     adopted_area = adopted.parameter_intent(area)
-    assert adopted_area.user_lower_limit == 1.5
-    assert adopted_area.user_upper_limit == 0.5
-    assert not adopted_area.user_bounds_enabled
+    assert (adopted_area.user_lower_limit, adopted_area.user_upper_limit) == (
+        (0.1, 2.0) if mode == "active" else own_limits
+    )
+    assert adopted_area.user_bounds_enabled is (mode == "active")
     assert adopted_area.current_value == pytest.approx(
         fitted.parameter_by_reference(area).value
     )
@@ -6253,12 +6309,17 @@ def test_s5_non_success_targets_keep_prior_manual_setups(
         MultiQFitStatus.NOT_RUN,
     ]
     assert continued.adopted_draft is draft
+    assert (
+        "user lower limit must not exceed upper limit"
+        in branch.outcome(0).diagnostics[0].message
+    )
+    assert branch.outcome(0).seed_group_index is None
     assert continued.adopted_draft.setup(1).model is None
     for index in (0, 3, 4):
         assert continued.adopted_draft.setup(index).model is draft.setup(index).model
 
 
-def test_ambiguous_reversed_setup_clone_blocks_without_positional_mapping(
+def test_s5_reversed_setup_clone_matches_visible_slots_not_identities(
     multi_q_problem: tuple[
         PreparedResolution,
         FittingSelection,
@@ -6314,7 +6375,7 @@ def test_ambiguous_reversed_setup_clone_blocks_without_positional_mapping(
     cloned = cloned.with_model(1, lower_model)
     anchor = run_manual_fit(project, cloned, 2, max_nfev=800)
 
-    result = fit_all_q_from_current(
+    result = fit_all_q_from_current_with_adoption(
         project,
         cloned,
         anchor_group_index=2,
@@ -6322,8 +6383,1030 @@ def test_ambiguous_reversed_setup_clone_blocks_without_positional_mapping(
         max_nfev=800,
     )
 
-    assert result.outcome(1).status is MultiQFitStatus.BLOCKED
-    assert result.outcome(1).fit_result is None
+    assert result.branch_result.outcome(1).status is MultiQFitStatus.SUCCESS
+    adopted = result.adopted_draft.setup(1).model
+    assert adopted is not None
+    assert adopted.lorentzian_numbers == anchor_model.lorentzian_numbers
+    l1_area = ParameterReference(L1, ParameterFamily.AREA)
+    assert adopted.parameter_intent(l1_area) == local_fixed
+    assert adopted.parameter_ties[0].members == (l1_area,)
+    assert (
+        adopted.parameter_intent(
+            ParameterReference(L2, ParameterFamily.FWHM)
+        ).user_upper_limit
+        == 0.5
+    )
+
+
+def _all_s5_items(model: ManualModelState) -> MultiQConstraintTransferPolicy:
+    items = active_transferable_constraints(model)
+    return MultiQConstraintTransferPolicy(
+        model,
+        bounds=frozenset(item.reference for item in items.bounds),
+        fixed=frozenset(item.reference for item in items.fixed),
+        ties=frozenset((*items.not_tied, *(item.identity for item in items.ties))),
+    )
+
+
+@pytest.mark.parametrize("clear_rebuild", [False, True])
+@pytest.mark.parametrize("transfer_free", [False, True])
+def test_s5_repeat_after_freeing_widths_overwrites_only_if_checked(
+    multi_q_problem: tuple[
+        PreparedResolution,
+        FittingSelection,
+        tuple[SpectralModelDefinition, ...],
+        FitResult,
+    ],
+    clear_rebuild: bool,
+    transfer_free: bool,
+) -> None:
+    prepared, selection, _, _ = multi_q_problem
+    project, _, draft = _workflow_problem(prepared, selection)
+    base = _manual_model(background=BackgroundModel.CONSTANT)
+    source = replace(
+        base,
+        lorentzians=tuple(
+            replace(item, fwhm=replace(item.fwhm, free=False))
+            for item in base.lorentzians
+        ),
+    )
+    refs = frozenset(
+        ParameterReference(item.identity, ParameterFamily.FWHM)
+        for item in source.lorentzians
+    )
+    draft = draft.with_model(2, source).with_model(1, None)
+    initial = run_manual_fit(project, draft, 2)
+    first = fit_all_q_from_current_with_adoption(
+        project,
+        draft,
+        anchor_group_index=2,
+        current_fit=initial,
+        transfer_policy=MultiQConstraintTransferPolicy(source, fixed=refs),
+        fit_excluded_groups=(0, 3, 4),
+    )
+    fixed_target = first.adopted_draft.setup(1).model
+    assert fixed_target is not None
+    assert all(not fixed_target.parameter_intent(ref).free for ref in refs)
+
+    freed = replace(
+        base,
+        lorentzians=tuple(
+            replace(
+                item,
+                identity=ComponentIdentity(ComponentFamily.LORENTZIAN, f"rebuilt-{i}"),
+            )
+            if clear_rebuild
+            else item
+            for i, item in enumerate(base.lorentzians)
+        ),
+    )
+    # Keep a distinctive own bound on slot L2 irrespective of the rebuild.
+    bounded = replace_parameter_intent(
+        fixed_target,
+        ParameterReference(L2, ParameterFamily.FWHM),
+        ManualParameterIntent(0.32, 0.1, 0.7, free=False),
+    )
+    draft = (
+        first.adopted_draft.with_model(1, bounded)
+        .with_model(2, None)
+        .with_model(2, freed)
+    )
+    anchor = run_manual_fit(project, draft, 2)
+    result = fit_all_q_from_current_with_adoption(
+        project,
+        draft,
+        anchor_group_index=2,
+        current_fit=anchor,
+        transfer_policy=MultiQConstraintTransferPolicy(
+            freed,
+            fixed=frozenset(
+                ParameterReference(item.identity, ParameterFamily.FWHM)
+                for item in freed.lorentzians
+            )
+            if transfer_free
+            else frozenset(),
+        ),
+        fit_excluded_groups=(0, 3, 4),
+    )
+    assert result.branch_result.outcome(1).status is MultiQFitStatus.SUCCESS
+    adopted = result.adopted_draft.setup(1).model
+    assert adopted is not None
+    assert adopted.lorentzian_numbers == freed.lorentzian_numbers
+    assert all(item.fwhm.free is transfer_free for item in adopted.lorentzians)
+    assert adopted.lorentzians[1].fwhm.user_upper_limit == 0.7
+
+
+def _area_width_tie_model() -> ManualModelState:
+    source = _s5_constraint_model()
+    areas = (
+        ParameterReference(ELASTIC_COMPONENT, ParameterFamily.AREA),
+        ParameterReference(L1, ParameterFamily.AREA),
+    )
+    return replace(
+        source,
+        parameter_ties=(
+            *source.parameter_ties,
+            ManualParameterTieState(
+                "area-chain", areas, ManualParameterIntent(0.3, user_upper_limit=1.0)
+            ),
+        ),
+    )
+
+
+@pytest.mark.parametrize("target_start", [0.19, 0.9])
+@pytest.mark.parametrize("unambiguous", [False, True])
+@pytest.mark.parametrize("failed", [False, True])
+def test_s5_keeps_width_tie_and_uses_local_start_only_for_ambiguous_predecessor(
+    multi_q_problem: tuple[
+        PreparedResolution,
+        FittingSelection,
+        tuple[SpectralModelDefinition, ...],
+        FitResult,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+    target_start: float,
+    unambiguous: bool,
+    failed: bool,
+) -> None:
+    prepared, selection, _, _ = multi_q_problem
+    project, _, draft = _workflow_problem(prepared, selection)
+    anchor_model = draft.setup(2).model
+    assert anchor_model is not None
+    refs = tuple(
+        ParameterReference(identity, ParameterFamily.FWHM) for identity in (L1, L2)
+    )
+    tie = ManualParameterTieState(
+        "own-width", refs, ManualParameterIntent(target_start, 0.08, 0.45)
+    )
+    target = replace(anchor_model, parameter_ties=(tie,))
+    draft = draft.with_model(1, target)
+    fit = run_manual_fit(project, draft, 2)
+    if unambiguous:
+        fit = _result_with_values(fit, 2, fit.configuration, dict.fromkeys(refs, 0.23))
+    else:
+        assert (
+            fit.parameter_by_reference(refs[0]).value
+            != fit.parameter_by_reference(refs[1]).value
+        )
+    starts: list[float] = []
+
+    def record_real_fit(
+        prepared: PreparedResolution,
+        selection: FittingSelection,
+        group_index: int,
+        model: SpectralModelDefinition,
+        *,
+        max_nfev: int,
+    ) -> FitResult:
+        starts.append(model.parameter_configuration(refs[0]).initial_value)
+        if failed:
+            raise RuntimeError("synthetic fitting failure")
+        return fit_single_q(prepared, selection, group_index, model, max_nfev=max_nfev)
+
+    monkeypatch.setattr(batch_core, "fit_single_q", record_real_fit)
+    continued = fit_all_q_from_current_with_adoption(
+        project,
+        draft,
+        anchor_group_index=2,
+        current_fit=fit,
+        fit_excluded_groups=(0, 3, 4),
+    )
+    outcome = continued.branch_result.outcome(1)
+    assert outcome.status is (
+        MultiQFitStatus.FAILED if failed else MultiQFitStatus.SUCCESS
+    )
+    assert continued.snapshot.result.point(1).outcome.diagnostics == outcome.diagnostics
+    if unambiguous:
+        assert not outcome.diagnostics
+    else:
+        (diagnostic,) = outcome.diagnostics
+        assert (
+            diagnostic.code is ManualFitDiagnosticCode.AMBIGUOUS_SEED_USED_TARGET_START
+        )
+        assert diagnostic.severity is DiagnosticSeverity.INFO
+        assert diagnostic.group_index == 1
+        previous = ", ".join(
+            f"{fit.parameter_by_reference(ref).value:.6g}" for ref in refs
+        )
+        assert diagnostic.message == (
+            "L1/L2 FWHM: start came from this Q's setting "
+            "(its own or the transferred anchor value) because the previous Q's "
+            f"member values differ ({previous})."
+        )
+    expected = 0.23 if unambiguous else min(target_start, 0.45)
+    assert starts == pytest.approx((expected,), abs=1.0e-8)
+    adopted = continued.adopted_draft.setup(1).model
+    assert adopted is not None
+    if failed:
+        assert adopted is target
+    assert (adopted.parameter_ties[0].group_id, adopted.parameter_ties[0].members) == (
+        tie.group_id,
+        tie.members,
+    )
+
+
+def test_s5_diagnostic_for_transferred_fallback_at_target_without_setup(
+    multi_q_problem: tuple[
+        PreparedResolution,
+        FittingSelection,
+        tuple[SpectralModelDefinition, ...],
+        FitResult,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prepared, selection, _, _ = multi_q_problem
+    project, _, draft = _workflow_problem(prepared, selection)
+    source_start = ManualParameterIntent(0.04)
+    source, independent, (first, second) = _s5b_center_tie_models(
+        source_start, ManualParameterIntent(0.01), ManualParameterIntent(0.02)
+    )
+    elastic = ParameterReference(ELASTIC_COMPONENT, ParameterFamily.CENTER)
+    local = replace(
+        independent,
+        parameter_ties=(
+            ManualParameterTieState(
+                "local", (elastic, first), ManualParameterIntent(0.0)
+            ),
+        ),
+    )
+    draft = draft.with_model(2, source).with_model(1, local).with_model(0, None)
+    anchor = run_manual_fit(project, draft, 2)
+    tie = TieIdentity(TieKind.PARAMETER_TIE, "selected-center-chain")
+    policy = MultiQConstraintTransferPolicy(
+        source,
+        ties=frozenset((tie,)),
+        keep_existing=frozenset((TransferItemKey(TransferCategory.TIE, tie),)),
+    )
+    starts: list[float] = []
+
+    def record_real_fit(
+        prepared: PreparedResolution,
+        selection: FittingSelection,
+        group_index: int,
+        model: SpectralModelDefinition,
+        *,
+        max_nfev: int,
+    ) -> FitResult:
+        if group_index == 0:
+            starts.append(model.parameter_configuration(first).initial_value)
+        fitted = fit_single_q(
+            prepared, selection, group_index, model, max_nfev=max_nfev
+        )
+        if group_index == 1:
+            # The kept local tie leaves the two anchor-tie members in separate slots.
+            return _result_with_values(
+                fitted, 1, model, {first: 0.0123456789, second: -0.0246813579}
+            )
+        return fitted
+
+    monkeypatch.setattr(batch_core, "fit_single_q", record_real_fit)
+    result = fit_all_q_from_current(
+        project,
+        draft,
+        anchor_group_index=2,
+        current_fit=anchor,
+        transfer_policy=policy,
+        fit_excluded_groups=(3, 4),
+    )
+    outcome = result.outcome(0)
+    assert outcome.status is MultiQFitStatus.SUCCESS
+    assert outcome.seed_group_index == 1
+    assert starts == [source_start.current_value]
+    (diagnostic,) = outcome.diagnostics
+    assert diagnostic.message == (
+        "L1/L2 Center: start came from this Q's setting "
+        "(its own or the transferred anchor value) because the previous Q's "
+        "member values differ (0.0123457, -0.0246814)."
+    )
+
+
+@pytest.mark.parametrize("kind", list(TieKind))
+def test_s5_shared_center_projects_its_local_fallback_into_q_coverage(
+    multi_q_problem: tuple[
+        PreparedResolution,
+        FittingSelection,
+        tuple[SpectralModelDefinition, ...],
+        FitResult,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+    kind: TieKind,
+) -> None:
+    prepared, selection, _, _ = multi_q_problem
+    project, _, draft = _workflow_problem(prepared, selection)
+    base = _manual_model(background=BackgroundModel.CONSTANT)
+    component = replace(base.lorentzians[0], center=ManualParameterIntent(0.02))
+    source = replace(base, lorentzians=(component,))
+    elastic = ParameterReference(ELASTIC_COMPONENT, ParameterFamily.CENTER)
+    lorentzian = ParameterReference(component.identity, ParameterFamily.CENTER)
+    local = ManualParameterIntent(0.6)
+    if kind is TieKind.LEGACY_SHARED_CENTER:
+        target = replace(
+            source, energy_shift=local, lorentzians=(replace(component, center=None),)
+        )
+    elif kind is TieKind.CENTER_GROUP:
+        target = replace(
+            source,
+            energy_shift=None,
+            elastic_center_group="own-center",
+            center_groups=(ManualCenterGroupState("own-center", local),),
+            lorentzians=(replace(component, center=None, center_group="own-center"),),
+        )
+    else:
+        target = replace(
+            source,
+            parameter_ties=(
+                ManualParameterTieState("own-center", (elastic, lorentzian), local),
+            ),
+        )
+    draft = draft.with_model(2, source).with_model(1, target)
+    fit = run_manual_fit(project, draft, 2)
+    fit = _result_with_values(
+        fit, 2, fit.configuration, {elastic: 0.02, lorentzian: -0.02}
+    )
+    calls: list[tuple[int, SpectralModelDefinition]] = []
+    monkeypatch.setattr(batch_core, "fit_single_q", _recording_fit(fit, calls))
+    result = fit_all_q_from_current(
+        project,
+        draft,
+        anchor_group_index=2,
+        current_fit=fit,
+        fit_excluded_groups=(0, 3, 4),
+    )
+    assert result.outcome(1).status is MultiQFitStatus.SUCCESS
+    [(group_index, submitted)] = calls
+    assert group_index == 1
+    shared = submitted.parameter_configuration(elastic)
+    assert shared == submitted.parameter_configuration(lorentzian)
+    assert shared.initial_value > 0.02
+    assert shared.initial_value == pytest.approx(shared.upper_bound, abs=1.0e-8)
+    assert shared.upper_bound < local.current_value
+    assert draft.setup(1).model is target
+
+
+@pytest.mark.parametrize("kept_tie", [False, True])
+def test_s5_shared_no_limit_preserves_one_target_stored_pair(kept_tie: bool) -> None:
+    base = _manual_model()
+    refs = tuple(
+        ParameterReference(identity, ParameterFamily.FWHM) for identity in (L1, L2)
+    )
+    dormant = ManualParameterIntent(0.2, 0.13, 0.36, user_bounds_enabled=False)
+    active = ManualParameterIntent(0.25, 0.11, 0.42)
+    if kept_tie:
+        source = replace_parameter_intent(base, refs[0], dormant)
+        target = replace(
+            base, parameter_ties=(ManualParameterTieState("own", refs, active),)
+        )
+        ties: frozenset[TieIdentity | ParameterReference] = frozenset()
+    else:
+        source = replace(
+            base,
+            parameter_ties=(
+                ManualParameterTieState("anchor", tuple(reversed(refs)), dormant),
+            ),
+        )
+        # L1 and L2's effective limits differ, so the transferred tie falls back
+        # to anchor No limit while retaining L1's whole dormant pair.
+        target = replace_parameter_intent(
+            base,
+            refs[0],
+            replace(dormant, user_lower_limit=0.16, user_upper_limit=None),
+        )
+        target = replace_parameter_intent(target, refs[1], active)
+        ties = frozenset((TieIdentity(TieKind.PARAMETER_TIE, "anchor"),))
+    policy = MultiQConstraintTransferPolicy(
+        source,
+        bounds=frozenset((refs[0],)) if kept_tie else frozenset(),
+        ties=ties,
+    )
+    resolved = _target_model(source, target, policy)
+    shared = resolved.parameter_intent(refs[0])
+    assert shared == resolved.parameter_intent(refs[1])
+    assert not shared.user_bounds_enabled
+    assert (shared.user_lower_limit, shared.user_upper_limit) == (
+        (0.11, 0.42) if kept_tie else (0.16, None)
+    )
+
+
+def _s5_independent_center_model() -> ManualModelState:
+    model = _manual_model()
+    return replace(
+        model,
+        lorentzians=tuple(
+            replace(item, center=ManualParameterIntent(0.01))
+            for item in model.lorentzians
+        ),
+    )
+
+
+def _s5_store_single_center(
+    model: ManualModelState,
+    intent: ManualParameterIntent,
+    kind: TieKind,
+) -> ManualModelState:
+    first, second = model.lorentzians
+    ref = ParameterReference(first.identity, ParameterFamily.CENTER)
+    if kind is TieKind.CENTER_GROUP:
+        return replace(
+            model,
+            lorentzians=(replace(first, center=None, center_group="single"), second),
+            center_groups=(ManualCenterGroupState("single", intent),),
+        )
+    return replace(
+        model, parameter_ties=(ManualParameterTieState("single", (ref,), intent),)
+    )
+
+
+@pytest.mark.parametrize("kind", [TieKind.CENTER_GROUP, TieKind.PARAMETER_TIE])
+@pytest.mark.parametrize("fixed", [False, True])
+def test_s5_single_center_relationship_matches_independent_slot(
+    multi_q_problem: tuple[
+        PreparedResolution,
+        FittingSelection,
+        tuple[SpectralModelDefinition, ...],
+        FitResult,
+    ],
+    kind: TieKind,
+    fixed: bool,
+) -> None:
+    prepared, selection, _, _ = multi_q_problem
+    project, _, draft = _workflow_problem(
+        prepared, selection, background=BackgroundModel.LINEAR
+    )
+    source = _s5_independent_center_model()
+    ref = ParameterReference(L1, ParameterFamily.CENTER)
+    intent = ManualParameterIntent(0.7, free=not fixed)
+    grouped = _s5_store_single_center(source, intent, kind)
+    independent = replace_parameter_intent(source, ref, intent)
+    draft = draft.with_model(2, source)
+    anchor = run_manual_fit(project, draft, 2)
+    outcomes = []
+    for model in (grouped, independent):
+        working = draft.with_model(1, model)
+        execution = fit_all_q_from_current_with_adoption(
+            project,
+            working,
+            anchor_group_index=2,
+            current_fit=anchor,
+            fit_excluded_groups=(0, 3, 4),
+        )
+        assert working.setup(1).model is model
+        assert model.parameter_intent(ref) == intent
+        outcome = execution.branch_result.outcome(1)
+        if fixed:
+            assert outcome.status is MultiQFitStatus.BLOCKED
+            assert outcome.diagnostics[0].message == (
+                "Cannot materialize target constraints: center current value "
+                "falls outside fixed convolution-domain coverage"
+            )
+            continue
+        assert outcome.status is MultiQFitStatus.SUCCESS
+        assert outcome.fit_result is not None
+        assert not outcome.diagnostics
+        adopted = execution.adopted_draft.setup(1).model
+        assert adopted is not None
+        assert bool(adopted.center_groups or adopted.parameter_ties) is (
+            model is grouped
+        )
+        outcomes.append(outcome.fit_result)
+    if not fixed:
+        first, second = outcomes
+        np.testing.assert_allclose(first.evaluation.total, second.evaluation.total)
+        for reference in source.parameter_references():
+            assert first.parameter_by_reference(reference).value == pytest.approx(
+                second.parameter_by_reference(reference).value
+            )
+
+
+@pytest.mark.parametrize("kind", [TieKind.CENTER_GROUP, TieKind.PARAMETER_TIE])
+def test_s5_single_center_is_not_tied_for_items_and_conflicts(
+    multi_q_problem: tuple[
+        PreparedResolution,
+        FittingSelection,
+        tuple[SpectralModelDefinition, ...],
+        FitResult,
+    ],
+    kind: TieKind,
+) -> None:
+    prepared, selection, _, _ = multi_q_problem
+    project, _, draft = _workflow_problem(
+        prepared, selection, background=BackgroundModel.LINEAR
+    )
+    source = _s5_independent_center_model()
+    ref = ParameterReference(L1, ParameterFamily.CENTER)
+    one = _s5_store_single_center(source, ManualParameterIntent(0.03), kind)
+    draft = draft.with_model(1, one).with_model(2, one)
+    items = active_transferable_constraints(one)
+    assert ref in items.not_tied and not items.ties
+    assert (
+        ParameterReference(ELASTIC_COMPONENT, ParameterFamily.CENTER) in items.not_tied
+    )
+    clear = MultiQConstraintTransferPolicy(one, ties=frozenset((ref,)))
+    assert not preview_fit_all_q_transfer_conflicts(
+        project,
+        draft,
+        anchor_group_index=2,
+        policy=clear,
+        fit_excluded_groups=(0, 3, 4),
+    )
+    assert _target_model(one, one, clear).parameter_intent(ref).free
+    untied = _target_model(one, one, clear)
+    assert not untied.center_groups and not untied.parameter_ties
+
+    active = replace(
+        source,
+        parameter_ties=(
+            ManualParameterTieState(
+                "active",
+                (ref, ParameterReference(L2, ParameterFamily.CENTER)),
+                ManualParameterIntent(0.04),
+            ),
+        ),
+    )
+    identity = TieIdentity(TieKind.PARAMETER_TIE, "active")
+    transfer = MultiQConstraintTransferPolicy(
+        active,
+        ties=frozenset((identity,)),
+        keep_existing=frozenset((TransferItemKey(TransferCategory.TIE, identity),)),
+    )
+    assert not preview_fit_all_q_transfer_conflicts(
+        project,
+        draft.with_model(2, active),
+        anchor_group_index=2,
+        policy=replace(transfer, keep_existing=frozenset()),
+        fit_excluded_groups=(0, 3, 4),
+    )
+    resolved = _target_model(active, one, transfer)
+    assert not resolved.center_groups
+    assert resolved.parameter_ties == active.parameter_ties
+
+
+@pytest.mark.parametrize(
+    "family",
+    [
+        ParameterFamily.AREA,
+        ParameterFamily.FWHM,
+        ParameterFamily.OFFSET,
+        ParameterFamily.SLOPE,
+    ],
+)
+def test_s5_preserves_own_singleton_with_resolved_bounds_and_fixed(
+    family: ParameterFamily,
+) -> None:
+    model = _s5_independent_center_model()
+    component = (
+        BACKGROUND_COMPONENT
+        if family in (ParameterFamily.OFFSET, ParameterFamily.SLOPE)
+        else L1
+    )
+    ref = ParameterReference(component, family)
+    own = ManualParameterIntent(0.15, 0.1, 0.5)
+    anchor = ManualParameterIntent(0.23, 0.2, 0.3, free=False)
+    one = replace(model, parameter_ties=(ManualParameterTieState("own", (ref,), own),))
+    source = replace_parameter_intent(model, ref, anchor)
+    policy = MultiQConstraintTransferPolicy(
+        source, bounds=frozenset((ref,)), fixed=frozenset((ref,))
+    )
+    resolved = _target_model(source, one, policy)
+    assert resolved.parameter_ties == (ManualParameterTieState("own", (ref,), anchor),)
+    items = active_transferable_constraints(one)
+    assert not items.ties
+    if component == BACKGROUND_COMPONENT:
+        assert ref not in items.not_tied
+        with pytest.raises(ValueError, match="unknown anchor item"):
+            replace(policy, ties=frozenset((ref,)))
+    else:
+        assert ref in items.not_tied
+        assert not _target_model(
+            source, one, replace(policy, ties=frozenset((ref,)))
+        ).parameter_ties
+
+
+def test_s5_transfer_all_copies_effective_items_including_area_and_fwhm_ties() -> None:
+    anchor = _area_width_tie_model()
+    target = _manual_model()
+    assert active_transferable_constraints(
+        _target_model(anchor, target, _all_s5_items(anchor))
+    ) == active_transferable_constraints(anchor)
+    cleared = _target_model(anchor, None, MultiQConstraintTransferPolicy(anchor))
+    items = active_transferable_constraints(cleared)
+    assert not items.ties
+    assert all((item.lower, item.upper) == (None, None) for item in items.bounds)
+    assert all(item.value is None for item in items.fixed)
+    assert cleared.lorentzian_numbers == anchor.lorentzian_numbers
+
+
+def test_s5_transfer_none_keeps_slots_present_in_a_different_composition() -> None:
+    anchor = _manual_model()
+    old = ManualModelState(
+        lorentzians=(
+            replace(
+                anchor.lorentzians[1],
+                area=ManualParameterIntent(0.4, 0.2, 0.5, free=False),
+                center=ManualParameterIntent(0.07),
+            ),
+        ),
+    )
+    model = _target_model(anchor, old, MultiQConstraintTransferPolicy(anchor))
+    assert model.lorentzian_numbers == anchor.lorentzian_numbers
+    assert model.lorentzians[0].area == old.lorentzians[0].area
+    assert model.lorentzians[1].area.free
+    assert not model.lorentzians[1].area.user_bounds_enabled
+    assert model.b0 is not None and not model.b0.user_bounds_enabled
+    assert not active_transferable_constraints(model).ties
+
+
+def test_s5_retains_lorentzian_only_legacy_tie_when_composition_adds_elastic() -> None:
+    source = _manual_model()
+    members = tuple(
+        ParameterReference(item.identity, ParameterFamily.CENTER)
+        for item in source.lorentzians
+    )
+    own = replace(source, elastic_area=None)
+    target = _target_model(source, own, MultiQConstraintTransferPolicy(source))
+    relationships = active_transferable_constraints(target).ties
+    assert len(relationships) == 1
+    assert relationships[0].members == members
+    assert ParameterReference(ELASTIC_COMPONENT, ParameterFamily.CENTER) in (
+        active_transferable_constraints(target).not_tied
+    )
+
+
+def test_s5_kept_own_tie_is_dropped_when_one_slot_is_missing() -> None:
+    target = _area_width_tie_model()
+    # Target L2.Center and L3.Center share a tie, but L3 isn't in the anchor.
+    anchor = _manual_model()
+    model = _target_model(anchor, target, MultiQConstraintTransferPolicy(anchor))
+    items = active_transferable_constraints(model)
+    assert "center-chain" not in {item.identity.group_id for item in items.ties}
+    assert ParameterReference(L2, ParameterFamily.CENTER) in items.not_tied
+    assert {item.identity.group_id for item in items.ties} == {
+        "area-chain",
+        "width-chain",
+        "shared-center",
+    }
+
+
+@pytest.mark.parametrize("agree", [True, False])
+def test_s5_kept_own_tie_takes_agreeing_categories_or_drops_on_disagreement(
+    agree: bool,
+) -> None:
+    target = _area_width_tie_model()
+    first, second = (
+        ParameterReference(component, ParameterFamily.FWHM) for component in (L1, L2)
+    )
+    source = replace(
+        target,
+        parameter_ties=tuple(
+            group for group in target.parameter_ties if group.group_id != "width-chain"
+        ),
+    )
+    shared = ManualParameterIntent(0.3, 0.25, 0.6, free=False)
+    source = replace_parameter_intent(source, first, shared)
+    source = replace_parameter_intent(
+        source,
+        second,
+        shared if agree else ManualParameterIntent(0.4, 0.3, 0.8, free=False),
+    )
+    refs = frozenset((first, second))
+    adjusted = _target_model(
+        source,
+        target,
+        MultiQConstraintTransferPolicy(
+            source,
+            bounds=refs,
+            fixed=refs,
+        ),
+    )
+    if agree:
+        assert adjusted.tie_for(first) is adjusted.tie_for(second)
+        assert adjusted.tie_for(first) is not None
+        assert adjusted.parameter_intent(first) == shared
+    else:
+        assert adjusted.tie_for(first) is adjusted.tie_for(second) is None
+        assert adjusted.parameter_intent(first) == shared
+        assert adjusted.parameter_intent(second) == source.parameter_intent(second)
+
+
+@pytest.mark.parametrize("kind", list(TieKind))
+def test_s5_center_relationships_can_be_kept_transferred_or_explicitly_cleared(
+    kind: TieKind,
+) -> None:
+    if kind is TieKind.LEGACY_SHARED_CENTER:
+        source = _manual_model()
+    else:
+        source = _s5_constraint_model()
+    relation = next(
+        item
+        for item in active_transferable_constraints(source).center_ties
+        if item.identity.kind is kind
+    )
+    independent = _target_model(source, None, MultiQConstraintTransferPolicy(source))
+    owned = _target_model(
+        independent, source, MultiQConstraintTransferPolicy(independent)
+    )
+    assert relation in active_transferable_constraints(owned).ties
+    transferred = _target_model(
+        source,
+        independent,
+        MultiQConstraintTransferPolicy(
+            source,
+            ties=frozenset((relation.identity,)),
+        ),
+    )
+    assert relation in active_transferable_constraints(transferred).ties
+    untied = _target_model(
+        independent,
+        source,
+        MultiQConstraintTransferPolicy(
+            independent,
+            ties=frozenset((relation.members[0],)),
+        ),
+    )
+    assert relation not in active_transferable_constraints(untied).ties
+    assert all(
+        untied.tie_for(ref) is None and untied.center_group_for(ref) is None
+        for ref in relation.members
+    )
+
+
+def test_s5_preview_and_keep_existing_use_exact_visible_slot_settings(
+    multi_q_problem: tuple[
+        PreparedResolution,
+        FittingSelection,
+        tuple[SpectralModelDefinition, ...],
+        FitResult,
+    ],
+) -> None:
+    prepared, selection, _, _ = multi_q_problem
+    project, _, draft = _workflow_problem(prepared, selection)
+    base = _manual_model()
+    ref = ParameterReference(L1, ParameterFamily.FWHM)
+    own_ref = ParameterReference(L2, ParameterFamily.FWHM)
+    # Independent centers/widths, no bounds, Free at the anchor.
+    anchor = _target_model(base, None, MultiQConstraintTransferPolicy(base))
+    # Reversed identities put target L2's settings in the first visible slot.
+    own = replace(anchor, lorentzians=tuple(reversed(anchor.lorentzians)))
+    own_intent = ManualParameterIntent(0.25, 0.1, 0.5, free=False)
+    own = replace(
+        own,
+        parameter_ties=(
+            ManualParameterTieState(
+                "own-width",
+                (own_ref, ParameterReference(L1, ParameterFamily.FWHM)),
+                own_intent,
+            ),
+        ),
+    )
+    draft = (
+        draft.with_model(0, own)
+        .with_model(1, None)
+        .with_model(2, anchor)
+        .with_model(3, anchor)
+        .with_model(4, own)
+    )
+    keys = frozenset(TransferItemKey(category, ref) for category in TransferCategory)
+    policy = MultiQConstraintTransferPolicy(
+        anchor,
+        bounds=frozenset((ref,)),
+        fixed=frozenset((ref,)),
+        ties=frozenset((ref,)),
+    )
+    preview = preview_fit_all_q_transfer_conflicts(
+        project,
+        draft,
+        anchor_group_index=2,
+        policy=policy,
+    )
+    assert {item.key for item in preview} == keys
+    for item in preview:
+        assert tuple(target.group_index for target in item.targets) == (0, 4)
+    details = {item.key.category: item for item in preview}
+    assert details[TransferCategory.BOUNDS].anchor_state == (None, None)
+    assert details[TransferCategory.BOUNDS].targets[0].own_state == (0.1, 0.5)
+    assert details[TransferCategory.FIXED].anchor_state is None
+    assert details[TransferCategory.FIXED].targets[0].own_state == 0.25
+    assert details[TransferCategory.TIE].anchor_state == ()
+    own_tie = details[TransferCategory.TIE].targets[0].own_state
+    assert isinstance(own_tie, tuple) and len(own_tie) == 1
+    assert isinstance(own_tie[0], frozenset)
+    assert {slot.number for slot in own_tie[0]} == {1, 2}
+    assert (
+        preview_fit_all_q_transfer_conflicts(
+            project,
+            draft,
+            anchor_group_index=2,
+            policy=policy,
+            fit_excluded_groups=(0, 4),
+        )
+        == ()
+    )
+    keep = replace(policy, keep_existing=keys)
+    assert (
+        preview_fit_all_q_transfer_conflicts(
+            project,
+            draft,
+            anchor_group_index=2,
+            policy=keep,
+        )
+        == ()
+    )
+    assert _target_model(anchor, own, keep).parameter_intent(ref) == own_intent
+    overwritten = _target_model(anchor, own, policy)
+    assert overwritten.parameter_intent(ref).free and overwritten.tie_for(ref) is None
+    assert not overwritten.parameter_intent(ref).user_bounds_enabled
+    equal_copy_policy = replace(policy, model=replace(anchor))
+    assert equal_copy_policy == policy
+    assert (
+        preview_fit_all_q_transfer_conflicts(
+            project,
+            draft,
+            anchor_group_index=2,
+            policy=equal_copy_policy,
+        )
+        == preview
+    )
+    different_anchor = replace_parameter_intent(
+        anchor, ref, ManualParameterIntent(0.13)
+    )
+    assert replace(policy, model=different_anchor) != policy
+    with pytest.raises(ValueError, match="does not belong to the anchor"):
+        preview_fit_all_q_transfer_conflicts(
+            project,
+            draft.with_model(2, different_anchor),
+            anchor_group_index=2,
+            policy=policy,
+        )
+
+    # With no conflicting non-cleared state, keep-existing takes the anchor.
+    active_anchor = replace_parameter_intent(anchor, ref, own_intent)
+    active = MultiQConstraintTransferPolicy(
+        active_anchor,
+        bounds=frozenset((ref,)),
+        fixed=frozenset((ref,)),
+        keep_existing=frozenset(
+            key for key in keys if key.category is not TransferCategory.TIE
+        ),
+    )
+    assert (
+        _target_model(active_anchor, None, active).parameter_intent(ref) == own_intent
+    )
+
+
+def test_s5_preview_compares_relationships_by_membership_not_kind(
+    multi_q_problem: tuple[
+        PreparedResolution,
+        FittingSelection,
+        tuple[SpectralModelDefinition, ...],
+        FitResult,
+    ],
+) -> None:
+    prepared, selection, _, _ = multi_q_problem
+    project, _, draft = _workflow_problem(prepared, selection)
+    anchor = _manual_model()
+    legacy = active_transferable_constraints(anchor).ties[0]
+    center = anchor.parameter_intent(legacy.members[0])
+
+    def explicit_tie(members: tuple[ParameterReference, ...]) -> ManualModelState:
+        return replace(
+            anchor,
+            lorentzians=tuple(
+                replace(item, center=center) for item in anchor.lorentzians
+            ),
+            parameter_ties=(ManualParameterTieState("own-centers", members, center),),
+        )
+
+    same = explicit_tie(legacy.members)
+    different = explicit_tie(legacy.members[1:])
+    draft = (
+        draft.with_model(0, None)
+        .with_model(1, same)
+        .with_model(2, anchor)
+        .with_model(3, different)
+        .with_model(4, None)
+    )
+    policy = MultiQConstraintTransferPolicy(anchor, ties=frozenset((legacy.identity,)))
+    (conflict,) = preview_fit_all_q_transfer_conflicts(
+        project,
+        draft,
+        anchor_group_index=2,
+        policy=policy,
+    )
+    assert tuple(target.group_index for target in conflict.targets) == (3,)
+    keep = replace(policy, keep_existing=frozenset((conflict.key,)))
+    assert active_transferable_constraints(
+        _target_model(anchor, different, keep)
+    ).ties == (active_transferable_constraints(different).ties)
+    assert active_transferable_constraints(_target_model(anchor, same, keep)).ties == (
+        legacy,
+    )
+    assert active_transferable_constraints(_target_model(anchor, None, keep)).ties == (
+        legacy,
+    )
+
+
+def test_s5_predecessor_seed_clips_to_kept_own_bounds(
+    multi_q_problem: tuple[
+        PreparedResolution,
+        FittingSelection,
+        tuple[SpectralModelDefinition, ...],
+        FitResult,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prepared, selection, _, _ = multi_q_problem
+    project, _, draft = _workflow_problem(prepared, selection)
+    source = draft.setup(2).model
+    assert source is not None
+    area = ParameterReference(ELASTIC_COMPONENT, ParameterFamily.AREA)
+    target = replace_parameter_intent(
+        source, area, ManualParameterIntent(0.2, 0.1, 0.3)
+    )
+    draft = draft.with_model(1, target)
+    fit = run_manual_fit(project, draft, 2)
+    assert fit.parameter_by_reference(area).value > 0.3
+    calls: list[tuple[int, SpectralModelDefinition]] = []
+
+    def record_real_fit(
+        prepared: PreparedResolution,
+        selection: FittingSelection,
+        group_index: int,
+        model: SpectralModelDefinition,
+        *,
+        max_nfev: int,
+    ) -> FitResult:
+        calls.append((group_index, model))
+        return fit_single_q(prepared, selection, group_index, model, max_nfev=max_nfev)
+
+    monkeypatch.setattr(batch_core, "fit_single_q", record_real_fit)
+    result = fit_all_q_from_current(
+        project,
+        draft,
+        anchor_group_index=2,
+        current_fit=fit,
+        fit_excluded_groups=(0, 3, 4),
+    )
+    assert result.outcome(1).status is MultiQFitStatus.SUCCESS
+    assert result.outcome(1).seed_group_index == 2
+    submitted = calls[0][1].parameter_configuration(area)
+    assert (submitted.initial_value, submitted.lower_bound, submitted.upper_bound) == (
+        0.3,
+        0.1,
+        0.3,
+    )
+    assert draft.setup(1).model is target
+
+
+@pytest.mark.parametrize("fixed", [True, False])
+def test_s5_center_coverage_blocks_fixed_transfer_but_projects_free_seed(
+    multi_q_problem: tuple[
+        PreparedResolution,
+        FittingSelection,
+        tuple[SpectralModelDefinition, ...],
+        FitResult,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+    fixed: bool,
+) -> None:
+    prepared, selection, _, _ = multi_q_problem
+    for index in (0, 2, 3, 4):
+        selection = selection.with_group_range(
+            index, lower_energy=-0.3, upper_energy=0.3
+        )
+    project, _, draft = _workflow_problem(prepared, selection)
+    # Use an elastic-only branch with a known fitted center outside Q1's legal domain.
+    ref = ParameterReference(ELASTIC_COMPONENT, ParameterFamily.CENTER)
+    source = ManualModelState(
+        energy_shift=ManualParameterIntent(0.6, free=False),
+        elastic_area=ManualParameterIntent(0.8),
+    )
+    draft = draft.with_model(2, source).with_model(1, None).with_model(0, None)
+    anchor = run_manual_fit(project, draft, 2)
+    calls: list[tuple[int, SpectralModelDefinition]] = []
+    monkeypatch.setattr(batch_core, "fit_single_q", _recording_fit(anchor, calls))
+    result = fit_all_q_from_current(
+        project,
+        draft,
+        anchor_group_index=2,
+        current_fit=anchor,
+        transfer_policy=MultiQConstraintTransferPolicy(
+            source,
+            fixed=frozenset((ref,)) if fixed else frozenset(),
+        ),
+        fit_excluded_groups=(3, 4),
+    )
+    if fixed:
+        assert result.outcome(1).status is MultiQFitStatus.BLOCKED
+        assert result.outcome(1).seed_group_index is None
+        assert (
+            "center current value falls outside fixed convolution-domain coverage"
+            in (result.outcome(1).diagnostics[0].message)
+        )
+        assert [index for index, _ in calls] == [0]
+    else:
+        assert result.outcome(1).status is MultiQFitStatus.SUCCESS
+        center = calls[0][1].parameter_configuration(ref)
+        assert center.free and center.initial_value == center.upper_bound < 0.6
+    assert result.outcome(0).status is MultiQFitStatus.SUCCESS
 
 
 def test_reversed_storage_order_with_branch_identities_preserves_target_state() -> None:

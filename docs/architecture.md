@@ -318,7 +318,7 @@ independent of residual-dependent transition disposition, separately from the
 stricter residual-adequacy-endorsed Most Recommended result.
 
 `batch` invokes the validated single-spectrum service repeatedly. One branch
-has one anchor-defined topology and independent per-Q `FitResult` values.
+has one anchor-defined model composition and independent per-Q `FitResult` values.
 Traversal proceeds outward from the anchor through separate lower-Q and
 higher-Q directions. A successful predecessor supplies execution-time starting
 values to the next target in its direction without creating parameter coupling;
@@ -328,7 +328,9 @@ plus already-resolved per-Q model configurations, retains the anchor without
 refitting it, and delegates each target to `manual_fit_readiness()` and
 `fit_single_q()`. It preserves target bounds and Free/Fixed state and adjusts a
 propagated free-parameter value only as needed to form a legal target-local
-starting value; target fixed values are not continuation seeds.
+starting value; target fixed values are not continuation seeds. Manual Fit to
+all Q alone opts in to the resolved target's legal start for a free shared
+slot whose predecessor member values disagree.
 Cancellation is a caller-owned callback checked between Q fits; it does not
 alter the single-Q optimizer.
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -115,7 +115,7 @@ class MultiQFitOutcome:
 
 @dataclass(frozen=True, slots=True)
 class MultiQBranchResult:
-    """Ordered outcomes for one fixed-topology anchor-defined branch."""
+    """Ordered outcomes for one fixed-composition anchor-defined branch."""
 
     anchor_group_index: int
     status: MultiQExecutionStatus
@@ -258,22 +258,58 @@ def _target_slot_references(
     return (reference,)
 
 
+def _fallback_diagnostic(
+    target: SpectralModelDefinition,
+    group_index: int,
+    previous_values: Mapping[ParameterReference, float],
+) -> ManualFitReadinessDiagnostic:
+    members = tuple(
+        ref for ref in target.parameter_references() if ref in previous_values
+    )
+    labels = {
+        component.identity: f"L{number}"
+        for number, component in enumerate(target.lorentzians, start=1)
+    }
+    labels[ELASTIC_COMPONENT] = "Elastic"
+    labels[BACKGROUND_COMPONENT] = "Background"
+    names = "/".join(labels[member.component] for member in members)
+    family = members[0].family
+    family_name = "FWHM" if family is ParameterFamily.FWHM else family.value.title()
+    values = ", ".join(f"{previous_values[member]:.6g}" for member in members)
+    return ManualFitReadinessDiagnostic(
+        code=ManualFitDiagnosticCode.AMBIGUOUS_SEED_USED_TARGET_START,
+        severity=DiagnosticSeverity.INFO,
+        message=(
+            f"{names} {family_name}: start came from this Q's setting "
+            "(its own or the transferred anchor value) because the previous Q's "
+            f"member values differ ({values})."
+        ),
+        group_index=group_index,
+    )
+
+
 def _seed_model_from_result(
     target: SpectralModelDefinition,
     predecessor: FitResult,
+    *,
+    on_ambiguous_seed: Callable[[Mapping[ParameterReference, float]], None]
+    | None = None,
 ) -> SpectralModelDefinition:
     def seeded(reference: ParameterReference) -> ParameterConfiguration:
         configuration = target.parameter_configuration(reference)
         if not configuration.free:
             return configuration
+        members = _target_slot_references(target, reference)
         source_values = tuple(
-            predecessor.parameter_by_reference(member).value
-            for member in _target_slot_references(target, reference)
+            predecessor.parameter_by_reference(member).value for member in members
         )
         if not source_values:
             raise ValueError("target optimizer parameter has no identity mapping")
         first = source_values[0]
         if any(value != first for value in source_values[1:]):
+            if on_ambiguous_seed is not None:
+                on_ambiguous_seed(dict(zip(members, source_values, strict=True)))
+                return _seeded_parameter(configuration, configuration.initial_value)
             raise ValueError(
                 "predecessor values cannot be mapped unambiguously into a target "
                 "shared parameter"
@@ -432,6 +468,8 @@ def execute_multi_q_branch(
     *,
     anchor_group_index: int,
     anchor_fit: FitResult,
+    use_target_start_for_ambiguous_seed: bool = False,
+    configuration_blockers: Mapping[int, str] | None = None,
     fit_excluded_groups: Collection[int] = (),
     derived_result_excluded_groups: Collection[int] = (),
     cancel_requested: Callable[[], bool] | None = None,
@@ -439,7 +477,7 @@ def execute_multi_q_branch(
     progress_callback: Callable[[MultiQFitOutcome], object] | None = None,
     max_nfev: int = 2500,
 ) -> MultiQBranchResult:
-    """Fit one fixed topology independently from a retained anchor outward.
+    """Fit one fixed composition independently from a retained anchor outward.
 
     The lower and higher sides maintain independent most-recent-success seed
     chains.  Per-Q configurations already contain target-local bounds, free
@@ -447,7 +485,11 @@ def execute_multi_q_branch(
     are replaced from the predecessor result.  When supplied,
     group_started_callback receives each non-excluded target immediately before
     its processing begins, while progress_callback receives each authoritative
-    terminal outcome.  Observer return values are ignored.
+    terminal outcome. A configuration_blockers entry supplies the reason for
+    an unavailable target configuration. Observer return values are ignored.
+    By default, unequal predecessor values for a free shared slot block the
+    target. Opting in uses that slot's legal target start instead and records an
+    INFO diagnostic on each SUCCESS or FAILED outcome per affected slot.
     """
 
     if not isinstance(prepared_resolution, PreparedResolution):
@@ -554,9 +596,14 @@ def execute_multi_q_branch(
             publish_started(group_index)
             target = configurations[group_index]
             if target is None:
+                reason = (
+                    None
+                    if configuration_blockers is None
+                    else configuration_blockers.get(group_index)
+                )
                 diagnostic = _blocked_diagnostic(
                     group_index,
-                    "target Q has no resolved spectral-model configuration",
+                    reason or "target Q has no resolved spectral-model configuration",
                 )
                 finalize(
                     MultiQFitOutcome(
@@ -581,8 +628,17 @@ def execute_multi_q_branch(
                     )
                 )
                 continue
+            fallback_values: list[Mapping[ParameterReference, float]] = []
             try:
-                seeded = _seed_model_from_result(target, predecessor)
+                seeded = _seed_model_from_result(
+                    target,
+                    predecessor,
+                    on_ambiguous_seed=(
+                        fallback_values.append
+                        if use_target_start_for_ambiguous_seed
+                        else None
+                    ),
+                )
             except (KeyError, ValueError) as error:
                 diagnostic = _blocked_diagnostic(group_index, str(error))
                 finalize(
@@ -611,6 +667,11 @@ def execute_multi_q_branch(
                     )
                 )
                 continue
+            fallback_slots = {frozenset(values): values for values in fallback_values}
+            seed_diagnostics = tuple(
+                _fallback_diagnostic(target, group_index, values)
+                for values in fallback_slots.values()
+            )
             try:
                 result = fit_single_q(
                     prepared_resolution,
@@ -625,6 +686,7 @@ def execute_multi_q_branch(
                         group_index,
                         MultiQFitStatus.FAILED,
                         seed_group_index=predecessor_index,
+                        diagnostics=seed_diagnostics,
                         error_type=type(error).__name__,
                         error_message=str(error),
                         derived_result_excluded=group_index in derived_excluded,
@@ -644,6 +706,7 @@ def execute_multi_q_branch(
                         MultiQFitStatus.FAILED,
                         fit_result=result,
                         seed_group_index=predecessor_index,
+                        diagnostics=seed_diagnostics,
                         error_type="UnusableFitResult",
                         error_message=(
                             "single-Q fitting did not produce a usable result"
@@ -657,6 +720,7 @@ def execute_multi_q_branch(
                 MultiQFitStatus.SUCCESS,
                 fit_result=result,
                 seed_group_index=predecessor_index,
+                diagnostics=seed_diagnostics,
                 derived_result_excluded=group_index in derived_excluded,
             )
             finalize(outcome)
