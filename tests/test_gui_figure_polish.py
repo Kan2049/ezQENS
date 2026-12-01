@@ -992,7 +992,7 @@ def test_mask_boundary_shading_matches_full_draw_without_remapping(
         return _held_mask_event(name, view, x, y)
 
     view._on_spectrum_button_press(pointer("button_press_event", -2.0))
-    mapping = view._mask_press_mapping
+    mapping = view.canvas.gesture._press
     assert mapping is not None
     for energy in (-1.2, 0.2, -0.6):
         event = pointer("motion_notify_event", energy)
@@ -1006,7 +1006,9 @@ def test_mask_boundary_shading_matches_full_draw_without_remapping(
         view._on_spectrum_mouse_motion(event)
         assert _visible_span_extents(axes) == _visible_span_extents(ref_axes)
         view.canvas.draw()  # type: ignore[no-untyped-call]
-        assert mapping.matches(view._spectrum_mask_mapping())
+        assert mapping[0] is axes and mapping[1].matches(
+            view.canvas.gesture._mapping(axes)
+        )
         assert view._boundary_drag_side == "left" and view.spectrum_axes is axes
         assert tuple(axes.collections) == points and view.selection is before
     assert _visible_span_extents(axes) == [
@@ -1190,7 +1192,7 @@ def test_mask_boundary_qt_release_before_repaint_uses_the_visible_geometry(
         assert view._boundary_handle_positions["left"] == -2.0
         assert view._boundary_labels["left"].get_text() == "-2.00"
         assert draft.selection is before and not draft.can_undo and not draft.can_redo
-        assert view._mask_press_mapping is None
+        assert not view.canvas.gesture.active
         assert not window._mask_boundary_preview_active
         return
     assert draft.boundary_coordinates[0].left_energy == 0.0 and draft.can_undo
@@ -1342,7 +1344,7 @@ def test_mask_gesture_cancels_on_mapping_change(
     view._on_spectrum_button_release(event("button_release_event", 0.7, 0.8))
     requests.assert_not_called()
     assert draft.selection is before and not draft.can_undo and not draft.can_redo
-    assert view._mask_press_mapping is None and view._mask_press_pixel is None
+    assert not view.canvas.gesture.active and view._mask_press_pixel is None
     if change == "appearance":
         window._appearance_controller.set_appearance(original_appearance)
 
@@ -1564,12 +1566,12 @@ def test_mask_drag_ignores_non_owner_button(
     _send_mask_mouse(view, QEvent.Type.MouseButtonRelease, end, secondary, _LEFT)
     signals.assert_not_called()
     assert draft.selection is before and not draft.can_undo
-    assert view._mask_owner_button is MouseButton.LEFT
+    assert view.canvas.gesture.active
     release = (-1.8, 0.9) if tool == "lasso" else end
     _send_mask_mouse(view, QEvent.Type.MouseButtonRelease, release, _LEFT, _NONE)
     signals.assert_called_once()
     assert draft.can_undo
-    assert view._mask_owner_button is None and view._mask_press_mapping is None
+    assert not view.canvas.gesture.active
     assert not window._mask_boundary_preview_active
     _send_mask_mouse(view, QEvent.Type.MouseButtonRelease, release, _LEFT, _NONE)
     signals.assert_called_once()
@@ -1617,9 +1619,9 @@ def test_mask_drag_blocks_all_spectrum_menu_routes(
 def test_mask_drag_ignores_mac_control_click(
     case: Case, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import ezqens.gui.dataset_view as dataset_view
+    import ezqens.gui.scientific_canvas as scientific_canvas
 
-    monkeypatch.setattr(dataset_view, "platform", "darwin")
+    monkeypatch.setattr(scientific_canvas, "platform", "darwin")
     _start_mask_boundary_gesture(case)
     view = case.window.dataset_view
     control = Qt.KeyboardModifier.MetaModifier
@@ -1683,7 +1685,7 @@ def test_mask_lost_gesture_cancels_before_late_release(case: Case, loss: str) ->
         _send_mask_mouse(view, QEvent.Type.MouseMove, (-0.1, 0.5), _NONE, _NONE)
     else:
         _send_mask_mouse(view, QEvent.Type.MouseButtonPress, (-2.0, 0.5), _LEFT, _LEFT)
-        assert view._mask_owner_button is MouseButton.LEFT
+        assert view.canvas.gesture.active
         assert view._boundary_handle_positions["left"] == -2.0
         _send_mask_mouse(
             view, QEvent.Type.MouseButtonRelease, (-2.0, 0.5), _LEFT, _NONE
@@ -1693,7 +1695,7 @@ def test_mask_lost_gesture_cancels_before_late_release(case: Case, loss: str) ->
     assert view.spectrum_axes is not None and not _visible_span_extents(
         view.spectrum_axes
     )
-    assert view._mask_owner_button is None and view._mask_press_mapping is None
+    assert not view.canvas.gesture.active
     assert view.canvas.cursor().shape() == Qt.CursorShape.ArrowCursor
     _send_mask_mouse(view, QEvent.Type.MouseButtonRelease, (-0.6, 0.5), _LEFT, _NONE)
     requests.assert_not_called()
@@ -1736,7 +1738,7 @@ def test_mask_press_ignores_unpainted_mapping(case: Case, change: str) -> None:
         assert axes is not None
         axes.set_xlim(-2.4, 2.4)
     _send_mask_mouse(view, QEvent.Type.MouseButtonPress, (-2.0, 0.5), _LEFT, _LEFT)
-    assert view._mask_owner_button is None
+    assert not view.canvas.gesture.active
     assert not window._mask_boundary_preview_active
     view.canvas.draw()  # type: ignore[no-untyped-call]
     _send_mask_mouse(view, QEvent.Type.MouseButtonPress, (-2.0, 0.5), _LEFT, _LEFT)
@@ -1780,7 +1782,7 @@ def test_mask_preview_exception_cleans_up_and_propagates(
             _send_mask_mouse(view, QEvent.Type.MouseMove, (-0.1, 0.5), _NONE, _LEFT)
         assert qt_slot_errors == [error]
         qt_slot_errors.clear()
-    assert not window._mask_boundary_preview_active and view._mask_press_mapping is None
+    assert not window._mask_boundary_preview_active and not view.canvas.gesture.active
     assert view._boundary_handle_positions["left"] == -2.0
     _send_mask_mouse(view, QEvent.Type.MouseButtonRelease, (-0.6, 0.5), _LEFT, _NONE)
     assert not draft.can_undo

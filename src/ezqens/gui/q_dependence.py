@@ -8,7 +8,7 @@ from matplotlib.backend_bases import MouseButton, MouseEvent
 from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
 from PySide6.QtCore import QPoint, Qt, Signal
-from PySide6.QtGui import QActionGroup, QCloseEvent, QKeyEvent
+from PySide6.QtGui import QActionGroup
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -192,6 +192,7 @@ class ParameterViewer(QDialog):
         *,
         energy_unit: str = "meV",
     ) -> None:
+        self.canvas.gesture.finish()
         self.derived, self.slots, self.statuses = derived, slots, statuses
         self.energy_unit = energy_unit
         self.current_group = group
@@ -242,7 +243,8 @@ class ParameterViewer(QDialog):
 
     def _draw(self) -> None:
         self._capture_limits()
-        self._cancel_zoom()
+        self.canvas.gesture.finish()
+        self.canvas.gesture.forget_paint()
         self.canvas.figure.clear()
         self.axes = {}
         self.hits, self.unavailable = [], []
@@ -532,6 +534,12 @@ class ParameterViewer(QDialog):
         return best
 
     def _press(self, event: MouseEvent) -> None:
+        gesture = self.canvas.gesture
+        with gesture.cleanup_on_error():
+            if gesture.allows_press(event):
+                self._handle_press(event)
+
+    def _handle_press(self, event: MouseEvent) -> None:
         panel = next(
             (name for name, axes in self.axes.items() if axes is event.inaxes), None
         )
@@ -542,7 +550,8 @@ class ParameterViewer(QDialog):
             return
         if event.xdata is None or event.ydata is None:
             return
-        self._cancel_zoom()
+        if not self.canvas.gesture.arm(self.axes[panel], self._cancel_zoom):
+            return
         self._zoom_panel = panel
         self._zoom_start = (float(event.xdata), float(event.ydata))
         self._zoom_display = (float(event.x), float(event.y))
@@ -556,17 +565,23 @@ class ParameterViewer(QDialog):
             linewidth=1,
             zorder=7,
         )
-        self.axes[panel].add_patch(self._zoom_rectangle)
-        self.canvas.begin_pointer_capture()
+        self.axes[panel].add_artist(self._zoom_rectangle)
         self.canvas.draw_idle()  # type: ignore[no-untyped-call]
 
     def _release(self, event: MouseEvent) -> None:
+        gesture = self.canvas.gesture
+        with gesture.cleanup_on_error():
+            if gesture.owns_release(event):
+                self._handle_release(event)
+
+    def _handle_release(self, event: MouseEvent) -> None:
         panel, start, display = self._zoom_panel, self._zoom_start, self._zoom_display
-        if panel is None or start is None or display is None:
+        axes = self.axes.get(panel) if panel is not None else None
+        if axes is None or start is None or display is None:
+            self.canvas.gesture.finish()
             return
-        axes = self.axes[panel]
         end, pixels = clamped_axes_data_point(axes, (float(event.x), float(event.y)))
-        self._cancel_zoom()
+        self.canvas.gesture.finish()
         if (
             max(abs(pixels[0] - display[0]), abs(pixels[1] - display[1]))
             >= 4 * self.canvas.devicePixelRatioF()
@@ -585,21 +600,29 @@ class ParameterViewer(QDialog):
             None,
             None,
         )
-        self.canvas.end_pointer_capture()
-
-    def closeEvent(self, event: QCloseEvent) -> None:
-        self._cancel_zoom()
-        super().closeEvent(event)
-
-    def keyPressEvent(self, event: QKeyEvent) -> None:
-        if event.key() == Qt.Key.Key_Escape and self._zoom_panel is not None:
-            self._cancel_zoom()
-            self.canvas.draw_idle()  # type: ignore[no-untyped-call]
-            event.accept()
-            return
-        super().keyPressEvent(event)
+        self.canvas.draw_idle()  # type: ignore[no-untyped-call]
 
     def _hover(self, event: MouseEvent) -> None:
+        gesture = self.canvas.gesture
+        with gesture.cleanup_on_error():
+            if gesture.active:
+                axes = (
+                    self.axes.get(self._zoom_panel)
+                    if self._zoom_panel is not None
+                    else None
+                )
+                if (
+                    axes is None
+                    or self._zoom_start is None
+                    or self._zoom_rectangle is None
+                ):
+                    gesture.finish()
+                    return
+                if not gesture.motion_ready(event, axes):
+                    return
+            self._handle_hover(event)
+
+    def _handle_hover(self, event: MouseEvent) -> None:
         if (
             self._zoom_panel is not None
             and self._zoom_start is not None
@@ -630,7 +653,8 @@ class ParameterViewer(QDialog):
 
     def _scroll(self, event: MouseEvent) -> None:
         if (
-            event.inaxes not in self.axes.values()
+            self.canvas.gesture.active
+            or event.inaxes not in self.axes.values()
             or event.xdata is None
             or event.ydata is None
         ):
@@ -674,7 +698,7 @@ class ParameterViewer(QDialog):
         return menu
 
     def _show_menu(self, position: QPoint) -> None:
-        if not self.axes:
+        if self.canvas.gesture.active or not self.axes:
             return
         # Logical widget coordinates -> figure fractions. Margins belong to the
         # nearest panel too; no mixed Qt/Matplotlib pixel bbox gating.

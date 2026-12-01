@@ -260,13 +260,11 @@ def _spectrum_event(
     window: MainWindow,
     x_value: float,
     y_value: float,
-    *,
-    pressed: bool = False,
 ) -> MouseEvent:
     return cast(
         MouseEvent,
         SimpleNamespace(
-            button=MouseButton.LEFT if pressed else None,
+            button=MouseButton.LEFT,
             inaxes=window.dataset_view.spectrum_axes,
             xdata=x_value,
             ydata=y_value,
@@ -279,7 +277,6 @@ def _spectrum_pointer_event(
     x_value: float,
     y_value: float,
     *,
-    pressed: bool = False,
     double_click: bool = False,
 ) -> MouseEvent:
     axes = window.dataset_view.spectrum_axes
@@ -288,7 +285,7 @@ def _spectrum_pointer_event(
     return cast(
         MouseEvent,
         SimpleNamespace(
-            button=MouseButton.LEFT if pressed else None,
+            button=MouseButton.LEFT,
             inaxes=axes,
             xdata=x_value,
             ydata=y_value,
@@ -2380,8 +2377,9 @@ def test_elastic_press_move_release_uses_only_workflow_scientific_preview(
     add_elastic = window.manual_fit_editor.findChild(QToolButton, "addElasticButton")
     assert add_elastic is not None
     add_elastic.click()
+    view.canvas.draw()  # type: ignore[no-untyped-call]
 
-    view._on_spectrum_button_press(_spectrum_event(window, 0.0, 2.0, pressed=True))
+    view._on_spectrum_button_press(_spectrum_event(window, 0.0, 2.0))
     assert window._manual_preview is None
     assert view._manual_pending_evaluation is not None
     assert view.spectrum_axes is not None
@@ -2389,6 +2387,7 @@ def test_elastic_press_move_release_uses_only_workflow_scientific_preview(
     assert window._manual_draft is not None
     assert window._manual_draft.setup(0).model is None
 
+    view.canvas.draw()  # type: ignore[no-untyped-call]
     view._on_spectrum_mouse_motion(_spectrum_event(window, 0.1, 2.2))
     evaluation = view._manual_pending_evaluation
     assert evaluation is not None
@@ -2399,6 +2398,7 @@ def test_elastic_press_move_release_uses_only_workflow_scientific_preview(
     assert not any(line.get_zorder() >= 8 for line in view.spectrum_axes.lines)
     assert window._manual_draft.setup(0).model is None
 
+    view.canvas.draw()  # type: ignore[no-untyped-call]
     view._on_spectrum_button_release(_spectrum_event(window, 0.1, 2.2))
 
     model = window._manual_draft.setup(0).model
@@ -2425,8 +2425,9 @@ def test_lorentzian_drag_uses_only_updating_scientific_curve_and_raw_endpoint(
     )
 
     window._begin_manual_component_interaction(ManualComponentKind.LORENTZIAN)
+    view.canvas.draw()  # type: ignore[no-untyped-call]
     view._on_spectrum_button_press(
-        _spectrum_event(window, 0.1, 1.5, pressed=True),
+        _spectrum_event(window, 0.1, 1.5),
     )
     assert view._spectrum_zoom_rectangle is None
     assert view._manual_pending_evaluation is None
@@ -2434,6 +2435,7 @@ def test_lorentzian_drag_uses_only_updating_scientific_curve_and_raw_endpoint(
     assert view.spectrum_axes is not None
     assert not any(line.get_zorder() >= 8 for line in view.spectrum_axes.lines)
 
+    view.canvas.draw()  # type: ignore[no-untyped-call]
     view._on_spectrum_mouse_motion(_spectrum_event(window, 0.3, 1.6))
     first_evaluation = view._manual_pending_evaluation
     assert first_evaluation is not None
@@ -2444,6 +2446,7 @@ def test_lorentzian_drag_uses_only_updating_scientific_curve_and_raw_endpoint(
     )
     assert not any(line.get_zorder() >= 8 for line in view.spectrum_axes.lines)
 
+    view.canvas.draw()
     view._on_spectrum_mouse_motion(_spectrum_event(window, 1.8, 1.6))
     final_evaluation = view._manual_pending_evaluation
     assert final_evaluation is not None
@@ -2454,6 +2457,7 @@ def test_lorentzian_drag_uses_only_updating_scientific_curve_and_raw_endpoint(
         for line in view.spectrum_axes.lines
     )
     assert not any(line.get_zorder() >= 8 for line in view.spectrum_axes.lines)
+    view.canvas.draw()
     view._on_spectrum_button_release(_spectrum_event(window, 1.8, 1.6))
 
     assert [item["width_endpoint_energy"] for item in submitted] == [1.8]
@@ -2477,7 +2481,8 @@ def test_zero_width_lorentzian_rejection_exits_focus_without_partial_component(
     window, _project, _sample_state = _window_with_manual_resolution(application)
     view = window.dataset_view
     window._begin_manual_component_interaction(ManualComponentKind.LORENTZIAN)
-    view._on_spectrum_button_press(_spectrum_event(window, 0.2, 1.5, pressed=True))
+    view.canvas.draw()  # type: ignore[no-untyped-call]
+    view._on_spectrum_button_press(_spectrum_event(window, 0.2, 1.5))
     view._on_spectrum_button_release(_spectrum_event(window, 0.2, 1.5))
 
     assert window._manual_draft is not None
@@ -2497,7 +2502,9 @@ def test_background_one_gesture_previews_and_commits_full_domain_b1(
     view = window.dataset_view
 
     window._begin_manual_component_interaction(ManualComponentKind.BACKGROUND)
-    view._on_spectrum_button_press(_spectrum_event(window, -1.0, 1.0, pressed=True))
+    view.canvas.draw()  # type: ignore[no-untyped-call]
+    view._on_spectrum_button_press(_spectrum_event(window, -1.0, 1.0))
+    view.canvas.draw()  # type: ignore[no-untyped-call]
     view._on_spectrum_mouse_motion(_spectrum_event(window, 0.8, 1.8))
     assert window._manual_draft is not None
     assert window._manual_draft.setup(0).model is None
@@ -2507,6 +2514,7 @@ def test_background_one_gesture_previews_and_commits_full_domain_b1(
     assert view._manual_pending_evaluation.energy == pytest.approx(display_energy)
     assert view.spectrum_axes is not None
     assert not any(line.get_zorder() >= 8 for line in view.spectrum_axes.lines)
+    view.canvas.draw()  # type: ignore[no-untyped-call]
     view._on_spectrum_button_release(_spectrum_event(window, 0.8, 1.8))
 
     model = window._manual_draft.setup(0).model
@@ -2518,7 +2526,8 @@ def test_background_one_gesture_previews_and_commits_full_domain_b1(
 
     view.set_current_group(1)
     window._begin_manual_component_interaction(ManualComponentKind.BACKGROUND)
-    view._on_spectrum_button_press(_spectrum_event(window, 0.2, -0.1, pressed=True))
+    view.canvas.draw()  # type: ignore[no-untyped-call]
+    view._on_spectrum_button_press(_spectrum_event(window, 0.2, -0.1))
     assert view._manual_pending_evaluation is not None
     view._on_spectrum_button_release(_spectrum_event(window, 0.2, -0.1))
     click_model = window._manual_draft.setup(1).model
@@ -3441,7 +3450,7 @@ def test_idle_spectrum_drag_zooms_live_in_either_direction_and_tiny_drag_is_safe
     view.canvas.draw()  # type: ignore[no-untyped-call]
 
     view._on_spectrum_button_press(
-        _spectrum_pointer_event(window, -1.5, 1.2, pressed=True),
+        _spectrum_pointer_event(window, -1.5, 1.2),
     )
     rectangle = view._spectrum_zoom_rectangle
     assert rectangle is not None
@@ -3457,7 +3466,7 @@ def test_idle_spectrum_drag_zooms_live_in_either_direction_and_tiny_drag_is_safe
     view.reset_view()
     view.canvas.draw()  # type: ignore[no-untyped-call]
     view._on_spectrum_button_press(
-        _spectrum_pointer_event(window, 1.3, 2.7, pressed=True),
+        _spectrum_pointer_event(window, 1.3, 2.7),
     )
     view._on_spectrum_mouse_motion(_spectrum_pointer_event(window, -1.2, 1.1))
     view._on_spectrum_button_release(_spectrum_pointer_event(window, -1.2, 1.1))
@@ -3469,8 +3478,9 @@ def test_idle_spectrum_drag_zooms_live_in_either_direction_and_tiny_drag_is_safe
         view.spectrum_axes.get_xlim(),
         view.spectrum_axes.get_ylim(),
     )
+    view.canvas.draw()  # type: ignore[no-untyped-call]
     view._on_spectrum_button_press(
-        _spectrum_pointer_event(window, 0.0, 2.0, pressed=True),
+        _spectrum_pointer_event(window, 0.0, 2.0),
     )
     view._on_spectrum_button_release(
         _spectrum_pointer_event(window, 0.00001, 2.00001),
@@ -3486,7 +3496,7 @@ def test_idle_spectrum_drag_zooms_live_in_either_direction_and_tiny_drag_is_safe
     initial_y = axes.get_ylim()
     center = (float(np.mean(initial_x)), float(np.mean(initial_y)))
     view._on_spectrum_button_press(
-        _spectrum_pointer_event(window, center[0], center[1], pressed=True),
+        _spectrum_pointer_event(window, center[0], center[1]),
     )
     assert view.canvas.pointer_capture_active
     outside = cast(
@@ -3527,12 +3537,13 @@ def test_spectrum_zoom_is_display_only_respects_owners_and_resets(
 
     view.begin_manual_component_interaction(ManualComponentKind.ELASTIC)
     view._on_spectrum_button_press(
-        _spectrum_pointer_event(window, -1.0, 1.2, pressed=True),
+        _spectrum_pointer_event(window, -1.0, 1.2),
     )
     assert view._spectrum_zoom_rectangle is None
     view.cancel_manual_component_interaction()
+    view.canvas.draw()  # type: ignore[no-untyped-call]
     view._on_spectrum_button_press(
-        _spectrum_pointer_event(window, -1.0, 1.2, pressed=True),
+        _spectrum_pointer_event(window, -1.0, 1.2),
     )
     assert view._spectrum_zoom_rectangle is not None
     view._cancel_spectrum_zoom()
@@ -3540,13 +3551,13 @@ def test_spectrum_zoom_is_display_only_respects_owners_and_resets(
     view.set_mask_tool("rectangle")
     view.canvas.draw()
     view._on_spectrum_button_press(
-        _spectrum_pointer_event(window, -1.0, 1.2, pressed=True),
+        _spectrum_pointer_event(window, -1.0, 1.2),
     )
     assert view._spectrum_zoom_rectangle is None
     assert view._mask_preview_rectangle is not None
     view.set_mask_tool(None)
     view._on_spectrum_button_press(
-        _spectrum_pointer_event(window, -1.0, 1.2, pressed=True),
+        _spectrum_pointer_event(window, -1.0, 1.2),
     )
     view._on_spectrum_mouse_motion(_spectrum_pointer_event(window, 1.0, 2.8))
     view._on_spectrum_button_release(_spectrum_pointer_event(window, 1.0, 2.8))
@@ -3572,7 +3583,6 @@ def test_spectrum_zoom_is_display_only_respects_owners_and_resets(
             window,
             0.0,
             2.0,
-            pressed=True,
             double_click=True,
         ),
     )
@@ -3600,9 +3610,11 @@ def test_manual_fit_collapse_preserves_current_state_and_cancels_only_provisiona
     stored_offset = intent.parameter_intent(offset)
 
     window._begin_manual_component_interaction(ManualComponentKind.LORENTZIAN)
+    window.dataset_view.canvas.draw()  # type: ignore[no-untyped-call]
     window.dataset_view._on_spectrum_button_press(
-        _spectrum_event(window, 0.0, 1.5, pressed=True),
+        _spectrum_event(window, 0.0, 1.5),
     )
+    window.dataset_view.canvas.draw()  # type: ignore[no-untyped-call]
     window.dataset_view._on_spectrum_mouse_motion(
         _spectrum_event(window, 1.8, 1.6),
     )
@@ -3736,8 +3748,9 @@ def test_clear_model_confirms_current_group_only_and_keeps_manual_task_open(
     add_elastic = editor.findChild(QToolButton, "addElasticButton")
     assert add_elastic is not None
     add_elastic.click()
+    window.dataset_view.canvas.draw()
     window.dataset_view._on_spectrum_button_press(
-        _spectrum_event(window, 0.0, 2.0, pressed=True),
+        _spectrum_event(window, 0.0, 2.0),
     )
     window.dataset_view._on_spectrum_button_release(
         _spectrum_event(window, 0.0, 2.0),
@@ -3955,7 +3968,7 @@ def test_reopening_exact_current_fitted_dataset_is_a_coherent_noop(
     assert window._manual_fit_result is not None
     view.canvas.draw()  # type: ignore[no-untyped-call]
     view._on_spectrum_button_press(
-        _spectrum_pointer_event(window, -1.0, 1.2, pressed=True),
+        _spectrum_pointer_event(window, -1.0, 1.2),
     )
     view._on_spectrum_mouse_motion(_spectrum_pointer_event(window, 1.0, 2.8))
     view._on_spectrum_button_release(_spectrum_pointer_event(window, 1.0, 2.8))
@@ -4096,7 +4109,7 @@ def test_rectangle_y_zoom_cross_group_scope_follows_lock(
     view.set_y_range_locked(locked)
     view.canvas.draw()  # type: ignore[no-untyped-call]
     view._on_spectrum_button_press(
-        _spectrum_pointer_event(window, -1.0, 1.2, pressed=True),
+        _spectrum_pointer_event(window, -1.0, 1.2),
     )
     view._on_spectrum_mouse_motion(_spectrum_pointer_event(window, 1.0, 2.8))
     view._on_spectrum_button_release(_spectrum_pointer_event(window, 1.0, 2.8))

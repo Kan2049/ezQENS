@@ -2,10 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
+from math import isclose
+from sys import platform
+from typing import Literal
+
 import numpy as np
 from matplotlib.axes import Axes
+from matplotlib.backend_bases import DrawEvent, MouseButton, MouseEvent
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
+from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtGui import QKeySequence, QMouseEvent, QShortcut
+from PySide6.QtWidgets import QWidget
 
 from ezqens.domain import QBins
 
@@ -124,27 +135,188 @@ class ScientificCanvas(FigureCanvasQTAgg):
 
     def __init__(self) -> None:
         super().__init__(create_empty_figure())  # type: ignore[no-untyped-call]
-        self._pointer_capture_active = False
         self.setObjectName("scientificCanvas")
         self.setMinimumSize(320, 240)
         self.figure.set_facecolor(SCIENTIFIC_BACKGROUND)
+        self.gesture = CanvasGesture(self)
 
     @property
     def pointer_capture_active(self) -> bool:
         """Whether a canvas-owned pointer gesture is currently active."""
 
-        return self._pointer_capture_active
+        return self.gesture.active
 
-    def begin_pointer_capture(self) -> None:
-        """Own pointer delivery until the current scientific gesture ends."""
 
-        self._pointer_capture_active = True
-        if self.isVisible() and self.mouseGrabber() is not self:
-            self.grabMouse()
+@dataclass(frozen=True)
+class _PaintedMapping:
+    limits: tuple[tuple[float, float], tuple[float, float]]
+    scales: tuple[str, str]
+    pixel_bounds: tuple[float, float, float, float]
+    canvas_size: tuple[int, int]
+    pixel_ratios: tuple[float, float]
 
-    def end_pointer_capture(self) -> None:
-        """Release pointer ownership after completion or cancellation."""
+    def matches(self, other: _PaintedMapping | None) -> bool:
+        return (
+            other is not None
+            and self.limits == other.limits
+            and self.scales == other.scales
+            and self.canvas_size == other.canvas_size
+            and self.pixel_ratios == other.pixel_ratios
+            # Constrained layout can round-trip the same bounds with FP noise.
+            and all(
+                isclose(old, new, rel_tol=0, abs_tol=1e-9)
+                for old, new in zip(self.pixel_bounds, other.pixel_bounds, strict=True)
+            )
+        )
 
-        self._pointer_capture_active = False
-        if self.mouseGrabber() is self:
-            self.releaseMouse()
+
+class CanvasGesture(QObject):
+    """One left-button drag, under Qt's implicit grab, for one scientific canvas."""
+
+    def __init__(self, canvas: ScientificCanvas) -> None:
+        super().__init__(canvas)
+        self.canvas = canvas
+        self._painted: dict[Axes, _PaintedMapping] = {}
+        self._press: tuple[Axes, _PaintedMapping] | None = None
+        self._cleanup: Callable[[], None] | None = None
+        self._window: QWidget | None = None
+        self._ignore_control_release = False
+        self._escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), canvas)
+        self._escape.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._escape.setEnabled(False)
+        self._escape.activated.connect(self.finish)
+        canvas.installEventFilter(self)
+        # Register before any draw callback that adjusts layout for the next paint.
+        canvas.mpl_connect("draw_event", self._record_paint)
+
+    @property
+    def active(self) -> bool:
+        return self._cleanup is not None
+
+    def _mapping(self, axes: Axes) -> _PaintedMapping:
+        return _PaintedMapping(
+            (axes.get_xlim(), axes.get_ylim()),
+            (axes.get_xscale(), axes.get_yscale()),
+            axes.bbox.bounds,
+            (self.canvas.width(), self.canvas.height()),
+            (self.canvas.device_pixel_ratio, self.canvas.devicePixelRatioF()),
+        )
+
+    def _record_paint(self, event: DrawEvent) -> None:
+        if not event.canvas.is_saving():
+            self._painted = {
+                axes: self._mapping(axes) for axes in self.canvas.figure.axes
+            }
+
+    def forget_paint(self) -> None:
+        self._painted.clear()
+
+    def is_painted(self, axes: Axes) -> bool:
+        painted = self._painted.get(axes)
+        return (
+            painted is not None
+            and axes in self.canvas.figure.axes
+            and painted.matches(self._mapping(axes))
+        )
+
+    def allows_press(self, event: MouseEvent) -> bool:
+        """Ignore other buttons; recover a stale owner before a fresh left press."""
+
+        if event.button is not MouseButton.LEFT:
+            return False
+        if self.active:
+            qt_event = getattr(event, "guiEvent", None)
+            if (
+                platform == "darwin"
+                and isinstance(qt_event, QMouseEvent)
+                and qt_event.modifiers() & Qt.KeyboardModifier.MetaModifier
+            ):
+                self._ignore_control_release = True
+                return False
+            self.finish()
+        return True
+
+    def arm(
+        self,
+        axes: Axes,
+        cleanup: Callable[[], None],
+        *,
+        policy: Literal["stable", "self-redrawing"] = "stable",
+    ) -> bool:
+        """Start only on painted geometry, after the caller checked the press."""
+
+        if self.active or not self.is_painted(axes):
+            return False
+        self._press = (axes, self._painted[axes]) if policy == "stable" else None
+        self._cleanup = cleanup
+        self._window = self.canvas.window()
+        self._window.installEventFilter(self)
+        self._escape.setEnabled(True)
+        return True
+
+    def _mapping_valid(self) -> bool:
+        if self._press is None:
+            return True
+        axes, pressed = self._press
+        if self.is_painted(axes) and pressed.matches(self._painted.get(axes)):
+            return True
+        self.finish()
+        return False
+
+    def motion_ready(self, event: MouseEvent, axes: Axes | None) -> bool:
+        """Cancel a lost owner; skip self-redrawing motions until after paint."""
+
+        if not self.active:
+            return False
+        buttons = getattr(event, "buttons", None)
+        if buttons is not None and MouseButton.LEFT not in buttons:
+            self.finish()
+            return False
+        return self._mapping_valid() and axes is not None and self.is_painted(axes)
+
+    def owns_release(self, event: MouseEvent) -> bool:
+        if not self.active or event.button is not MouseButton.LEFT:
+            return False
+        if self._ignore_control_release:
+            self._ignore_control_release = False
+            return False
+        return self._mapping_valid()
+
+    def finish(self) -> None:
+        """Release transient ownership before restoring domain-specific feedback."""
+
+        cleanup, self._cleanup = self._cleanup, None
+        if cleanup is None:
+            return
+        self._press = None
+        self._ignore_control_release = False
+        if self._window is not None:
+            self._window.removeEventFilter(self)
+            self._window = None
+        self._escape.setEnabled(False)
+        cleanup()
+
+    @contextmanager
+    def cleanup_on_error(self) -> Iterator[None]:
+        try:
+            yield
+        except Exception:
+            with suppress(Exception):
+                self.finish()
+            raise
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        kind = event.type()
+        if watched is self.canvas:
+            if kind in {QEvent.Type.Resize, QEvent.Type.DevicePixelRatioChange}:
+                self.forget_paint()
+            if self.active and kind in {QEvent.Type.ContextMenu, QEvent.Type.Wheel}:
+                return True
+            if kind in {QEvent.Type.UngrabMouse, QEvent.Type.Hide, QEvent.Type.Close}:
+                self.finish()
+        elif watched is self._window and kind in {
+            QEvent.Type.WindowDeactivate,
+            QEvent.Type.WindowBlocked,
+        }:
+            self.finish()
+        return super().eventFilter(watched, event)

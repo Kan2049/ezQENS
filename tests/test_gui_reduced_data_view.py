@@ -701,6 +701,8 @@ def test_collapsed_navigator_click_and_drag_use_same_discrete_group_state(
     np.testing.assert_array_equal(navigator_highlight.get_offsets(), [[2.0, 0.0]])
     view.select_group_from_navigator(1.0)
     assert view.current_group_index == 0
+    view.overview_canvas.draw()  # type: ignore[no-untyped-call]
+    view.overview_canvas.draw()  # type: ignore[no-untyped-call]
     press = cast(
         MouseEvent,
         SimpleNamespace(
@@ -715,7 +717,9 @@ def test_collapsed_navigator_click_and_drag_use_same_discrete_group_state(
     )
     view._on_button_press(press)
     view._on_mouse_motion(drag)
-    view._on_button_release(cast(MouseEvent, SimpleNamespace()))
+    view._on_button_release(
+        cast(MouseEvent, SimpleNamespace(button=MouseButton.LEFT)),
+    )
 
     assert view.current_group_index == 1
     assert view.group_spinbox.value() == 2
@@ -758,6 +762,8 @@ def test_dragging_overview_snaps_to_discrete_groups_and_updates_spectrum(
     project, dataset = _import_two_group_dataset(window)
     window.open_dataset(project, dataset)
     view = window.dataset_view
+    view.overview_canvas.draw()  # type: ignore[no-untyped-call]
+    view.overview_canvas.draw()  # type: ignore[no-untyped-call]
     assert view.overview_axes is not None
 
     press = cast(
@@ -772,13 +778,13 @@ def test_dragging_overview_snaps_to_discrete_groups_and_updates_spectrum(
         MouseEvent,
         SimpleNamespace(inaxes=view.overview_axes, xdata=2.0),
     )
-    release = cast(MouseEvent, SimpleNamespace())
+    release = cast(MouseEvent, SimpleNamespace(button=MouseButton.LEFT))
     view._on_button_press(press)
     view._on_mouse_motion(drag)
     view._on_button_release(release)
 
     assert view.current_group_index == 1
-    assert view._navigation_drag_active is False
+    assert view.overview_canvas.pointer_capture_active is False
     assert _highlight_x_bounds(window) == view.overview_x_cell_bounds[1]
     assert view.spectrum_axes is not None
     np.testing.assert_array_equal(
@@ -800,6 +806,7 @@ def test_q_navigation_drag_owns_pointer_sequence_outside_axes(
     assert window.open_dataset(project, state)
     view = window.dataset_view
     view.set_overview_visible(overview_visible)
+    view.overview_canvas.draw()  # type: ignore[no-untyped-call]
     view.overview_canvas.draw()  # type: ignore[no-untyped-call]
     axes = view.overview_axes if overview_visible else view.navigator_axes
     assert axes is not None
@@ -835,7 +842,6 @@ def test_q_navigation_drag_owns_pointer_sequence_outside_axes(
 
     press = event_at(float(coordinates[4]), button=MouseButton.LEFT)
     view._on_button_press(press)
-    assert view._navigation_drag_active
     assert view.overview_canvas.pointer_capture_active
     assert view.current_group_index == 4
 
@@ -883,11 +889,11 @@ def test_q_navigation_drag_owns_pointer_sequence_outside_axes(
 
     outside_release = cast(
         MouseEvent,
-        SimpleNamespace(inaxes=None, xdata=None, x=-100.0, y=-100.0),
+        SimpleNamespace(
+            button=MouseButton.LEFT, inaxes=None, xdata=None, x=-100.0, y=-100.0
+        ),
     )
     view._on_button_release(outside_release)
-    assert not view._navigation_drag_active
-    assert view._navigation_drag_axes is None
     assert not view.overview_canvas.pointer_capture_active
     view._on_mouse_motion(event_at(float(coordinates[2])))
     assert view.current_group_index == 6
@@ -895,7 +901,7 @@ def test_q_navigation_drag_owns_pointer_sequence_outside_axes(
     view._on_button_press(event_at(float(coordinates[1]), button=MouseButton.LEFT))
     assert view.current_group_index == 1
     view._on_button_release(outside_release)
-    assert not view._navigation_drag_active
+    assert not view.overview_canvas.pointer_capture_active
     window.close()
 
 
@@ -1112,6 +1118,8 @@ def test_overview_drag_uses_rendered_q_bin_bounds(
     q_dataset = window.workspace.add_dataset(project, assigned)
     window.open_dataset(project, q_dataset)
     view = window.dataset_view
+    view.overview_canvas.draw()  # type: ignore[no-untyped-call]
+    view.overview_canvas.draw()  # type: ignore[no-untyped-call]
     assert view.overview_axes is not None
     press = cast(
         MouseEvent,
@@ -1127,7 +1135,9 @@ def test_overview_drag_uses_rendered_q_bin_bounds(
     )
     view._on_button_press(press)
     view._on_mouse_motion(drag)
-    view._on_button_release(cast(MouseEvent, SimpleNamespace()))
+    view._on_button_release(
+        cast(MouseEvent, SimpleNamespace(button=MouseButton.LEFT)),
+    )
 
     assert view.current_group_index == 1
     assert view.spectrum_axes is not None

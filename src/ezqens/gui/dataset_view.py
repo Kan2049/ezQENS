@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
-from dataclasses import dataclass
-from math import isclose
-from sys import platform
-from typing import Any, Literal, cast
+from contextlib import suppress
+from typing import Any, cast
 
 import numpy as np
 from matplotlib.axes import Axes
@@ -32,9 +28,7 @@ from PySide6.QtGui import (
     QDragMoveEvent,
     QDropEvent,
     QKeyEvent,
-    QKeySequence,
     QMouseEvent,
-    QShortcut,
 )
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -117,29 +111,6 @@ def axis_label(quantity: str, unit: str) -> str:
     if unit.strip().casefold() == "unknown":
         return quantity
     return f"{quantity} ({unit})"
-
-
-@dataclass(frozen=True)
-class _MaskGestureMapping:
-    axes: Axes
-    limits: tuple[tuple[float, float], tuple[float, float]]
-    pixel_bounds: tuple[float, float, float, float]
-    canvas_size: tuple[int, int]
-    pixel_ratios: tuple[float, float]
-
-    def matches(self, other: _MaskGestureMapping | None) -> bool:
-        return (
-            other is not None
-            and self.axes is other.axes
-            and self.limits == other.limits
-            and self.canvas_size == other.canvas_size
-            and self.pixel_ratios == other.pixel_ratios
-            # Constrained layout can round-trip the same bounds with FP noise.
-            and all(
-                isclose(old, new, rel_tol=0, abs_tol=1e-9)
-                for old, new in zip(self.pixel_bounds, other.pixel_bounds, strict=True)
-            )
-        )
 
 
 class _BoundaryValueLabel(Annotation):
@@ -228,10 +199,6 @@ class ReducedDatasetView(QWidget):
         self.mask_operation = "exclude"
         self.mask_operation_feedback = "Exclude"
         self._mask_points: list[tuple[float, float]] = []
-        self._mask_press_mapping: _MaskGestureMapping | None = None
-        self._painted_mask_mapping: _MaskGestureMapping | None = None
-        self._mask_owner_button: MouseButton | None = None
-        self._mask_ignore_control_release = False
         self._mask_press_pixel: tuple[float, float] | None = None
         self._mask_dragged = False
         self._boundary_drag_side: str | None = None
@@ -252,13 +219,15 @@ class ReducedDatasetView(QWidget):
         self._mask_preview_line: Line2D | None = None
         self._manual_component_kind: ManualComponentKind | None = None
         self._manual_interaction_start: tuple[float, float] | None = None
-        self._manual_drag_point: tuple[float, float] | None = None
-        self._manual_pointer_down = False
+        self._manual_pending_hints: dict[str, float] | None = None
+        self._manual_painted_hints: dict[str, float] | None = None
+        self._manual_painted_since_press = False
         self._manual_preview: ManualModelPreview | None = None
         self._manual_fit_result: FitResult | None = None
         self._manual_pending_evaluation: ModelEvaluation | None = None
         self._manual_emphasized_components: frozenset[ComponentIdentity] = frozenset()
         self.current_group_index = 0
+        self._navigation_press_group: int | None = None
         self.overview_axes: Axes | None = None
         self.overview_q_axis: object | None = None
         self.navigator_axes: Axes | None = None
@@ -286,8 +255,6 @@ class ReducedDatasetView(QWidget):
         self._spectrum_zoom_start_display: tuple[float, float] | None = None
         self._spectrum_zoom_rectangle: Rectangle | None = None
         self.overview_visible = True
-        self._navigation_drag_active = False
-        self._navigation_drag_axes: Axes | None = None
         self._navigation_enabled = True
         self._fit_statuses: tuple[FitDisplayStatus, ...] = ()
         self._processing_group_index: int | None = None
@@ -463,13 +430,9 @@ class ReducedDatasetView(QWidget):
         )
         self.canvas.mpl_connect("scroll_event", self._on_scroll)
         self.canvas.mpl_connect("key_press_event", self._on_spectrum_key_press)
-        self.canvas.mpl_connect("draw_event", self._record_spectrum_paint)
+        self.canvas.mpl_connect("draw_event", self._record_manual_paint)
         self.canvas.installEventFilter(self)
         self.installEventFilter(self)
-        self._mask_escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
-        self._mask_escape.setContext(Qt.ShortcutContext.WindowShortcut)
-        self._mask_escape.setEnabled(False)
-        self._mask_escape.activated.connect(self.cancel_active_mask_gesture)
         self.q_editor.q_center_draft_changed.connect(self._draw_q_center_draft)
         for control in (
             self.previous_button,
@@ -502,6 +465,7 @@ class ReducedDatasetView(QWidget):
             raise ValueError("heatmap scale must be 'linear' or 'log'")
 
         self._end_navigation_drag()
+        self.canvas.gesture.finish()
         self.cancel_manual_component_interaction()
         self.dataset = dataset
         self.overview_source_dataset = overview_source
@@ -533,6 +497,9 @@ class ReducedDatasetView(QWidget):
         if selection is not None and self.dataset is not None:
             if len(selection.dataset.spectra) != len(self.dataset.spectra):
                 raise ValueError("selection does not match the open dataset")
+        if selection is not self.selection:
+            self.canvas.gesture.finish()
+            self.cancel_manual_component_interaction()
         self.selection = selection
         if self.dataset is not None:
             self._draw()
@@ -546,6 +513,8 @@ class ReducedDatasetView(QWidget):
         if coordinates is not None and self.dataset is not None:
             if len(coordinates) != len(self.dataset.spectra):
                 raise ValueError("boundary coordinates do not match the open dataset")
+        if coordinates != self._mask_boundary_coordinates:
+            self.cancel_active_mask_gesture()
         self._mask_boundary_coordinates = coordinates
 
     def set_mask_inspection_mode(self, enabled: bool) -> None:
@@ -553,6 +522,7 @@ class ReducedDatasetView(QWidget):
 
         if self.mask_inspection_mode == enabled:
             return
+        self.canvas.gesture.finish()
         self.mask_inspection_mode = enabled
         if self.dataset is not None:
             self._draw()
@@ -569,6 +539,8 @@ class ReducedDatasetView(QWidget):
             raise ValueError("unknown mask editing tool")
         self._cancel_spectrum_zoom()
         self._cancel_mask_gesture()
+        if tool != self._mask_tool:
+            self.cancel_manual_component_interaction()
         self._mask_tool = tool
         if tool is None:
             self.canvas.unsetCursor()
@@ -585,6 +557,11 @@ class ReducedDatasetView(QWidget):
 
         if operation not in {"exclude", "restore"}:
             raise ValueError("mask operation must be 'exclude' or 'restore'")
+        if operation != self.mask_operation and self._mask_tool in {
+            "rectangle",
+            "lasso",
+        }:
+            self.cancel_active_mask_gesture()
         self.mask_operation = operation
         self._set_mask_operation_feedback(operation, inverted=False)
 
@@ -597,15 +574,16 @@ class ReducedDatasetView(QWidget):
         """Clear the scientific view when its Workspace object is removed."""
 
         self._end_navigation_drag()
+        self.canvas.gesture.finish()
         self.cancel_manual_component_interaction()
-        self._cancel_spectrum_zoom(redraw=False)
-        if self._mask_press_mapping is not None:
-            self._cancel_mask_gesture()
+        self._cancel_spectrum_zoom()
+        self.cancel_active_mask_gesture()
         self._close_boundary_value_editor()
         self._boundary_labels.clear()
         self._mask_inspection_spans = ()
         self.dataset = None
-        self._painted_mask_mapping = None
+        self.canvas.gesture.forget_paint()
+        self.overview_canvas.gesture.forget_paint()
         self.overview_source_dataset = None
         self.overview_provenance_label.clear()
         self.overview_provenance_label.hide()
@@ -677,6 +655,13 @@ class ReducedDatasetView(QWidget):
             current_dataset.spectra
         ):
             raise ValueError("dataset replacement must preserve the number of groups")
+        if (
+            dataset is not current_dataset
+            or overview_source is not self.overview_source_dataset
+        ):
+            self._end_navigation_drag()
+            self.canvas.gesture.finish()
+            self.cancel_manual_component_interaction()
         self.dataset = dataset
         self.overview_source_dataset = overview_source
         if len(self._fit_statuses) != len(dataset.spectra):
@@ -733,10 +718,13 @@ class ReducedDatasetView(QWidget):
     def set_manual_pending_preview(
         self,
         evaluation: ModelEvaluation | None,
+        *,
+        hints: dict[str, float] | None = None,
     ) -> None:
         """Draw only a workflow-evaluated transient component proposal."""
 
         self._manual_pending_evaluation = evaluation
+        self._manual_pending_hints = hints if evaluation is not None else None
         if self.dataset is not None:
             self._draw_spectrum_figure(self.dataset)
             self.canvas.draw_idle()  # type: ignore[no-untyped-call]
@@ -744,6 +732,8 @@ class ReducedDatasetView(QWidget):
     def begin_manual_component_interaction(self, kind: ManualComponentKind) -> None:
         """Enter a geometry-only component interaction without creating a model."""
 
+        self.canvas.gesture.finish()
+        self.cancel_manual_component_interaction()
         self._reset_manual_interaction_feedback()
         self._manual_component_kind = kind
         self._cancel_spectrum_zoom()
@@ -767,7 +757,13 @@ class ReducedDatasetView(QWidget):
     def cancel_manual_component_interaction(self) -> None:
         """Discard an incomplete geometry gesture with no workflow mutation."""
 
-        if self._manual_component_kind is None:
+        if (
+            self._manual_component_kind is None
+            and self._manual_interaction_start is None
+        ):
+            return
+        if self._manual_interaction_start is not None and self.canvas.gesture.active:
+            self.canvas.gesture.finish()
             return
         self._manual_component_kind = None
         self._reset_manual_interaction_feedback()
@@ -794,8 +790,9 @@ class ReducedDatasetView(QWidget):
     def _reset_manual_interaction_feedback(self) -> None:
         self._manual_pending_evaluation = None
         self._manual_interaction_start = None
-        self._manual_drag_point = None
-        self._manual_pointer_down = False
+        self._manual_pending_hints = None
+        self._manual_painted_hints = None
+        self._manual_painted_since_press = False
         self.canvas.unsetCursor()
         self.setProperty("manualInteractionActive", False)
         self.spectrum_interaction_frame.setProperty("manualInteractionActive", False)
@@ -883,12 +880,16 @@ class ReducedDatasetView(QWidget):
     def set_current_group(self, group_index: int) -> None:
         """Select a zero-based group and synchronize controls and plots."""
 
-        if self._mask_press_mapping is not None:
-            self._cancel_mask_gesture()
-        self.cancel_manual_component_interaction()
+        self._set_current_group(group_index, from_scrub=False)
+
+    def _set_current_group(self, group_index: int, *, from_scrub: bool) -> None:
         dataset = self._require_dataset()
         if not 0 <= group_index < len(dataset.spectra):
             raise ValueError("group index is outside the dataset")
+        if group_index != self.current_group_index and not from_scrub:
+            self._end_navigation_drag()
+        self.canvas.gesture.finish()
+        self.cancel_manual_component_interaction()
         if self.spectrum_axes is not None:
             self._spectrum_x_limits = self.spectrum_axes.get_xlim()
             if self.y_range_locked:
@@ -939,6 +940,7 @@ class ReducedDatasetView(QWidget):
 
         if self.overview_visible == visible:
             return
+        self._end_navigation_drag()
         self.overview_visible = visible
         if self.dataset is not None:
             self._draw()
@@ -967,6 +969,7 @@ class ReducedDatasetView(QWidget):
                 f"   |   Current Q grouping · {len(dataset.spectra)} bins"
             )
         overview_figure = self.overview_canvas.figure
+        self.overview_canvas.gesture.forget_paint()
         overview_figure.clear()
         self.overview_fit_status_markers = None
         self.navigator_fit_status_markers = None
@@ -1041,10 +1044,9 @@ class ReducedDatasetView(QWidget):
     def _draw_spectrum_figure(self, dataset: ReducedDataset) -> None:
         """Rebuild only the white Spectrum/result figure role."""
 
-        self._painted_mask_mapping = None
-        if self._mask_press_mapping is not None:
-            self._cancel_mask_gesture()
-        self._cancel_spectrum_zoom(redraw=False)
+        self.canvas.gesture.forget_paint()
+        self.cancel_active_mask_gesture()
+        self._cancel_spectrum_zoom()
         self._close_boundary_value_editor()
         self._boundary_labels.clear()
         self._mask_inspection_spans = ()
@@ -1083,7 +1085,7 @@ class ReducedDatasetView(QWidget):
             "xlim_changed", self._on_spectrum_xlim_changed
         )
         self.spectrum_axes.callbacks.connect(
-            "ylim_changed", self._invalidate_spectrum_mapping
+            "ylim_changed", self._on_spectrum_ylim_changed
         )
 
     def _draw_standardized_residual(
@@ -1371,18 +1373,22 @@ class ReducedDatasetView(QWidget):
             self._boundary_labels[side] = label
 
     def _on_spectrum_xlim_changed(self, axes: Axes) -> None:
-        self._invalidate_spectrum_mapping(axes)
+        self._on_spectrum_ylim_changed(axes)
         self._close_boundary_value_editor()
         self._position_boundary_labels(axes)
 
-    def _invalidate_spectrum_mapping(self, _axes: Axes) -> None:
-        painted = self._painted_mask_mapping
-        if painted is not None and not painted.matches(self._spectrum_mask_mapping()):
-            self._painted_mask_mapping = None
+    def _on_spectrum_ylim_changed(self, axes: Axes) -> None:
+        if not self.canvas.gesture.is_painted(axes):
+            self.canvas.gesture.forget_paint()
 
-    def _record_spectrum_paint(self, event: DrawEvent) -> None:
-        if not event.canvas.is_saving():
-            self._painted_mask_mapping = self._spectrum_mask_mapping()
+    def _record_manual_paint(self, event: DrawEvent) -> None:
+        if not event.canvas.is_saving() and self._manual_interaction_start is not None:
+            self._manual_painted_since_press = True
+            self._manual_painted_hints = (
+                self._manual_pending_hints
+                if self._manual_pending_evaluation is not None
+                else None
+            )
 
     def _position_boundary_labels(self, axes: Axes) -> None:
         xmin, xmax = sorted(axes.get_xlim())
@@ -1427,7 +1433,8 @@ class ReducedDatasetView(QWidget):
         if side is not None:
             label = self._boundary_labels[side]
             bbox = label.painted_box
-            assert bbox is not None
+            if bbox is None:
+                return False
             self._close_boundary_value_editor()
             value = label.get_text().removeprefix("◀ ").removesuffix(" ▶")
             editor = QLineEdit(value, self.canvas)
@@ -1447,6 +1454,8 @@ class ReducedDatasetView(QWidget):
                 boundary_side: str = side,
                 initial: str = original,
             ) -> None:
+                if field is not self._boundary_value_editor:
+                    return
                 text = field.text()
                 self._close_boundary_value_editor()
                 if text != initial:
@@ -1473,23 +1482,9 @@ class ReducedDatasetView(QWidget):
         kind = event.type()
         if watched is self.canvas:
             if kind in {QEvent.Type.Resize, QEvent.Type.DevicePixelRatioChange}:
-                self._painted_mask_mapping = None
                 self._close_boundary_value_editor()
-            if kind == QEvent.Type.ContextMenu and not self._mask_gesture_allows(
-                "idle"
-            ):
-                return True
-            if kind in {QEvent.Type.UngrabMouse, QEvent.Type.Hide, QEvent.Type.Close}:
-                self.cancel_active_mask_gesture()
-        elif (watched is self and kind == QEvent.Type.DeferredDelete) or (
-            watched is self.window()
-            and kind
-            in {
-                QEvent.Type.WindowDeactivate,
-                QEvent.Type.WindowBlocked,
-            }
-        ):
-            self.cancel_active_mask_gesture()
+        elif watched is self and kind == QEvent.Type.DeferredDelete:
+            self.cancel_canvas_gestures()
         elif watched is self._boundary_value_editor:
             if event.type() == QEvent.Type.FocusOut:
                 self._close_boundary_value_editor()
@@ -2109,6 +2104,12 @@ class ReducedDatasetView(QWidget):
         return np.arange(1, len(dataset.spectra) + 1, dtype=np.float64)
 
     def _on_button_press(self, event: MouseEvent) -> None:
+        gesture = self.overview_canvas.gesture
+        with gesture.cleanup_on_error():
+            if gesture.allows_press(event):
+                self._handle_overview_press(event)
+
+    def _handle_overview_press(self, event: MouseEvent) -> None:
         if (
             getattr(event, "dblclick", False)
             and event.button is MouseButton.LEFT
@@ -2121,17 +2122,20 @@ class ReducedDatasetView(QWidget):
         if (
             event.button is MouseButton.LEFT
             and self._navigation_enabled
-            and event.inaxes in (self.overview_axes, self.navigator_axes)
+            and self.dataset is not None
+            and isinstance(event.inaxes, Axes)
+            and event.inaxes is self._navigation_axes()
             and event.xdata is not None
+            and self.overview_canvas.gesture.arm(
+                event.inaxes, self._finish_navigation_drag, policy="self-redrawing"
+            )
         ):
-            self._navigation_drag_active = True
-            self._navigation_drag_axes = event.inaxes
-            self.overview_canvas.begin_pointer_capture()
+            self._navigation_press_group = self.current_group_index
             self._select_group_from_navigation_axes(event.inaxes, float(event.xdata))
 
     def _on_spectrum_units_press(self, event: MouseEvent) -> None:
         if (
-            self._mask_gesture_allows("idle")
+            not self.canvas.gesture.active
             and self._manual_component_kind is None
             and getattr(event, "dblclick", False)
             and event.button is MouseButton.LEFT
@@ -2142,7 +2146,7 @@ class ReducedDatasetView(QWidget):
 
     def _on_spectrum_q_press(self, event: MouseEvent) -> None:
         if (
-            self._mask_gesture_allows("idle")
+            not self.canvas.gesture.active
             and self._manual_component_kind is None
             and getattr(event, "dblclick", False)
             and event.button is MouseButton.LEFT
@@ -2155,7 +2159,8 @@ class ReducedDatasetView(QWidget):
 
     def _on_overview_units_press(self, event: MouseEvent) -> None:
         if (
-            getattr(event, "dblclick", False)
+            not self.overview_canvas.gesture.active
+            and getattr(event, "dblclick", False)
             and event.button is MouseButton.LEFT
             and self.overview_axes is not None
             and self.overview_axes.yaxis.label.contains(event)[0]
@@ -2211,117 +2216,70 @@ class ReducedDatasetView(QWidget):
         if self.dataset is not None:
             self._draw()
 
-    def _on_mouse_motion(self, event: MouseEvent) -> None:
-        axes = self._navigation_drag_axes
-        if not self._navigation_drag_active or axes is None:
-            return
-        coordinate = _navigation_coordinate_from_event(event, axes)
-        if coordinate is not None:
-            self._select_group_from_navigation_axes(axes, coordinate)
+    def _navigation_axes(self) -> Axes | None:
+        return self.overview_axes if self.overview_visible else self.navigator_axes
 
-    def _on_button_release(self, _event: MouseEvent) -> None:
-        self._end_navigation_drag()
+    def _on_mouse_motion(self, event: MouseEvent) -> None:
+        gesture = self.overview_canvas.gesture
+        with gesture.cleanup_on_error():
+            axes = self._navigation_axes()
+            if gesture.active and (
+                axes is None
+                or self.dataset is None
+                or self._navigation_press_group is None
+            ):
+                self._end_navigation_drag()
+                return
+            if not gesture.motion_ready(event, axes) or axes is None:
+                return
+            coordinate = _navigation_coordinate_from_event(event, axes)
+            if coordinate is not None:
+                self._select_group_from_navigation_axes(axes, coordinate)
+
+    def _on_button_release(self, event: MouseEvent) -> None:
+        gesture = self.overview_canvas.gesture
+        if gesture.owns_release(event):
+            self._end_navigation_drag()
 
     def _end_navigation_drag(self) -> None:
-        """Release overview-owned pointer state after any completed drag."""
+        # A release accepts the projected group. Dataset replacement and
+        # navigation disable supersede this view, rather than rolling it back.
+        self._navigation_press_group = None
+        self.overview_canvas.gesture.finish()
 
-        self._navigation_drag_active = False
-        self._navigation_drag_axes = None
-        self.overview_canvas.end_pointer_capture()
-
-    def _spectrum_mask_mapping(self) -> _MaskGestureMapping | None:
-        axes = self.spectrum_axes
-        if axes is None:
-            return None
-        return _MaskGestureMapping(
-            axes,
-            (axes.get_xlim(), axes.get_ylim()),
-            axes.bbox.bounds,
-            (self.canvas.width(), self.canvas.height()),
-            (self.canvas.device_pixel_ratio, self.canvas.devicePixelRatioF()),
-        )
-
-    def _mask_mapping_changed(self) -> bool:
-        if self._mask_press_mapping is not None and (
-            not self._mask_press_mapping.matches(self._spectrum_mask_mapping())
-            or not self._mask_press_mapping.matches(self._painted_mask_mapping)
+    def _finish_navigation_drag(self) -> None:
+        start, self._navigation_press_group = self._navigation_press_group, None
+        if (
+            start is not None
+            and self.dataset is not None
+            and 0 <= start < len(self.dataset.spectra)
+            and start != self.current_group_index
         ):
-            self._cancel_mask_gesture()
-            return True
-        return False
-
-    def _mask_gesture_allows(
-        self,
-        kind: Literal["idle", "press", "motion", "release"],
-        event: MouseEvent | None = None,
-    ) -> bool:
-        owner = self._mask_owner_button
-        if kind == "idle":
-            return owner is None
-        assert event is not None
-        if kind == "press":
-            if event.button is not MouseButton.LEFT:
-                return False
-            if owner is not None:
-                # A native macOS Control-click can arrive as a left press.
-                qt_event = getattr(event, "guiEvent", None)
-                if (
-                    platform == "darwin"
-                    and isinstance(qt_event, QMouseEvent)
-                    and qt_event.modifiers() & Qt.KeyboardModifier.MetaModifier
-                ):
-                    self._mask_ignore_control_release = True
-                    return False
-                self._cancel_mask_gesture()
-            return True
-        if kind == "release":
-            if event.button is owner and self._mask_ignore_control_release:
-                self._mask_ignore_control_release = False
-                return False
-            return owner is not None and event.button is owner
-        buttons = getattr(event, "buttons", None)
-        if owner is not None and buttons is not None and owner not in buttons:
-            self._cancel_mask_gesture()
-            return False
-        return True
-
-    def _begin_mask_ownership(self, button: MouseButton) -> None:
-        self._mask_press_mapping = self._spectrum_mask_mapping()
-        self._mask_owner_button = button
-        self.window().installEventFilter(self)
-        self._mask_escape.setEnabled(True)
+            self.set_current_group(start)
 
     @property
     def mask_boundary_gesture_active(self) -> bool:
-        return (
-            self._mask_owner_button is not None and self._boundary_drag_side is not None
-        )
-
-    @contextmanager
-    def mask_gesture_cleanup_on_error(self) -> Iterator[None]:
-        try:
-            yield
-        except Exception:
-            self.cancel_active_mask_gesture()
-            raise
+        return self.canvas.gesture.active and self._boundary_drag_side is not None
 
     def cancel_active_mask_gesture(self) -> None:
-        """Cancel before a native menu takes over pointer delivery."""
+        if self._boundary_drag_side is not None or self._mask_points:
+            self.canvas.gesture.finish()
 
-        if not self._mask_gesture_allows("idle"):
-            self._cancel_mask_gesture()
+    def cancel_canvas_gestures(self) -> None:
+        """Cancel before a native menu takes over pointer delivery."""
+        self.canvas.gesture.finish()
+        self.overview_canvas.gesture.finish()
 
     def _on_spectrum_button_press(self, event: MouseEvent) -> None:
-        with self.mask_gesture_cleanup_on_error():
-            self._handle_spectrum_button_press(event)
+        with self.canvas.gesture.cleanup_on_error():
+            if self.canvas.gesture.allows_press(event):
+                self._handle_spectrum_button_press(event)
 
     def _handle_spectrum_button_press(self, event: MouseEvent) -> None:
+        if self.dataset is None:
+            return
         if self._manual_component_kind is not None:
             self._handle_manual_component_press(event)
-            return
-        if self._mask_tool is not None and not self._mask_gesture_allows(
-            "press", event
-        ):
             return
         if self._start_boundary_value_edit(event):
             return
@@ -2340,8 +2298,8 @@ class ReducedDatasetView(QWidget):
             ):
                 self.reset_view()
             return
-        painted = self._painted_mask_mapping
-        if painted is None or not painted.matches(self._spectrum_mask_mapping()):
+        axes = self.spectrum_axes
+        if axes is None or not self.canvas.gesture.is_painted(axes):
             return
         if self._mask_tool == "boundary":
             if not self.mask_inspection_mode:
@@ -2349,7 +2307,8 @@ class ReducedDatasetView(QWidget):
             side = self._boundary_side_at(event)
             if side is None:
                 return
-            self._begin_mask_ownership(MouseButton.LEFT)
+            if not self.canvas.gesture.arm(axes, self._clear_mask_gesture):
+                return
             self._boundary_drag_side = side
             self._boundary_drag_start = self._boundary_handle_positions[side]
             self._boundary_press_x = self._boundary_event_pointer_x(event)
@@ -2359,7 +2318,8 @@ class ReducedDatasetView(QWidget):
             return
         if event.xdata is None or event.ydata is None:
             return
-        self._begin_mask_ownership(MouseButton.LEFT)
+        if not self.canvas.gesture.arm(axes, self._clear_mask_gesture):
+            return
         x, y = getattr(event, "x", None), getattr(event, "y", None)
         self._mask_press_pixel = (
             (float(x), float(y)) if x is not None and y is not None else None
@@ -2377,10 +2337,8 @@ class ReducedDatasetView(QWidget):
                 linewidth=1.0,
                 zorder=6,
             )
-            assert self.spectrum_axes is not None
-            self.spectrum_axes.add_artist(self._mask_preview_rectangle)
+            axes.add_artist(self._mask_preview_rectangle)
         else:
-            assert self.spectrum_axes is not None
             self._mask_preview_line = Line2D(
                 [event.xdata],
                 [event.ydata],
@@ -2388,7 +2346,7 @@ class ReducedDatasetView(QWidget):
                 linewidth=1.0,
                 zorder=6,
             )
-            self.spectrum_axes.add_artist(self._mask_preview_line)
+            axes.add_artist(self._mask_preview_line)
         self._set_mask_operation_feedback(
             self._effective_mask_operation(),
             inverted=self._modifier_active(),
@@ -2396,21 +2354,25 @@ class ReducedDatasetView(QWidget):
         self.canvas.draw_idle()  # type: ignore[no-untyped-call]
 
     def _on_spectrum_mouse_motion(self, event: MouseEvent) -> None:
-        with self.mask_gesture_cleanup_on_error():
+        with self.canvas.gesture.cleanup_on_error():
             self._handle_spectrum_mouse_motion(event)
 
     def _handle_spectrum_mouse_motion(self, event: MouseEvent) -> None:
+        if self.canvas.gesture.active and not self._spectrum_gesture_has_context():
+            self.canvas.gesture.finish()
+            return
         if self._manual_component_kind is not None:
             self._handle_manual_component_motion(event)
             return
         if self._mask_tool is None:
             self._handle_spectrum_zoom_motion(event)
             return
-        if (
-            not self._mask_interaction_enabled
-            or not self._mask_gesture_allows("motion", event)
-            or self._mask_mapping_changed()
-        ):
+        if not self._mask_interaction_enabled:
+            return
+        if not self.canvas.gesture.active:
+            self._set_boundary_cursor(event)
+            return
+        if not self.canvas.gesture.motion_ready(event, self.spectrum_axes):
             return
         if self._boundary_drag_side is not None:
             pointer_x = self._boundary_event_pointer_x(event)
@@ -2436,22 +2398,23 @@ class ReducedDatasetView(QWidget):
         self.canvas.draw_idle()  # type: ignore[no-untyped-call]
 
     def _on_spectrum_button_release(self, event: MouseEvent) -> None:
-        with self.mask_gesture_cleanup_on_error():
+        with self.canvas.gesture.cleanup_on_error():
             self._handle_spectrum_button_release(event)
 
     def _handle_spectrum_button_release(self, event: MouseEvent) -> None:
-        if self._boundary_value_editor is not None:
+        if not self.canvas.gesture.owns_release(event):
+            return
+        if (
+            self._boundary_value_editor is not None
+            or not self._spectrum_gesture_has_context()
+        ):
+            self.canvas.gesture.finish()
             return
         if self._manual_component_kind is not None:
-            self._handle_manual_component_release(event)
+            self._handle_manual_component_release()
             return
         if self._mask_tool is None:
             self._handle_spectrum_zoom_release(event)
-            return
-        if (
-            not self._mask_gesture_allows("release", event)
-            or self._mask_mapping_changed()
-        ):
             return
         if self._boundary_drag_side is not None:
             side = self._boundary_drag_side
@@ -2466,7 +2429,7 @@ class ReducedDatasetView(QWidget):
                     and pointer_x == self._boundary_press_x
                     else self._move_boundary_preview(side, float(event.xdata))
                 )
-            if self._mask_owner_button is None:  # A Qt preview slot may have cancelled.
+            if not self.canvas.gesture.active:  # A Qt preview slot may have cancelled.
                 return
             if energy is None:
                 # Outside or rejected release: keep the last shown snap.
@@ -2514,6 +2477,30 @@ class ReducedDatasetView(QWidget):
             if len(vertices) >= 3:
                 self.mask_lasso_requested.emit(group_index, vertices, operation)
 
+    def _spectrum_gesture_has_context(self) -> bool:
+        if self.dataset is None or self.spectrum_axes is None:
+            return False
+        if self._manual_component_kind is not None:
+            return self._manual_interaction_start is not None
+        if self._mask_tool is None:
+            return (
+                self._spectrum_zoom_start is not None
+                and self._spectrum_zoom_start_display is not None
+                and self._spectrum_zoom_rectangle is not None
+            )
+        if not self._mask_interaction_enabled:
+            return False
+        if self._mask_tool == "boundary":
+            return (
+                self._boundary_drag_start is not None
+                and self._boundary_drag_side in self._boundary_handle_positions
+            )
+        return bool(self._mask_points) and (
+            self._mask_preview_rectangle is not None
+            if self._mask_tool == "rectangle"
+            else self._mask_preview_line is not None
+        )
+
     def _track_mask_drag(self, event: MouseEvent) -> None:
         """Distinguish a Mask drag from the first click of a double-click."""
         start = self._mask_press_pixel
@@ -2529,9 +2516,9 @@ class ReducedDatasetView(QWidget):
             self._mask_dragged = True
 
     def _on_spectrum_key_press(self, event: KeyEvent) -> None:
-        if not self._mask_gesture_allows("idle"):
+        if self.canvas.gesture.active:
             if event.key == "escape":
-                self._cancel_mask_gesture()
+                self.canvas.gesture.finish()
             return
         if event.key == "escape":
             if self._manual_component_kind is not None:
@@ -2562,8 +2549,10 @@ class ReducedDatasetView(QWidget):
         display_point = self._spectrum_event_display_point(event)
         if display_point is None:
             return
+        axes = self.spectrum_axes
+        if axes is None or not self.canvas.gesture.arm(axes, self._clear_spectrum_zoom):
+            return
         start = (float(event.xdata), float(event.ydata))
-        self._cancel_spectrum_zoom(redraw=False)
         self._spectrum_zoom_start = start
         self._spectrum_zoom_start_display = display_point
         self._spectrum_zoom_rectangle = Rectangle(
@@ -2576,9 +2565,7 @@ class ReducedDatasetView(QWidget):
             linewidth=1.0,
             zorder=7,
         )
-        assert self.spectrum_axes is not None
-        self.spectrum_axes.add_patch(self._spectrum_zoom_rectangle)
-        self.canvas.begin_pointer_capture()
+        axes.add_artist(self._spectrum_zoom_rectangle)
         self.canvas.draw_idle()  # type: ignore[no-untyped-call]
 
     def _event_hits_spectrum_label(self, event: MouseEvent) -> bool:
@@ -2600,6 +2587,7 @@ class ReducedDatasetView(QWidget):
             self._spectrum_zoom_start is None
             or self._spectrum_zoom_rectangle is None
             or axes is None
+            or not self.canvas.gesture.motion_ready(event, axes)
         ):
             return
         display_point = self._spectrum_event_display_point(event)
@@ -2634,7 +2622,7 @@ class ReducedDatasetView(QWidget):
             self._cancel_spectrum_zoom()
             return
         end, end_display = clamped_axes_data_point(axes, display_point)
-        self._cancel_spectrum_zoom(redraw=False)
+        self._cancel_spectrum_zoom()
         if (
             end_display is None
             or max(
@@ -2671,137 +2659,105 @@ class ReducedDatasetView(QWidget):
         point = self.spectrum_axes.transData.transform((event.xdata, event.ydata))
         return float(point[0]), float(point[1])
 
-    def _cancel_spectrum_zoom(self, *, redraw: bool = True) -> None:
+    def _cancel_spectrum_zoom(self) -> None:
+        if self._spectrum_zoom_start is not None:
+            self.canvas.gesture.finish()
+
+    def _clear_spectrum_zoom(self) -> None:
         rectangle = self._spectrum_zoom_rectangle
         self._spectrum_zoom_rectangle = None
         self._spectrum_zoom_start = None
         self._spectrum_zoom_start_display = None
-        self.canvas.end_pointer_capture()
         if rectangle is not None and rectangle.axes is not None:
             rectangle.remove()
-            if redraw:
-                self.canvas.draw_idle()  # type: ignore[no-untyped-call]
+            self.canvas.draw_idle()  # type: ignore[no-untyped-call]
 
     def _handle_manual_component_press(self, event: MouseEvent) -> None:
         """Capture the first hint and request its workflow scientific preview."""
 
+        axes = self.spectrum_axes
         if (
-            event.button is not MouseButton.LEFT
-            or event.inaxes is not self.spectrum_axes
+            axes is None
+            or event.inaxes is not axes
             or event.xdata is None
             or event.ydata is None
+            or not self.canvas.gesture.arm(
+                axes, self.cancel_manual_component_interaction, policy="self-redrawing"
+            )
         ):
             return
         start = (float(event.xdata), float(event.ydata))
-        self._manual_pointer_down = True
         self._manual_interaction_start = start
-        self._manual_drag_point = start
-        self._request_manual_component_preview()
+        self._request_manual_component_preview(start)
 
     def _handle_manual_component_motion(self, event: MouseEvent) -> None:
-        """Update workflow scientific feedback while one Spectrum press is held."""
+        """Update only from geometry that has actually been drawn."""
 
         if (
-            not self._manual_pointer_down
-            or event.inaxes is not self.spectrum_axes
-            or event.xdata is None
-            or event.ydata is None
+            self.canvas.gesture.motion_ready(event, self.spectrum_axes)
+            and event.inaxes is self.spectrum_axes
+            and event.xdata is not None
+            and event.ydata is not None
         ):
-            return
-        point = (float(event.xdata), float(event.ydata))
-        self._manual_drag_point = point
-        self._request_manual_component_preview()
+            self._request_manual_component_preview(
+                (float(event.xdata), float(event.ydata))
+            )
 
-    def _request_manual_component_preview(self) -> None:
-        """Forward raw gesture geometry without deriving scientific parameters."""
-
-        kind = self._manual_component_kind
+    def _manual_component_hints(
+        self, point: tuple[float, float]
+    ) -> dict[str, float] | None:
         start = self._manual_interaction_start
-        point = self._manual_drag_point
-        if kind is None or start is None or point is None:
-            return
+        kind = self._manual_component_kind
+        if start is None or kind is None:
+            return None
         if kind is ManualComponentKind.ELASTIC:
-            hints: dict[str, float] | None = {
+            return {
                 "component_peak_center": point[0],
                 "component_peak_height": point[1],
             }
-        elif kind is ManualComponentKind.LORENTZIAN:
-            hints = (
-                None
-                if point[0] == start[0]
-                else {
-                    "component_peak_center": start[0],
-                    "component_peak_height": start[1],
-                    "width_endpoint_energy": point[0],
-                }
-            )
-        else:
-            hints = {
-                "first_energy": start[0],
-                "first_height": start[1],
-                "second_energy": point[0],
-                "second_height": point[1],
-            }
-        self.manual_component_preview_requested.emit(kind, hints)
-
-    def _handle_manual_component_release(self, event: MouseEvent) -> None:
-        """Submit the final raw gesture hints for one pending component."""
-
-        if not self._manual_pointer_down:
-            return
-        if (
-            event.inaxes is not self.spectrum_axes
-            or event.xdata is None
-            or event.ydata is None
-        ):
-            self._manual_pointer_down = False
-            return
-        point = (float(event.xdata), float(event.ydata))
-        self._manual_pointer_down = False
-        self._manual_drag_point = point
-        kind = self._manual_component_kind
-        if kind is ManualComponentKind.ELASTIC:
-            self._complete_manual_component(
-                {
-                    "component_peak_center": point[0],
-                    "component_peak_height": point[1],
-                },
-            )
-            return
         if kind is ManualComponentKind.LORENTZIAN:
-            start = self._manual_interaction_start
-            if start is None:
-                return
             if point[0] == start[0]:
-                self.cancel_manual_component_interaction()
-                return
-            self._complete_manual_component(
-                {
-                    "component_peak_center": start[0],
-                    "component_peak_height": start[1],
-                    "width_endpoint_energy": point[0],
-                },
-            )
+                return None
+            return {
+                "component_peak_center": start[0],
+                "component_peak_height": start[1],
+                "width_endpoint_energy": point[0],
+            }
+        return {
+            "first_energy": start[0],
+            "first_height": start[1],
+            "second_energy": point[0],
+            "second_height": point[1],
+        }
+
+    def _request_manual_component_preview(self, point: tuple[float, float]) -> None:
+        kind = self._manual_component_kind
+        if kind is None or self._manual_interaction_start is None:
+            self.canvas.gesture.finish()
             return
-        if kind is not ManualComponentKind.BACKGROUND:
-            return
-        first = self._manual_interaction_start
-        if first is None:
-            return
-        self._complete_manual_component(
-            {
-                "first_energy": first[0],
-                "first_height": first[1],
-                "second_energy": point[0],
-                "second_height": point[1],
-            },
+        self.manual_component_preview_requested.emit(
+            kind, self._manual_component_hints(point)
         )
 
-    def _complete_manual_component(self, hints: dict[str, float]) -> None:
+    def _handle_manual_component_release(self) -> None:
+        """Commit the visible preview, or use click hints before the first paint."""
+
+        start = self._manual_interaction_start
         kind = self._manual_component_kind
-        if kind is None:
+        if start is None or kind is None:
+            self.canvas.gesture.finish()
+            return
+        hints = (
+            self._manual_painted_hints
+            if self._manual_painted_since_press
+            else self._manual_component_hints(start)
+        )
+        if hints is None:
+            self.canvas.gesture.finish()
             return
         self._manual_component_kind = None
+        self._manual_interaction_start = None
+        self.canvas.gesture.finish()
         self._reset_manual_interaction_feedback()
         self.manual_component_completed.emit(kind, hints)
 
@@ -2874,15 +2830,21 @@ class ReducedDatasetView(QWidget):
             selection.excluded_mask(group),
             self.y_scale,
         )
-        for span in self._boundary_preview_spans or ():
-            span.remove()
-        for span in self._mask_inspection_spans:
-            span.set_visible(False)
+        self._remove_boundary_preview_spans()
         self._boundary_preview_spans = _draw_mask_inspection_spans(
             axes, spectrum.energy, masked_points
         )
+        for span in self._mask_inspection_spans:
+            span.set_visible(False)
         self._position_boundary_handle(side, energy)
         self.canvas.draw_idle()  # type: ignore[no-untyped-call]
+
+    def _remove_boundary_preview_spans(self) -> None:
+        spans, self._boundary_preview_spans = self._boundary_preview_spans, None
+        for span in self._mask_inspection_spans:
+            span.set_visible(True)
+        for span in spans or ():
+            span.remove()
 
     def _position_boundary_handle(self, side: str, energy: float) -> None:
         artist = self._boundary_handle_artists.get(side)
@@ -2959,28 +2921,24 @@ class ReducedDatasetView(QWidget):
             self._mask_preview_line = None
 
     def _cancel_mask_gesture(self) -> None:
+        if self.canvas.gesture.active and (
+            self._boundary_drag_side is not None or self._mask_points
+        ):
+            self.canvas.gesture.finish()
+        else:
+            self._clear_mask_gesture()
+
+    def _clear_mask_gesture(self) -> None:
         self._close_boundary_value_editor()
         side, start = self._boundary_drag_side, self._boundary_drag_start
-        if self._mask_owner_button is not None:
-            self._mask_owner_button = None
-            self.window().removeEventFilter(self)
-            self._mask_escape.setEnabled(False)
-            self.canvas.unsetCursor()
-        self._mask_press_mapping = None
-        self._mask_ignore_control_release = False
+        self.canvas.unsetCursor()
         self._mask_press_pixel = None
         self._boundary_drag_side = None
         self._boundary_drag_start = None
         self._boundary_press_x = None
         self._boundary_moved_horizontally = False
         self._boundary_preview_value = None
-        if self._boundary_preview_spans is not None:
-            for span in self._boundary_preview_spans:
-                span.remove()
-            self._boundary_preview_spans = None
-            for span in self._mask_inspection_spans:
-                span.set_visible(True)
-            self.canvas.draw_idle()  # type: ignore[no-untyped-call]
+        self._remove_boundary_preview_spans()
 
         self._mask_dragged = False
         self._mask_points = []
@@ -3007,12 +2965,14 @@ class ReducedDatasetView(QWidget):
         axes: Axes | None,
         coordinate: float,
     ) -> None:
-        if not self._navigation_enabled:
-            return
-        if axes is self.overview_axes:
-            self.select_group_from_overview(coordinate)
-        elif axes is self.navigator_axes:
-            self.select_group_from_navigator(coordinate)
+        if (
+            self._navigation_enabled
+            and axes is not None
+            and axes is self._navigation_axes()
+        ):
+            group = self._nearest_navigation_group(axes, coordinate)
+            if group != self.current_group_index:
+                self._set_current_group(group, from_scrub=True)
 
     def select_group_from_navigator(self, coordinate: float) -> None:
         """Select the nearest real Group from the collapsed navigator strip."""
@@ -3101,14 +3061,14 @@ class ReducedDatasetView(QWidget):
         return menu
 
     def _show_spectrum_context_menu(self, position: QPoint) -> None:
-        if not self._mask_gesture_allows("idle") or self.spectrum_axes is None:
+        if self.canvas.gesture.active or self.spectrum_axes is None:
             return
         menu = self._build_spectrum_context_menu()
         menu.exec(self.canvas.mapToGlobal(position))
 
     def _show_overview_context_menu(self, position: QPoint) -> None:
         axes = self.overview_axes or self.navigator_axes
-        if axes is None:
+        if axes is None or self.overview_canvas.gesture.active:
             return
         menu = self._build_overview_context_menu()
         menu.exec(self.overview_canvas.mapToGlobal(position))
@@ -3171,7 +3131,7 @@ class ReducedDatasetView(QWidget):
         action.triggered.connect(self.mask_edit_requested.emit)
 
     def _on_scroll(self, event: MouseEvent) -> None:
-        if not self._mask_gesture_allows("idle"):
+        if self.canvas.gesture.active or self.overview_canvas.gesture.active:
             return
         if self.spectrum_axes is not None and _event_touches_axes(
             event,
@@ -3199,7 +3159,12 @@ class ReducedDatasetView(QWidget):
         """Zoom spectrum axes around the pointer without changing any data state."""
 
         axes = self.spectrum_axes
-        if axes is None or event.x is None or event.y is None:
+        if (
+            self.canvas.gesture.active
+            or axes is None
+            or event.x is None
+            or event.y is None
+        ):
             return
         bbox = axes.bbox
         inside_body = bbox.contains(event.x, event.y)
@@ -3486,8 +3451,16 @@ def _draw_mask_inspection_spans(
             zorder=1,
         )
         span.set_in_layout(False)
-        axes.add_artist(span)  # Unlike axvspan, this does not update data limits.
         spans.append(span)
+    try:
+        for span in spans:
+            axes.add_artist(span)  # Unlike axvspan, this does not update data limits.
+    except Exception:
+        for span in spans:
+            if span.axes is axes:
+                with suppress(Exception):
+                    span.remove()
+        raise
     return tuple(spans)
 
 

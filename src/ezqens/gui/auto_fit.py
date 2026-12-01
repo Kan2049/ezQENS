@@ -6,7 +6,7 @@ from threading import Event
 
 import numpy as np
 from matplotlib.axes import Axes
-from matplotlib.backend_bases import DrawEvent, MouseButton, MouseEvent
+from matplotlib.backend_bases import DrawEvent, MouseEvent
 from matplotlib.colors import to_rgba
 from matplotlib.patches import Rectangle
 from PySide6.QtCore import (
@@ -386,6 +386,8 @@ class AutoFitCandidateDialog(QDialog):
         self._zoom_axes: Axes | None = None
         self._zoom_rectangle: Rectangle | None = None
         self._q_drag_source: tuple[StandardModelCandidate, str] | None = None
+        self._q_drag_start_group: int | None = None
+        self._q_drag_press_x: float | None = None
         self._q_hover_marker: Rectangle | None = None
         self._comparison_columns = 1
         self._drawing_comparison = False
@@ -689,8 +691,12 @@ class AutoFitCandidateDialog(QDialog):
             self.request_cancel()
             event.ignore()
             return
-        self._end_q_selection_drag()
+        self._finish_q_selection_drag()
         super().closeEvent(event)
+
+    def done(self, result: int) -> None:
+        self._finish_q_selection_drag()
+        super().done(result)
 
     def _initial_row(self) -> int:
         recommended = self.outcome.recommendation.most_recommended
@@ -994,10 +1000,15 @@ class AutoFitCandidateDialog(QDialog):
     def set_current_group(self, group_index: int) -> bool:
         """Move every checked executed branch to one shared Q group."""
 
+        return self._set_current_group(group_index, from_scrub=False)
+
+    def _set_current_group(self, group_index: int, *, from_scrub: bool) -> bool:
         if not 0 <= group_index < self._group_count():
             return False
         if group_index == self.current_group_index:
             return False
+        if not from_scrub:
+            self._finish_q_selection_drag()
         self._capture_view_state()
         self.current_group_index = group_index
         self._sync_controls()
@@ -1013,11 +1024,11 @@ class AutoFitCandidateDialog(QDialog):
         self._derived_q_limits = None
         self._fwhm_y_limits = None
         self._eisf_y_limits = None
-        self._cancel_zoom(redraw=False)
         self._draw_comparison()
 
     def _build_preview_context_menu(self) -> QMenu:
         menu = QMenu(self)
+        menu.aboutToShow.connect(self.preview_canvas.gesture.finish)
         scale_menu = menu.addMenu("Y Scale")
         assert scale_menu is not None
         scale_group = QActionGroup(scale_menu)
@@ -1053,6 +1064,8 @@ class AutoFitCandidateDialog(QDialog):
         return menu
 
     def _show_preview_context_menu(self, position: QPoint) -> None:
+        if self.preview_canvas.gesture.active:
+            return
         if self.spectrum_axes is None:
             return
         menu = self._build_preview_context_menu()
@@ -1125,7 +1138,14 @@ class AutoFitCandidateDialog(QDialog):
     ) -> None:
         self._drawing_comparison = True
         figure = self.preview_canvas.figure
-        self._cancel_zoom(redraw=False)
+        source = self._q_drag_source
+        if source is None or (
+            not (self.fwhm_visible if source[1] == "fwhm" else self.eisf_visible)
+            or source[0] not in self._executed_branches
+            or not any(candidate.candidate == source[0] for candidate, *_ in compared)
+        ):
+            self._finish_q_selection_drag()
+        self.preview_canvas.gesture.forget_paint()
         self._q_hover_marker = None
         figure.clear()
         figure.set_layout_engine(None)
@@ -1145,6 +1165,7 @@ class AutoFitCandidateDialog(QDialog):
         self.eisf_current_markers_by_candidate.clear()
         figure.set_facecolor(SCIENTIFIC_BACKGROUND)
         if not compared:
+            self._finish_q_selection_drag()
             self._comparison_columns = 1
             self._set_comparison_canvas_minimum(1, 1, derived_row_count=0)
             axes = figure.add_subplot(111)
@@ -1424,6 +1445,8 @@ class AutoFitCandidateDialog(QDialog):
         ) or next(iter(self.residual_axes_by_candidate.values()), None)
         self._apply_or_establish_shared_limits()
         self._apply_or_establish_derived_limits()
+        if self._q_drag_source is not None and self._q_drag_axes() is None:
+            self._finish_q_selection_drag()
         self.preview_canvas.draw_idle()  # type: ignore[no-untyped-call]
         self._drawing_comparison = False
 
@@ -2058,7 +2081,7 @@ class AutoFitCandidateDialog(QDialog):
             self._eisf_y_limits = (float(y_limits[0]), float(y_limits[1]))
 
     def _on_scroll(self, event: MouseEvent) -> None:
-        if event.x is None or event.y is None:
+        if self.preview_canvas.gesture.active or event.x is None or event.y is None:
             return
         touched = event.inaxes
         spectrum_axes = tuple(self.spectrum_axes_by_candidate.values())
@@ -2133,6 +2156,12 @@ class AutoFitCandidateDialog(QDialog):
         gui_event.accept()
 
     def _on_button_press(self, event: MouseEvent) -> None:
+        gesture = self.preview_canvas.gesture
+        with gesture.cleanup_on_error():
+            if gesture.allows_press(event):
+                self._handle_button_press(event)
+
+    def _handle_button_press(self, event: MouseEvent) -> None:
         touched = event.inaxes
         draggable_axes = (
             *self.spectrum_axes_by_candidate.values(),
@@ -2140,7 +2169,7 @@ class AutoFitCandidateDialog(QDialog):
             *self.fwhm_axes_by_candidate.values(),
             *self.eisf_axes_by_candidate.values(),
         )
-        if event.button is not MouseButton.LEFT or touched not in draggable_axes:
+        if touched is None or touched not in draggable_axes:
             return
         if getattr(event, "dblclick", False):
             if touched in self.eisf_axes_by_candidate.values():
@@ -2150,21 +2179,25 @@ class AutoFitCandidateDialog(QDialog):
             return
         selector = self._q_selector_at(event)
         if selector is not None:
-            self._cancel_zoom(redraw=False)
+            if not self.preview_canvas.gesture.arm(
+                touched, self._cancel_q_selection_drag, policy="self-redrawing"
+            ):
+                return
             self._q_drag_source = selector
+            self._q_drag_start_group = self.current_group_index
+            self._q_drag_press_x = float(event.x)
             self._q_hover_marker = None
             self._style_all_q_selections("drag")
-            self.preview_canvas.begin_pointer_capture()
             self.preview_canvas.draw_idle()  # type: ignore[no-untyped-call]
             return
         if event.xdata is None or event.ydata is None:
             return
-        assert touched is not None
         display_point = self._event_display_point(event, touched)
         if display_point is None:
             return
         start = (float(event.xdata), float(event.ydata))
-        self._cancel_zoom(redraw=False)
+        if not self.preview_canvas.gesture.arm(touched, self._clear_zoom):
+            return
         self._zoom_start = start
         self._zoom_start_display = display_point
         self._zoom_axes = touched
@@ -2178,8 +2211,7 @@ class AutoFitCandidateDialog(QDialog):
             linewidth=1.0,
             zorder=7,
         )
-        touched.add_patch(self._zoom_rectangle)
-        self.preview_canvas.begin_pointer_capture()
+        touched.add_artist(self._zoom_rectangle)
         self.preview_canvas.draw_idle()  # type: ignore[no-untyped-call]
 
     def _autoscale_eisf_y(self) -> None:
@@ -2265,36 +2297,69 @@ class AutoFitCandidateDialog(QDialog):
 
     def _move_q_selection(self, event: MouseEvent) -> None:
         source = self._q_drag_source
-        if source is None or event.x is None:
+        axes = self._q_drag_axes()
+        event_x = getattr(event, "x", None)
+        if (
+            source is None
+            or axes is None
+            or not self.preview_canvas.gesture.is_painted(axes)
+            or event_x is None
+            or event_x == self._q_drag_press_x
+        ):
             return
-        candidate, plot = source
-        axes_by_candidate = (
-            self.fwhm_axes_by_candidate
-            if plot == "fwhm"
-            else self.eisf_axes_by_candidate
-        )
-        axes = axes_by_candidate.get(candidate)
+        self._q_drag_press_x = None
+        candidate, _plot = source
         derived = self._derived_result(candidate)
-        if axes is None or derived is None:
+        if derived is None:
             return
-        display_x = float(np.clip(event.x, axes.bbox.xmin, axes.bbox.xmax))
+        display_x = float(np.clip(event_x, axes.bbox.xmin, axes.bbox.xmax))
         display_y = float(axes.bbox.ymin + axes.bbox.height / 2.0)
         q_coordinate = float(
             axes.get_xaxis_transform().inverted().transform((display_x, display_y))[0]
         )
         group = self._group_at_q_coordinate(derived.q_bins, q_coordinate)
-        if group != self.current_group_index:
-            self.set_current_group(group)
+        self._set_current_group(group, from_scrub=True)
 
-    def _end_q_selection_drag(self) -> None:
+    def _q_drag_axes(self) -> Axes | None:
         if self._q_drag_source is None:
-            return
+            return None
+        candidate, plot = self._q_drag_source
+        return (
+            self.fwhm_axes_by_candidate
+            if plot == "fwhm"
+            else self.eisf_axes_by_candidate
+        ).get(candidate)
+
+    def _finish_q_selection_drag(self) -> None:
+        # Release/close/supersession retain the last group, rather than rolling back.
+        self._q_drag_start_group = None
+        self.preview_canvas.gesture.finish()
+
+    def _cancel_q_selection_drag(self) -> None:
+        start, self._q_drag_start_group = self._q_drag_start_group, None
         self._q_drag_source = None
-        self.preview_canvas.end_pointer_capture()
+        self._q_drag_press_x = None
+        if start is not None and self.set_current_group(start):
+            return
         self._style_all_q_selections("default")
         self.preview_canvas.draw_idle()  # type: ignore[no-untyped-call]
 
     def _on_mouse_motion(self, event: MouseEvent) -> None:
+        gesture = self.preview_canvas.gesture
+        with gesture.cleanup_on_error():
+            if gesture.active:
+                axes = self._q_drag_axes() or self._zoom_axes
+                if axes is None or (
+                    self._q_drag_source is None
+                    and (self._zoom_start is None or self._zoom_rectangle is None)
+                ):
+                    self._finish_q_selection_drag()
+                    return
+                if not gesture.motion_ready(event, axes):
+                    return
+            self._handle_mouse_motion(event)
+
+    def _handle_mouse_motion(self, event: MouseEvent) -> None:
         if self._q_drag_source is not None:
             self._move_q_selection(event)
             return
@@ -2319,24 +2384,28 @@ class AutoFitCandidateDialog(QDialog):
         self.preview_canvas.draw_idle()  # type: ignore[no-untyped-call]
 
     def _on_button_release(self, event: MouseEvent) -> None:
+        gesture = self.preview_canvas.gesture
+        with gesture.cleanup_on_error():
+            if gesture.owns_release(event):
+                self._handle_button_release(event)
+
+    def _handle_button_release(self, event: MouseEvent) -> None:
         if self._q_drag_source is not None:
             self._move_q_selection(event)
-            self._end_q_selection_drag()
+            self._finish_q_selection_drag()
             return
         start = self._zoom_start
         start_display = self._zoom_start_display
         zoom_axes = self._zoom_axes
-        if start is None or start_display is None:
-            return
-        if zoom_axes is None:
-            self._cancel_zoom()
+        if start is None or start_display is None or zoom_axes is None:
+            self.preview_canvas.gesture.finish()
             return
         display_point = self._event_display_point(event, zoom_axes)
         if display_point is None:
-            self._cancel_zoom()
+            self.preview_canvas.gesture.finish()
             return
         end, end_display = clamped_axes_data_point(zoom_axes, display_point)
-        self._cancel_zoom(redraw=False)
+        self.preview_canvas.gesture.finish()
         if (
             end_display is None
             or max(
@@ -2382,18 +2451,15 @@ class AutoFitCandidateDialog(QDialog):
         point = axes.transData.transform((event.xdata, event.ydata))
         return float(point[0]), float(point[1])
 
-    def _cancel_zoom(self, *, redraw: bool = True) -> None:
+    def _clear_zoom(self) -> None:
         rectangle = self._zoom_rectangle
         self._zoom_rectangle = None
         self._zoom_start = None
         self._zoom_start_display = None
         self._zoom_axes = None
-        if self._q_drag_source is None:
-            self.preview_canvas.end_pointer_capture()
         if rectangle is not None and rectangle.axes is not None:
             rectangle.remove()
-            if redraw:
-                self.preview_canvas.draw_idle()  # type: ignore[no-untyped-call]
+            self.preview_canvas.draw_idle()  # type: ignore[no-untyped-call]
 
     def _spectrum_display_values(self, values: np.ndarray) -> np.ndarray:
         return log_display_values(values) if self.y_scale == "log" else values
