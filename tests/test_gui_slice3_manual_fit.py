@@ -4580,18 +4580,20 @@ def test_fit_all_q_transfer_dialog_uses_active_metadata_and_atomic_ties(
 
     dialog.transfer_none_button.click()
     policy = dialog.transfer_policy()
-    assert not policy.bounds and not policy.fixed and not policy.center_ties
+    assert not policy.bounds and not policy.fixed and not policy.ties
     dialog.transfer_all_button.click()
     policy = dialog.transfer_policy()
     assert elastic_area in policy.bounds
     assert offset in policy.fixed
-    assert len(policy.center_ties) == 1
+    assert len(policy.ties) == 1
     dialog.close()
 
 
+@pytest.mark.parametrize("singleton", [False, True])
 def test_fit_all_q_tie_colors_reuse_manual_model_owned_order(
     application: QApplication,
     tmp_path: Path,
+    singleton: bool,
 ) -> None:
     center_intent = ManualParameterIntent(0.0)
     first = ManualLorentzianState(
@@ -4602,13 +4604,22 @@ def test_fit_all_q_tie_colors_reuse_manual_model_owned_order(
     second = ManualLorentzianState(
         area=ManualParameterIntent(0.2),
         fwhm=ManualParameterIntent(0.5),
+        center=center_intent,
     )
+    first_center = ParameterReference(first.identity, ParameterFamily.CENTER)
     second_center = ParameterReference(second.identity, ParameterFamily.CENTER)
+    third = ManualLorentzianState(first.area, first.fwhm, center_group="center-1")
+    fourth = ManualLorentzianState(second.area, second.fwhm, center=center_intent)
+    fourth_center = ParameterReference(fourth.identity, ParameterFamily.CENTER)
     model = ManualModelState(
-        lorentzians=(first, second),
+        lorentzians=(first, second) if singleton else (first, second, third, fourth),
         center_groups=(ManualCenterGroupState("center-1", center_intent),),
         parameter_ties=(
-            ManualParameterTieState("tie-1", (second_center,), center_intent),
+            ManualParameterTieState(
+                "tie-1",
+                (second_center,) if singleton else (second_center, fourth_center),
+                center_intent,
+            ),
         ),
     )
     settings = QSettings(str(tmp_path / "tie-colors.ini"), QSettings.Format.IniFormat)
@@ -4622,8 +4633,18 @@ def test_fit_all_q_tie_colors_reuse_manual_model_owned_order(
         for identity, checks in dialog.tie_checkboxes.items()
     }
 
-    assert colors["tie-1"] == manual_tie_color(model, "tie-1") == "accent"
-    assert colors["center-1"] == manual_tie_color(model, "center-1") == "amber"
+    if singleton:
+        assert not colors
+        assert dialog.rows[first_center].tie is None
+        assert dialog.rows[second_center].tie is None
+        assert not dialog.transfer_policy().ties
+        dialog.save_defaults()
+        assert not any(
+            key.startswith("manual_fit/transfer/tie/") for key in settings.allKeys()
+        )
+    else:
+        assert colors["tie-1"] == manual_tie_color(model, "tie-1") == "accent"
+        assert colors["center-1"] == manual_tie_color(model, "center-1") == "amber"
     dialog.close()
 
 
@@ -4793,8 +4814,10 @@ def test_real_fit_all_q_projects_adopted_centers_and_keeps_result_after_edit(
     active = active_transferable_constraints(anchor_model)
     policy = MultiQConstraintTransferPolicy(
         anchor_model,
-        fixed=frozenset(item.reference for item in active.fixed),
-        center_ties=frozenset(item.identity for item in active.center_ties),
+        fixed=frozenset(
+            item.reference for item in active.fixed if item.value is not None
+        ),
+        ties=frozenset(item.identity for item in active.center_ties),
     )
     window._start_fit_all_q(session, anchor, policy)
     deadline = time.monotonic() + 15.0

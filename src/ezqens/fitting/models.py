@@ -998,7 +998,7 @@ class FitResult:
 
 
 class ManualFitDiagnosticCode(StrEnum):
-    """Stable pre-fit blocker categories for Manual Fit readiness."""
+    """Stable categories for Manual Fit readiness and continuation diagnostics."""
 
     INVALID_SELECTION = "invalid_selection"
     INVALID_GROUP = "invalid_group"
@@ -1011,11 +1011,12 @@ class ManualFitDiagnosticCode(StrEnum):
     CENTER_OUTSIDE_COVERAGE = "center_outside_coverage"
     NONFINITE_INITIAL_EVALUATION = "nonfinite_initial_evaluation"
     UNUSABLE_PREPARED_RESOLUTION = "unusable_prepared_resolution"
+    AMBIGUOUS_SEED_USED_TARGET_START = "ambiguous_seed_used_target_start"
 
 
 @dataclass(frozen=True, slots=True)
 class ManualFitReadinessDiagnostic:
-    """One machine-readable reason a Manual fit cannot currently run."""
+    """One machine-readable Manual Fit diagnostic."""
 
     code: ManualFitDiagnosticCode
     severity: DiagnosticSeverity

@@ -16,8 +16,9 @@ from ezqens.batch import (
     MultiQFitStatus,
     execute_multi_q_branch,
 )
+from ezqens.batch.core import _validated_group_indices
 from ezqens.derived import DerivedUnifiedQENSResult, derive_unified_qens
-from ezqens.domain import QBins
+from ezqens.domain import QBins, SpectrumRole
 from ezqens.fitting import (
     ELASTIC_COMPONENT,
     BackgroundModel,
@@ -27,15 +28,25 @@ from ezqens.fitting import (
     FitContextBinding,
     FitResult,
     ManualParameterIntent,
+    ManualParameterKind,
     ParameterFamily,
     ParameterReference,
     SpectralModelDefinition,
     StandardModelCandidate,
     convert_standard_auto_fit_result_to_manual,
+    materialize_manual_parameter,
 )
 from ezqens.preprocessing import EdgePaddingDetectionResult, FittingSelection
 from ezqens.resolution import PreparedResolution
 
+from .constraint_transfer import (
+    MultiQConstraintTransferPolicy,
+    TransferConflict,
+    _checked_policy,
+    _conflicts,
+    _relationships,
+    _target_model,
+)
 from .manual import (
     ManualFitDraft,
     SingleQAutoFitOutcome,
@@ -80,238 +91,6 @@ class MethodTransferCategory(StrEnum):
     RESOLUTION = "resolution"
     Q_BINS = "q_bins"
     FITTING_SELECTION = "fitting_selection"
-
-
-class CenterTieKind(StrEnum):
-    """Runtime identities for transferable center-sharing topology."""
-
-    LEGACY_SHARED_CENTER = "legacy_shared_center"
-    CENTER_GROUP = "center_group"
-    PARAMETER_TIE = "parameter_tie"
-
-
-@dataclass(frozen=True, slots=True)
-class CenterTieIdentity:
-    """Atomic identity of one active center-sharing relationship."""
-
-    kind: CenterTieKind
-    group_id: str | None = None
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.kind, CenterTieKind):
-            raise ValueError("center tie kind must be a CenterTieKind")
-        if self.kind is CenterTieKind.LEGACY_SHARED_CENTER:
-            if self.group_id is not None:
-                raise ValueError("legacy shared center must not have a group_id")
-            return
-        if (
-            not isinstance(self.group_id, str)
-            or not self.group_id.strip()
-            or self.group_id != self.group_id.strip()
-        ):
-            raise ValueError("center tie group_id must be a canonical nonempty string")
-
-
-@dataclass(frozen=True, slots=True)
-class ActiveBoundsConstraint:
-    """One currently enabled Manual user-bounds constraint."""
-
-    reference: ParameterReference
-    lower: float | None
-    upper: float | None
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.reference, ParameterReference):
-            raise ValueError("bounds reference must be a ParameterReference")
-        if self.lower is None and self.upper is None:
-            raise ValueError("active bounds require at least one supplied limit")
-        if any(
-            value is not None and not np.isfinite(float(value))
-            for value in (self.lower, self.upper)
-        ):
-            raise ValueError("active bounds limits must be finite when supplied")
-
-
-@dataclass(frozen=True, slots=True)
-class ActiveFixedConstraint:
-    """One currently fixed Manual parameter and its authoritative value."""
-
-    reference: ParameterReference
-    value: float
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.reference, ParameterReference):
-            raise ValueError("fixed reference must be a ParameterReference")
-        if not np.isfinite(float(self.value)):
-            raise ValueError("fixed value must be finite")
-
-
-@dataclass(frozen=True, slots=True)
-class ActiveCenterTieConstraint:
-    """One complete active center-sharing relationship."""
-
-    identity: CenterTieIdentity
-    members: tuple[ParameterReference, ...]
-
-    def __post_init__(self) -> None:
-        members = tuple(self.members)
-        if not isinstance(self.identity, CenterTieIdentity):
-            raise ValueError("center tie identity must be a CenterTieIdentity")
-        if not members:
-            raise ValueError("active center tie requires at least one member")
-        if any(
-            not isinstance(member, ParameterReference)
-            or member.family is not ParameterFamily.CENTER
-            or member.component.family
-            not in (ComponentFamily.ELASTIC, ComponentFamily.LORENTZIAN)
-            for member in members
-        ):
-            raise ValueError(
-                "center tie members must be Elastic/Lorentzian Center references"
-            )
-        if len(set(members)) != len(members):
-            raise ValueError("center tie members must be unique")
-        object.__setattr__(self, "members", members)
-
-
-@dataclass(frozen=True, slots=True)
-class ActiveTransferableConstraints:
-    """Active Manual constraints that S5 may offer for selective transfer."""
-
-    bounds: tuple[ActiveBoundsConstraint, ...] = ()
-    fixed: tuple[ActiveFixedConstraint, ...] = ()
-    center_ties: tuple[ActiveCenterTieConstraint, ...] = ()
-
-    def __post_init__(self) -> None:
-        bounds = tuple(self.bounds)
-        fixed = tuple(self.fixed)
-        center_ties = tuple(self.center_ties)
-        if any(not isinstance(item, ActiveBoundsConstraint) for item in bounds):
-            raise ValueError("bounds must contain ActiveBoundsConstraint values")
-        if any(not isinstance(item, ActiveFixedConstraint) for item in fixed):
-            raise ValueError("fixed must contain ActiveFixedConstraint values")
-        if any(not isinstance(item, ActiveCenterTieConstraint) for item in center_ties):
-            raise ValueError(
-                "center_ties must contain ActiveCenterTieConstraint values"
-            )
-        if len({item.reference for item in bounds}) != len(bounds):
-            raise ValueError("active bounds references must be unique")
-        if len({item.reference for item in fixed}) != len(fixed):
-            raise ValueError("active fixed references must be unique")
-        if len({item.identity for item in center_ties}) != len(center_ties):
-            raise ValueError("active center tie identities must be unique")
-        object.__setattr__(self, "bounds", bounds)
-        object.__setattr__(self, "fixed", fixed)
-        object.__setattr__(self, "center_ties", center_ties)
-
-
-def active_transferable_constraints(
-    model: ManualModelState,
-) -> ActiveTransferableConstraints:
-    """Describe only constraints currently active in one Manual model."""
-
-    references = model.parameter_references()
-    bounds: list[ActiveBoundsConstraint] = []
-    fixed: list[ActiveFixedConstraint] = []
-    for reference in references:
-        intent = model.parameter_intent(reference)
-        if intent.user_bounds_enabled and (
-            intent.user_lower_limit is not None or intent.user_upper_limit is not None
-        ):
-            bounds.append(
-                ActiveBoundsConstraint(
-                    reference,
-                    intent.user_lower_limit,
-                    intent.user_upper_limit,
-                )
-            )
-        if not intent.free:
-            fixed.append(ActiveFixedConstraint(reference, intent.current_value))
-
-    center_ties: list[ActiveCenterTieConstraint] = []
-    legacy_candidates: list[ParameterReference] = []
-    if model.elastic_area is not None and model.elastic_center_group is None:
-        legacy_candidates.append(
-            ParameterReference(ELASTIC_COMPONENT, ParameterFamily.CENTER)
-        )
-    legacy_candidates.extend(
-        ParameterReference(component.identity, ParameterFamily.CENTER)
-        for component in model.lorentzians
-        if component.center is None and component.center_group is None
-    )
-    legacy_members = tuple(
-        reference for reference in legacy_candidates if model.tie_for(reference) is None
-    )
-    if len(legacy_members) >= 2:
-        center_ties.append(
-            ActiveCenterTieConstraint(
-                CenterTieIdentity(CenterTieKind.LEGACY_SHARED_CENTER),
-                legacy_members,
-            )
-        )
-    for center_group in model.center_groups:
-        center_ties.append(
-            ActiveCenterTieConstraint(
-                CenterTieIdentity(CenterTieKind.CENTER_GROUP, center_group.group_id),
-                model.center_group_members(center_group.group_id),
-            )
-        )
-    for tie_group in model.parameter_ties:
-        if tie_group.family is ParameterFamily.CENTER:
-            center_ties.append(
-                ActiveCenterTieConstraint(
-                    CenterTieIdentity(
-                        CenterTieKind.PARAMETER_TIE,
-                        tie_group.group_id,
-                    ),
-                    tie_group.members,
-                )
-            )
-    return ActiveTransferableConstraints(
-        bounds=tuple(bounds),
-        fixed=tuple(fixed),
-        center_ties=tuple(center_ties),
-    )
-
-
-@dataclass(frozen=True, slots=True)
-class MultiQConstraintTransferPolicy:
-    """Effective S5 transfer decisions validated against one active model."""
-
-    model: InitVar[ManualModelState]
-    bounds: frozenset[ParameterReference] = field(default_factory=frozenset)
-    fixed: frozenset[ParameterReference] = field(default_factory=frozenset)
-    center_ties: frozenset[CenterTieIdentity] = field(default_factory=frozenset)
-
-    def __post_init__(self, model: ManualModelState) -> None:
-        if not isinstance(model, ManualModelState):
-            raise ValueError("model must be a ManualModelState")
-        active = active_transferable_constraints(model)
-        bounds = frozenset(self.bounds)
-        fixed = frozenset(self.fixed)
-        center_ties = frozenset(self.center_ties)
-        if any(not isinstance(item, ParameterReference) for item in bounds | fixed):
-            raise ValueError(
-                "bounds/fixed selections must be ParameterReference values"
-            )
-        if any(not isinstance(item, CenterTieIdentity) for item in center_ties):
-            raise ValueError("center tie selections must be CenterTieIdentity values")
-        active_bounds = {item.reference for item in active.bounds}
-        active_fixed = {item.reference for item in active.fixed}
-        active_ties = {item.identity for item in active.center_ties}
-        if not bounds <= active_bounds:
-            raise ValueError(
-                "bounds selection contains an inactive or unknown reference"
-            )
-        if not fixed <= active_fixed:
-            raise ValueError(
-                "fixed selection contains an inactive or unknown reference"
-            )
-        if not center_ties <= active_ties:
-            raise ValueError("center tie selection contains an inactive or unknown tie")
-        object.__setattr__(self, "bounds", bounds)
-        object.__setattr__(self, "fixed", fixed)
-        object.__setattr__(self, "center_ties", center_ties)
 
 
 _BRANCH_ISSUER = object()
@@ -2116,401 +1895,6 @@ def _branch_configurations(
     return tuple(configurations)
 
 
-def _center_modes(
-    model: ManualModelState,
-) -> dict[ParameterReference, tuple[MethodCenterMode, str | None]]:
-    """Return the declared center mode for every component-owned center."""
-
-    modes: dict[ParameterReference, tuple[MethodCenterMode, str | None]] = {}
-    if model.elastic_area is not None:
-        reference = ParameterReference(ELASTIC_COMPONENT, ParameterFamily.CENTER)
-        modes[reference] = (
-            (
-                MethodCenterMode.CENTER_GROUP
-                if model.elastic_center_group is not None
-                else MethodCenterMode.LEGACY_SHARED
-            ),
-            model.elastic_center_group,
-        )
-    for component in model.lorentzians:
-        reference = ParameterReference(component.identity, ParameterFamily.CENTER)
-        if component.center is not None:
-            modes[reference] = (MethodCenterMode.INDEPENDENT, None)
-        elif component.center_group is not None:
-            modes[reference] = (
-                MethodCenterMode.CENTER_GROUP,
-                component.center_group,
-            )
-        else:
-            modes[reference] = (MethodCenterMode.LEGACY_SHARED, None)
-    return modes
-
-
-def _compatible_shared_center_intent(
-    members: Sequence[ParameterReference],
-    resolved_intents: dict[ParameterReference, ManualParameterIntent],
-) -> ManualParameterIntent:
-    """Return one order-independent intent for a resulting shared center slot."""
-
-    intents = tuple(resolved_intents[member] for member in members)
-    states = {
-        (
-            intent.free,
-            intent.user_bounds_enabled,
-            intent.user_lower_limit,
-            intent.user_upper_limit,
-        )
-        for intent in intents
-    }
-    if len(states) != 1:
-        raise ValueError(
-            "selected center tie members have incompatible resulting "
-            "Manual parameter state"
-        )
-    free, bounds_enabled, lower, upper = states.pop()
-    current_values = {intent.current_value for intent in intents}
-    if not free:
-        if len(current_values) != 1:
-            raise ValueError(
-                "selected center tie members have incompatible resulting "
-                "Manual parameter state"
-            )
-        current_value = current_values.pop()
-    else:
-        minimum = min(current_values)
-        maximum = max(current_values)
-        current_value = minimum + 0.5 * (maximum - minimum)
-        if not np.isfinite(current_value):
-            current_value = 0.5 * minimum + 0.5 * maximum
-        if not np.isfinite(current_value):
-            raise ValueError(
-                "selected center tie members have no finite temporary current value"
-            )
-    return ManualParameterIntent(
-        current_value,
-        lower,
-        upper,
-        free=free,
-        user_bounds_enabled=bounds_enabled,
-    )
-
-
-def _apply_s5_center_ties(
-    source: ManualModelState,
-    target: ManualModelState,
-    policy: MultiQConstraintTransferPolicy,
-    resolved_intents: dict[ParameterReference, ManualParameterIntent],
-) -> ManualModelState:
-    """Overlay only selected complete source center relationships."""
-
-    if not policy.center_ties:
-        return target
-    active_by_identity = {
-        item.identity: item
-        for item in active_transferable_constraints(source).center_ties
-    }
-    selected = tuple(
-        relationship
-        for relationship in active_by_identity.values()
-        if relationship.identity in policy.center_ties
-    )
-
-    selected_intents = {
-        relationship.identity: _compatible_shared_center_intent(
-            relationship.members,
-            resolved_intents,
-        )
-        for relationship in selected
-    }
-    target_references = set(target.parameter_references())
-    if any(
-        member not in target_references
-        for relationship in selected
-        for member in relationship.members
-    ):
-        raise ValueError(
-            "selected center relationship is incompatible with target composition"
-        )
-
-    modes = _center_modes(target)
-    legacy_slot_members = tuple(
-        reference
-        for reference in target.parameter_references()
-        if _slot_key(target, reference) == ("legacy",)
-    )
-    selected_members = {
-        member for relationship in selected for member in relationship.members
-    }
-    selected_center_groups = {
-        relationship.identity.group_id: relationship
-        for relationship in selected
-        if relationship.identity.kind is CenterTieKind.CENTER_GROUP
-    }
-
-    for group_id, relationship in selected_center_groups.items():
-        if group_id is None:
-            raise RuntimeError("validated center group lost its group_id")
-        existing = next(
-            (item for item in target.center_groups if item.group_id == group_id),
-            None,
-        )
-        if existing is not None and set(target.center_group_members(group_id)) != set(
-            relationship.members
-        ):
-            raise ValueError(
-                "target center-group identity has incompatible complete membership"
-            )
-
-    for relationship in selected:
-        if relationship.identity.kind is CenterTieKind.LEGACY_SHARED_CENTER:
-            members = set(relationship.members)
-            for reference, (mode, _group_id) in tuple(modes.items()):
-                if mode is not MethodCenterMode.LEGACY_SHARED or reference in members:
-                    continue
-                if reference.component == ELASTIC_COMPONENT:
-                    raise ValueError(
-                        "selected legacy center tie cannot detach target Elastic "
-                        "from an incompatible legacy relationship"
-                    )
-                modes[reference] = (MethodCenterMode.INDEPENDENT, None)
-            for member in relationship.members:
-                modes[member] = (MethodCenterMode.LEGACY_SHARED, None)
-        elif relationship.identity.kind is CenterTieKind.CENTER_GROUP:
-            group_id = relationship.identity.group_id
-            if group_id is None:
-                raise RuntimeError("validated center group lost its group_id")
-            for member in relationship.members:
-                modes[member] = (MethodCenterMode.CENTER_GROUP, group_id)
-        else:
-            for member in relationship.members:
-                if modes[member][0] is not MethodCenterMode.LEGACY_SHARED:
-                    continue
-                if member.component == ELASTIC_COMPONENT:
-                    if len(legacy_slot_members) > 1:
-                        raise ValueError(
-                            "selected general center tie cannot detach target Elastic "
-                            "from legacy shared-center state"
-                        )
-                    continue
-                modes[member] = (MethodCenterMode.INDEPENDENT, None)
-
-    center_groups: list[ManualCenterGroupState] = []
-    for center_group in target.center_groups:
-        if center_group.group_id in selected_center_groups:
-            continue
-        if any(
-            mode is MethodCenterMode.CENTER_GROUP and group_id == center_group.group_id
-            for mode, group_id in modes.values()
-        ):
-            center_groups.append(center_group)
-    for group_id, relationship in selected_center_groups.items():
-        if group_id is None:
-            raise RuntimeError("validated center group lost its group_id")
-        center_groups.append(
-            ManualCenterGroupState(
-                group_id,
-                selected_intents[relationship.identity],
-            )
-        )
-
-    legacy_members = tuple(
-        reference
-        for reference, (mode, _group_id) in modes.items()
-        if mode is MethodCenterMode.LEGACY_SHARED
-    )
-    selected_legacy = next(
-        (
-            relationship
-            for relationship in selected
-            if relationship.identity.kind is CenterTieKind.LEGACY_SHARED_CENTER
-        ),
-        None,
-    )
-    energy_shift = (
-        selected_intents[selected_legacy.identity]
-        if selected_legacy is not None
-        else resolved_intents[legacy_members[0]]
-        if legacy_members
-        else None
-    )
-    elastic_reference = ParameterReference(
-        ELASTIC_COMPONENT,
-        ParameterFamily.CENTER,
-    )
-    elastic_center_group = (
-        modes[elastic_reference][1]
-        if elastic_reference in modes
-        and modes[elastic_reference][0] is MethodCenterMode.CENTER_GROUP
-        else None
-    )
-    lorentzians = tuple(
-        replace(
-            component,
-            center=(
-                resolved_intents[
-                    ParameterReference(component.identity, ParameterFamily.CENTER)
-                ]
-                if modes[
-                    ParameterReference(component.identity, ParameterFamily.CENTER)
-                ][0]
-                is MethodCenterMode.INDEPENDENT
-                else None
-            ),
-            center_group=(
-                modes[ParameterReference(component.identity, ParameterFamily.CENTER)][1]
-                if modes[
-                    ParameterReference(component.identity, ParameterFamily.CENTER)
-                ][0]
-                is MethodCenterMode.CENTER_GROUP
-                else None
-            ),
-        )
-        for component in target.lorentzians
-    )
-
-    selected_parameter_ties = {
-        relationship.identity.group_id: relationship
-        for relationship in selected
-        if relationship.identity.kind is CenterTieKind.PARAMETER_TIE
-    }
-    parameter_ties: list[ManualParameterTieState] = []
-    for tie_group in target.parameter_ties:
-        if tie_group.group_id in selected_parameter_ties:
-            selected_group = selected_parameter_ties[tie_group.group_id]
-            if selected_group is None:
-                raise RuntimeError("validated parameter tie lost its identity")
-            if tie_group.family is not ParameterFamily.CENTER or set(
-                tie_group.members
-            ) != set(selected_group.members):
-                raise ValueError(
-                    "target parameter-tie identity has incompatible membership"
-                )
-            continue
-        if tie_group.family is not ParameterFamily.CENTER:
-            parameter_ties.append(tie_group)
-            continue
-        remaining = tuple(
-            member for member in tie_group.members if member not in selected_members
-        )
-        if remaining:
-            parameter_ties.append(replace(tie_group, members=remaining))
-    for group_id, relationship in selected_parameter_ties.items():
-        if group_id is None:
-            raise RuntimeError("validated parameter tie lost its group_id")
-        if any(tie_group.group_id == group_id for tie_group in parameter_ties):
-            raise ValueError("selected center tie conflicts with a target tie identity")
-        parameter_ties.append(
-            ManualParameterTieState(
-                group_id,
-                relationship.members,
-                selected_intents[relationship.identity],
-            )
-        )
-
-    return ManualModelState(
-        energy_shift=energy_shift,
-        elastic_area=target.elastic_area,
-        lorentzians=lorentzians,
-        background=target.background,
-        b0=target.b0,
-        b1=target.b1,
-        center_groups=tuple(center_groups),
-        elastic_center_group=elastic_center_group,
-        parameter_ties=tuple(parameter_ties),
-    )
-
-
-def _resolved_s5_parameter_intents(
-    source: ManualModelState,
-    target: ManualModelState,
-    policy: MultiQConstraintTransferPolicy,
-) -> dict[ParameterReference, ManualParameterIntent]:
-    """Resolve selected categories per reference before topology can share them."""
-
-    target_references = set(target.parameter_references())
-    if not (policy.bounds | policy.fixed) <= target_references:
-        raise ValueError("selected parameter constraint is absent from target model")
-    resolved = {
-        reference: target.parameter_intent(reference)
-        for reference in target.parameter_references()
-    }
-    for reference in target.parameter_references():
-        intent = resolved[reference]
-        source_intent = source.parameter_intent(reference)
-        if reference in policy.bounds:
-            intent = replace(
-                intent,
-                user_lower_limit=source_intent.user_lower_limit,
-                user_upper_limit=source_intent.user_upper_limit,
-                user_bounds_enabled=source_intent.user_bounds_enabled,
-            )
-        if reference in policy.fixed:
-            if source_intent.free:
-                raise RuntimeError("validated Fixed transfer became free")
-            intent = replace(
-                intent,
-                current_value=source_intent.current_value,
-                free=False,
-            )
-        resolved[reference] = intent
-    return resolved
-
-
-def _apply_resolved_s5_parameter_intents(
-    model: ManualModelState,
-    resolved_intents: dict[ParameterReference, ManualParameterIntent],
-) -> ManualModelState:
-    """Materialize one compatible intent per final optimizer slot."""
-
-    slots: dict[object, list[ParameterReference]] = {}
-    for reference in model.parameter_references():
-        slots.setdefault(_slot_key(model, reference), []).append(reference)
-    updated = model
-    for members in slots.values():
-        if members[0].family is ParameterFamily.CENTER:
-            intent = _compatible_shared_center_intent(members, resolved_intents)
-        else:
-            intents = {resolved_intents[member] for member in members}
-            if len(intents) != 1:
-                raise ValueError(
-                    "target shared parameter members have incompatible resulting "
-                    "Manual parameter state"
-                )
-            intent = intents.pop()
-        updated = replace_parameter_intent(updated, members[0], intent)
-    return updated
-
-
-def _s5_target_model(
-    source: ManualModelState,
-    target: ManualModelState | None,
-    policy: MultiQConstraintTransferPolicy,
-) -> ManualModelState:
-    """Build one fixed-composition target with only selected S5 constraints."""
-
-    composition = _composition(source)
-    base: ManualModelState | None = None
-    if target is not None and _composition_compatible(target, composition):
-        base = _with_branch_component_identities(
-            target,
-            composition,
-            preserve_target_component_state=True,
-        )
-    if base is None:
-        base = _default_model(
-            composition,
-            independent_lorentzian_centers=True,
-        )
-    resolved_intents = _resolved_s5_parameter_intents(source, base, policy)
-    base = _apply_s5_center_ties(source, base, policy, resolved_intents)
-    resolved = _apply_resolved_s5_parameter_intents(base, resolved_intents)
-    by_identity = {item.identity: item for item in resolved.lorentzians}
-    return replace(
-        resolved,
-        lorentzians=tuple(by_identity[item.identity] for item in source.lorentzians),
-    )
-
-
 @dataclass(frozen=True, slots=True)
 class _S5PreparedTarget:
     model: ManualModelState
@@ -2541,27 +1925,110 @@ class ManualMultiQFitExecutionOutcome:
             raise ValueError("branch execution snapshot must retain its branch Result")
 
 
+def preview_fit_all_q_transfer_conflicts(
+    project: WorkflowProject,
+    draft: ManualFitDraft,
+    *,
+    anchor_group_index: int,
+    policy: MultiQConstraintTransferPolicy,
+    fit_excluded_groups: Collection[int] = (),
+) -> tuple[TransferConflict, ...]:
+    """Describe own settings that checked use-anchor items would overwrite."""
+
+    sample = next(
+        (
+            item.dataset
+            for item in project.datasets
+            if item.dataset_id == draft.sample_id
+        ),
+        None,
+    )
+    if (
+        project.project_id != draft.project_id
+        or sample is None
+        or sample.role is not SpectrumRole.SAMPLE
+        or len(sample.spectra) != len(draft.setups)
+    ):
+        raise ValueError("Manual draft does not match the project's Sample")
+    source = draft.setup(anchor_group_index).model
+    if source is None:
+        raise ValueError("Fit to all Q requires an active anchor Manual model")
+    policy = _checked_policy(source, policy)
+    excluded = _validated_group_indices(
+        fit_excluded_groups, group_count=len(draft.setups), name="fit_excluded_groups"
+    )
+    if anchor_group_index in excluded:
+        raise ValueError("the anchor group cannot be excluded from spectral fitting")
+    return _conflicts(
+        source,
+        tuple(
+            (index, setup.model)
+            for index, setup in enumerate(draft.setups)
+            if index != anchor_group_index and index not in excluded
+        ),
+        policy,
+    )
+
+
+def _materialize_s5_target(
+    target: ManualModelState,
+    context: ManualFitContext,
+    group_index: int,
+) -> ManualModelMaterialization:
+    # A shared center's local fallback can lie outside this Q's convolution
+    # coverage. Project the temporary start, not the editable target intent.
+    model = target
+    coverage = None
+    for relationship in _relationships(target):
+        ref = relationship.members[0]
+        if ref.family is not ParameterFamily.CENTER:
+            continue
+        intent = target.parameter_intent(ref)
+        if not intent.free or intent.current_value == 0.0:
+            continue
+        if coverage is None:
+            coverage = materialize_manual_parameter(
+                ManualParameterIntent(0.0),
+                ManualParameterKind.CENTER,
+                prepared_resolution=context.prepared_resolution,
+                selection=context.selection,
+                group_index=group_index,
+            ).preview_configuration
+        start = min(
+            max(intent.current_value, coverage.lower_bound), coverage.upper_bound
+        )
+        if start != intent.current_value:
+            model = replace_parameter_intent(
+                model, ref, replace(intent, current_value=start)
+            )
+    return materialize_manual_model(
+        model, context.prepared_resolution, context.selection, group_index
+    )
+
+
 def _s5_branch_configurations(
     draft: ManualFitDraft,
     context: ManualFitContext,
     source: ManualModelState,
     policy: MultiQConstraintTransferPolicy,
-) -> tuple[_S5PreparedTarget | None, ...]:
+    anchor_group_index: int,
+    excluded: frozenset[int],
+) -> tuple[tuple[_S5PreparedTarget | None, ...], dict[int, str]]:
     prepared: list[_S5PreparedTarget | None] = []
+    blockers: dict[int, str] = {}
     for group_index, setup in enumerate(draft.setups):
-        try:
-            target = _s5_target_model(source, setup.model, policy)
-            materialized = materialize_manual_model(
-                target,
-                context.prepared_resolution,
-                context.selection,
-                group_index,
-            )
-        except (ValueError, _ComponentCorrespondenceError):
+        if group_index == anchor_group_index or group_index in excluded:
             prepared.append(None)
+            continue
+        target = _target_model(source, setup.model, policy)
+        try:
+            materialized = _materialize_s5_target(target, context, group_index)
+        except ValueError as error:
+            prepared.append(None)
+            blockers[group_index] = f"Cannot materialize target constraints: {error}"
         else:
             prepared.append(_S5PreparedTarget(target, materialized))
-    return tuple(prepared)
+    return tuple(prepared), blockers
 
 
 def _execute_fit_all_q_from_current(
@@ -2623,22 +2090,17 @@ def _execute_fit_all_q_from_current(
         raise ValueError(
             "current Result topology is incompatible with the active Manual model"
         )
-    if transfer_policy is None:
-        transfer_policy = MultiQConstraintTransferPolicy(source)
-    elif not isinstance(transfer_policy, MultiQConstraintTransferPolicy):
-        raise ValueError("transfer_policy must be a MultiQConstraintTransferPolicy")
-    else:
-        transfer_policy = MultiQConstraintTransferPolicy(
-            source,
-            bounds=transfer_policy.bounds,
-            fixed=transfer_policy.fixed,
-            center_ties=transfer_policy.center_ties,
-        )
-    prepared_targets = _s5_branch_configurations(
+    transfer_policy = _checked_policy(source, transfer_policy)
+    excluded = _validated_group_indices(
+        fit_excluded_groups, group_count=len(draft.setups), name="fit_excluded_groups"
+    )
+    prepared_targets, blockers = _s5_branch_configurations(
         draft,
         context,
         source,
         transfer_policy,
+        anchor_group_index,
+        excluded,
     )
     branch = execute_multi_q_branch(
         context.prepared_resolution,
@@ -2649,7 +2111,9 @@ def _execute_fit_all_q_from_current(
         ),
         anchor_group_index=anchor_group_index,
         anchor_fit=current_fit,
+        use_target_start_for_ambiguous_seed=True,
         fit_excluded_groups=fit_excluded_groups,
+        configuration_blockers=blockers,
         derived_result_excluded_groups=derived_result_excluded_groups,
         cancel_requested=cancel_requested,
         group_started_callback=group_started_callback,

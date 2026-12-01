@@ -36,10 +36,10 @@ from ezqens.fitting import (
 from ezqens.gui.manual_fit import manual_tie_color
 from ezqens.workflow import (
     ActiveTransferableConstraints,
-    CenterTieIdentity,
     ManualFitDraft,
     ManualModelState,
     MultiQConstraintTransferPolicy,
+    TieIdentity,
     WorkflowProject,
     active_transferable_constraints,
     fit_all_q_from_current_with_adoption,
@@ -141,7 +141,7 @@ class FitAllQTransferDialog(QDialog):
         )
         self.defaults = defaults or TransferDefaultsStore()
         self.rows: dict[ParameterReference, TransferRowWidgets] = {}
-        self.tie_checkboxes: dict[CenterTieIdentity, tuple[QCheckBox, ...]] = {}
+        self.tie_checkboxes: dict[TieIdentity, tuple[QCheckBox, ...]] = {}
         self._tie_members = {
             constraint.identity: constraint.members
             for constraint in self.active.center_ties
@@ -155,8 +155,9 @@ class FitAllQTransferDialog(QDialog):
         heading = QLabel("Transfer active constraints")
         heading.setObjectName("fitAllQTransferTitle")
         explanation = QLabel(
-            "Model composition and fitted values as sequential initial guesses "
-            "are always transferred. Select the active optional constraints below."
+            "Fit to all Q uses the anchor model and sequential fitted starts; "
+            "checked settings replace matching target settings, and unchecked "
+            "settings keep the target's own settings where possible."
         )
         explanation.setWordWrap(True)
         explanation.setProperty("secondary", True)
@@ -173,12 +174,20 @@ class FitAllQTransferDialog(QDialog):
             label.setProperty("secondary", True)
             grid.addWidget(label, 0, column)
 
-        bounds = {item.reference: item for item in self.active.bounds}
-        fixed = {item.reference: item for item in self.active.fixed}
+        bounds = {
+            item.reference: item
+            for item in self.active.bounds
+            if item.lower is not None or item.upper is not None
+        }
+        fixed = {
+            item.reference: item.value
+            for item in self.active.fixed
+            if item.value is not None
+        }
         tie_for_member = {
             member: tie for tie in self.active.center_ties for member in tie.members
         }
-        pending_tie_checks: dict[CenterTieIdentity, list[QCheckBox]] = {}
+        pending_tie_checks: dict[TieIdentity, list[QCheckBox]] = {}
         for row_index, reference in enumerate(
             self.model.parameter_references(), start=1
         ):
@@ -211,16 +220,16 @@ class FitAllQTransferDialog(QDialog):
             else:
                 grid.addWidget(bounds_value, row_index, 1)
 
-            fixed_constraint = fixed.get(reference)
+            fixed_state = fixed.get(reference)
             fixed_checkbox: QCheckBox | None = None
             fixed_value = QLabel("—")
-            if fixed_constraint is not None:
+            if fixed_state is not None:
                 fixed_checkbox = QCheckBox()
                 slot = semantic_parameter_slot(self.model, reference)
                 fixed_checkbox.setChecked(self.defaults.selected("fixed", slot))
                 fixed_value.setText(
                     self._value_with_unit(
-                        _display_float(fixed_constraint.value),
+                        _display_float(fixed_state),
                         parameter_metadata.unit,
                     )
                 )
@@ -313,7 +322,7 @@ class FitAllQTransferDialog(QDialog):
     def _value_with_unit(value: str, unit: str) -> str:
         return value if not unit else f"{value} {unit}"
 
-    def _set_tie_checked(self, identity: CenterTieIdentity, checked: bool) -> None:
+    def _set_tie_checked(self, identity: TieIdentity, checked: bool) -> None:
         for checkbox in self.tie_checkboxes[identity]:
             blocker = QSignalBlocker(checkbox)
             checkbox.setChecked(checked)
@@ -364,7 +373,7 @@ class FitAllQTransferDialog(QDialog):
             self.model,
             bounds=bounds,
             fixed=fixed,
-            center_ties=ties,
+            ties=ties,
         )
 
 

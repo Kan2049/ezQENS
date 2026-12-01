@@ -483,8 +483,8 @@ free text or derive a threshold from support geometry or signed_area_ratio.
 ### 4.5 Batch and derived values — milestone 6
 
 M6-S1 implements `MultiQBranchResult` as one ordered set of independent per-Q
-`MultiQFitOutcome` values for a fixed anchor topology. Each outcome records its
-group index, `SUCCESS`, `FAILED`, `BLOCKED`, or `NOT_RUN` state, an ordinary
+`MultiQFitOutcome` values for a fixed anchor composition. Each outcome records
+its group index, `SUCCESS`, `FAILED`, `BLOCKED`, or `NOT_RUN` state, an ordinary
 `FitResult` when one exists, the same-side predecessor used for seeding, and
 structured blocker or failure evidence. The branch records its anchor index and
 `COMPLETED` or `CANCELLED` state. A nonconverged result may be retained as failed
@@ -635,26 +635,69 @@ interior. It never writes the adjusted value back into `ManualModelState`.
 These are in-memory application values, not scientific persistence entities or
 a final project-file contract.
 
-For M6-S5A, `ActiveTransferableConstraints` is a read-only view of only the
-currently effective Manual constraints: enabled supplied user bounds, fixed
-parameter values, and complete center-sharing relationships identified by typed
-runtime identity. Dormant bounds, free parameters, and non-center equality ties
-are not transfer choices. `MultiQConstraintTransferPolicy` stores only selected
-typed references/relationship identities and validates them atomically against
-that active view; it does not contain numerical constraint values, relationship
-members, fitted values, model composition, Resolution, Q assignment, or fitting
-selection.
+For Manual Fit to all Q, `ActiveTransferableConstraints` is a read-only view
+of all transfer items. The core offers a Bounds and
+a Fixed item for every parameter, including cleared states (No limit and Free),
+plus one atomic Tie item per Area, Center or FWHM relationship or a Not tied item
+for an untied row. For transfer and conflict preview, a one-member center
+group, parameter tie or legacy center is Not tied. Unless replaced by a
+transferred tie or a checked Not tied item, the target's one-member relationship
+is retained with the member's resolved Bounds and Fixed state. Offset and Slope
+have no Tie item, so their stored one-member relationships are retained.
+A kept relationship, including a one-member relationship, may receive a
+different stored identifier, for example if its identifier collides with a
+transferred relationship or it is represented as `legacy-centers`, without
+changing the model.
+Disabled bounds count as No limit.
+`MultiQConstraintTransferPolicy` validates the checked items and their
+keep-existing subset against the current anchor. The existing dialog offers
+only active bounds, fixed values and center ties.
 
 The Manual `Fit to all Q` path requires an existing successful Current
 single-Q `FitResult` from the active anchor context and never fits or refits the
-anchor. The anchor's current `ManualModelState` supplies mandatory composition,
-stable component identities, and the authoritative values behind the selected
-S5 Bounds, Fixed, and atomic center-Tie decisions. Unselected constraints retain
-compatible target-local state; selected constraints are materialized through
-the ordinary Manual path, while predecessor fitted values continue to seed only
-free target parameters through the existing same-side nearest-success chains.
-An incompatible target remains blocked rather than weakening a transferred
-constraint.
+anchor. The anchor's current `ManualModelState` supplies mandatory composition
+and stable component identities. Each target's own constraints are matched by
+visible slot (Elastic, one-based Lorentzian position, or Background, plus
+parameter family), never by target component identity. Unchecked items keep
+the target's setting or clear when absent. Checked items overwrite with the
+anchor state, including cleared states. Keep-existing protects only a differing
+own active bound, fixed value or tie. Targets that are Free, have No limit, or
+are Not tied receive the anchor state.
+The read-only `preview_fit_all_q_transfer_conflicts` reports differing non-cleared
+target settings for checked overwrite items, by item and group index, ignoring
+the anchor and fit-excluded targets. Numerical values and membership by slot
+are compared exactly.
+
+For Bounds, keeping the target preserves the enabled flag and both stored
+limits verbatim, even when disabled. An active anchor Bounds item enables its
+limits; No limit only disables the target bounds and retains its stored
+numbers. Anchor dormant numbers never transfer. Missing target slots start
+disabled with no stored limits. Conflict preview compares only enabled limits.
+
+Transferred relationships take anchor membership; each shared Bounds or Fixed
+state takes the resolved member setting if it agrees across members, otherwise
+the anchor's shared setting. An own tie survives only if all its slots exist,
+none is overridden by an anchor tie or Not tied, and its anchor-resolved members
+agree within each transferred category. It adopts each agreed category, or keeps
+its own category if none was transferred. Otherwise members resolve independently.
+Legacy shared centers, named center groups and parameter ties obey the same
+rules. A Lorentzian-only legacy shared center may be represented as the named
+center group `legacy-centers` when Elastic is not tied to it; this is physically
+equivalent. Shared Bounds decisions compare effective limits only. If a resulting
+relationship has no effective limits and members had different stored pairs,
+it keeps the first target pair with any numbers in visible slot order, without
+mixing pairs. An applied No limit disables that shared pair.
+
+Free parameters take the existing nearest-success predecessor seed and
+legal-start projection. When predecessor members of a free shared slot have
+unequal fitted values, Manual Fit to all Q uses the resolved target's setting:
+the target's own current value for a kept relationship or the anchor
+relationship's current value for a transferred relationship.
+The same legal-start projection applies, and the affected outcome records one
+INFO diagnostic per fallback slot. Other executor callers retain the
+default ambiguity blocker. Fixed parameters use the resolved value. A target that
+cannot materialize its resolved constraints is blocked with the specific reason;
+settings are not weakened to make it fit.
 
 `fit_all_q_from_current_with_adoption(...)` returns the authoritative
 `MultiQBranchResult`, a new `ManualFitDraft`, and a `ResultSnapshot`. For each successful

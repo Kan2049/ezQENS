@@ -460,7 +460,9 @@ optimizer failure, cancellation, and scientifically implausible parameters.
 
 Test interior and edge anchors. Lower-Q and higher-Q directions must proceed
 outward independently, and each target must use the nearest successful
-predecessor in its own direction as an execution-time seed. A failed target must
+predecessor in its own direction as an execution-time seed. Manual Fit to all Q
+uses the resolved target start for a free shared slot with unequal predecessor
+member values; the default executor blocks that ambiguity. A failed target must
 not seed the next fit, stop the direction, discard successful neighbors, or
 couple otherwise independent per-Q parameters/results.
 
@@ -496,6 +498,12 @@ Test selective Method application. Model topology is mandatory. With user-bound
 transfer off, each target retains its own user-bound state; with transfer on,
 the source Method state overwrites it. In both cases, target-local scientific
 constraints are recomputed and remain authoritative.
+
+For Manual Fit to all Q, verify that visible slots retain unchecked target
+settings, checked items overwrite including cleared states, and keep-existing
+keeps differing active own state. Cover atomic tie resolution, specific
+per-Q materialization blockers, unchanged unambiguous predecessor starts, and
+the Manual-only shared-slot fallback.
 
 Exercise every per-Q state (`SUCCESS`, `FAILED`, `BLOCKED`, `EXCLUDED`,
 `NOT_RUN`) and both branch states (`COMPLETED`, `CANCELLED`). Cancellation must

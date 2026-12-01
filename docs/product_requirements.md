@@ -280,7 +280,7 @@ establish the preferred scientific model.
 
 ## 6. Batch analysis and masking
 
-Batch fitting applies one fixed anchor-defined spectral topology through
+Batch fitting applies one fixed anchor-defined spectral composition through
 ordinary independent Single-Q fits; it is not simultaneous or global fitting.
 The current Q is the anchor. Execution proceeds outward independently through
 lower-Q neighbors and higher-Q neighbors. Each target uses fitted values from
@@ -295,13 +295,19 @@ path uses Most Recommended and never silently falls back to Best Supported. A
 user may explicitly select any anchor candidate with a usable fit as a separate
 comparison branch. Branches share neither fit results nor seeds.
 
-Component identity and Lorentzian numbering follow the anchor topology through
+Component identity and Lorentzian numbering follow the anchor composition through
 a branch; no automatic FWHM-, area-, or combined rematching/relabeling is
-performed. Model topology is mandatory across Q. Other reusable Method
+performed. Model composition is mandatory across Q. Other reusable Method
 categories may be transferred selectively. Ordinary free-parameter Current,
 initial, or fitted values are execution state rather than reusable Method
 content; a fixed value remains part of its fixed constraint. Target-local
 scientific/core constraints are always recomputed and remain authoritative.
+Manual Fit to all Q takes composition and identities from the anchor. It
+matches target Bounds, Fixed and Tie settings by visible parameter slot.
+Unchecked items keep the target setting if present; checked items overwrite
+it, including with No limit, Free or Not tied. A keep-existing choice preserves
+a differing active target setting. A tie is one relationship, not a set of
+independently checked members.
 
 Per-Q execution states distinguish `SUCCESS`, `FAILED`, `BLOCKED`, `EXCLUDED`,
 and `NOT_RUN`; branch execution distinguishes `COMPLETED` from `CANCELLED`.
