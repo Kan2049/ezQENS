@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Event
-from typing import cast
 from unittest.mock import Mock
 
 import numpy as np
@@ -111,6 +110,7 @@ class _Drag:
 def _open_drag(
     case: Case,
     kind: str,
+    auto_fit_problem: AutoFitGuiProblem,
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
 ) -> _Drag:
@@ -130,10 +130,7 @@ def _open_drag(
         group = lambda: view.current_group_index  # noqa: E731
         monkeypatch.setattr(view, "_build_overview_context_menu", lambda: menu)
     elif kind in ("autofit-zoom", "autofit-q"):
-        problem = cast(
-            AutoFitGuiProblem, request.getfixturevalue("auto_fit_gui_problem")
-        )
-        owner, _, _, workflow, session, outcome, successful = problem
+        owner, _, _, workflow, session, outcome, successful = auto_fit_problem
         evidence = next(
             item for item in successful if item.candidate.lorentzian_count == 1
         )
@@ -214,11 +211,12 @@ def _open_drag(
 def test_canvas_gestures_share_owner_menu_wheel_and_cancel_rules(
     case: Case,
     kind: str,
+    auto_fit_gui_problem: AutoFitGuiProblem,
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
     qt_slot_errors: list[BaseException],
 ) -> None:
-    drag = _open_drag(case, kind, request, monkeypatch)
+    drag = _open_drag(case, kind, auto_fit_gui_problem, request, monkeypatch)
     canvas = drag.canvas
     original_state = drag.state()
 
