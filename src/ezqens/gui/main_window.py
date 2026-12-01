@@ -124,6 +124,7 @@ from ezqens.workflow import (
     ResultWorkingCopy,
     SavedFitResult,
     SingleQAutoFitOutcome,
+    TransferConflict,
     WorkflowDiagnostic,
     WorkflowDiagnosticCode,
     WorkflowError,
@@ -155,6 +156,7 @@ from ezqens.workflow import (
     measured_point_correspondence_exactly_unchanged,
     open_manual_fit_draft,
     preflight_apply_resolution,
+    preview_fit_all_q_transfer_conflicts,
     preview_manual_fit,
     preview_pending_background_interaction,
     preview_pending_elastic_interaction,
@@ -2617,7 +2619,7 @@ class MainWindow(QMainWindow):
         return selection is context.selection
 
     def _show_fit_all_q(self) -> None:
-        """Open active-constraint selection without reconstructing core metadata."""
+        """Review the workflow's overwrite preview before starting the worker."""
 
         session = self._active_manual_session
         if (
@@ -2628,24 +2630,48 @@ class MainWindow(QMainWindow):
         ):
             return
         group_index = self.dataset_view.current_group_index
-        model = session.draft.setup(group_index).model
+        draft = session.draft
+        model = draft.setup(group_index).model
         current = session.result_workspace.current_result
         if model is None or current is None:
             return
         current_fit = current.point(group_index).fit_result
         if current_fit is None:
             return
+        dataset = self._open_dataset.dataset
+        if dataset.q_bins is None:
+            return
+        q_values = tuple(float(value) for value in dataset.q_bins.q_values)
         workflow = self._workflow_project_for(self._open_project)
+        fit_excluded_groups: tuple[int, ...] = ()
         try:
             materialized = materialize_manual_setup(
                 workflow,
-                session.draft,
+                draft,
                 group_index,
             )
         except WorkflowError as error:
             self._show_workflow_error("Fit to all Q", error)
             return
-        spectrum = self._open_dataset.dataset.spectra[group_index]
+        spectrum = dataset.spectra[group_index]
+
+        def preview(
+            policy: MultiQConstraintTransferPolicy,
+        ) -> tuple[TransferConflict, ...] | None:
+            try:
+                return preview_fit_all_q_transfer_conflicts(
+                    workflow,
+                    draft,
+                    anchor_group_index=group_index,
+                    policy=policy,
+                    fit_excluded_groups=fit_excluded_groups,
+                )
+            except WorkflowError as error:
+                self._show_workflow_error("Fit to all Q", error)
+            except ValueError as error:
+                show_message_dialog(dialog, "Fit to all Q", str(error))
+            return None
+
         dialog = FitAllQTransferDialog(
             model,
             self,
@@ -2655,16 +2681,34 @@ class MainWindow(QMainWindow):
                 intensity_unit=spectrum.intensity_unit,
             ),
             defaults=self._transfer_defaults,
+            preview_conflicts=preview,
+            q_values=q_values,
         )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            policy = dialog.transfer_policy()
+        finally:
+            dialog.deleteLater()
+        if (
+            self._active_manual_session is not session
+            or session.draft is not draft
+            or session.result_workspace.current_result is not current
+            or self.dataset_view.current_group_index != group_index
+            or self._workflow_projects.get(session.owner[0]) is not workflow
+        ):
             return
-        self._start_fit_all_q(session, current_fit, dialog.transfer_policy())
+        self._start_fit_all_q(
+            session, current_fit, policy, fit_excluded_groups=fit_excluded_groups
+        )
 
     def _start_fit_all_q(
         self,
         session: ManualFitSession,
         current_fit: FitResult,
         transfer_policy: MultiQConstraintTransferPolicy,
+        *,
+        fit_excluded_groups: tuple[int, ...] = (),
     ) -> None:
         """Start one generation-guarded Manual Multi-Q execution."""
 
@@ -2697,6 +2741,7 @@ class MainWindow(QMainWindow):
             transfer_policy,
             cancel_event,
             generation,
+            fit_excluded_groups=fit_excluded_groups,
         )
         thread = QThread(self)
         worker.moveToThread(thread)

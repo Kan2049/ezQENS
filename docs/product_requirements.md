@@ -306,8 +306,10 @@ Manual Fit to all Q takes composition and identities from the anchor. It
 matches target Bounds, Fixed and Tie settings by visible parameter slot.
 Unchecked items keep the target setting if present; checked items overwrite
 it, including with No limit, Free or Not tied. A keep-existing choice preserves
-a differing active target setting. A tie is one relationship, not a set of
-independently checked members.
+a differing active target setting. When checked settings would replace differing
+active target settings, a confirmation defaults to Use anchor for each item.
+Cancel returns to the transfer dialog with its selections unchanged and does not
+start a fit. A tie is one relationship, not a set of independently checked members.
 
 Per-Q execution states distinguish `SUCCESS`, `FAILED`, `BLOCKED`, `EXCLUDED`,
 and `NOT_RUN`; branch execution distinguishes `COMPLETED` from `CANCELLED`.

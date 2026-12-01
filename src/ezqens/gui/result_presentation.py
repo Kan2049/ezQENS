@@ -1,5 +1,6 @@
 """GUI-only names and colors for typed Result component identities."""
 
+from ezqens.domain import DiagnosticSeverity
 from ezqens.fitting import ComponentIdentity
 from ezqens.gui.scientific_canvas import SCIENTIFIC_LORENTZIAN_COLORS
 from ezqens.workflow import ManualModelState, UnifiedResult
@@ -23,3 +24,9 @@ def lorentzian_slots(
 
 def series_color(slot: int) -> str:
     return SCIENTIFIC_LORENTZIAN_COLORS[slot % len(SCIENTIFIC_LORENTZIAN_COLORS)]
+
+
+def outcome_diagnostic_text(severity: DiagnosticSeverity, message: str) -> str:
+    """Distinguish informational notes without changing the outcome or message."""
+
+    return f"Info: {message}" if severity is DiagnosticSeverity.INFO else message
