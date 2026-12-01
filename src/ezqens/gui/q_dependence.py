@@ -27,7 +27,7 @@ from ezqens.fitting import (
     ParameterFamily,
     ParameterMetadata,
 )
-from ezqens.gui.result_presentation import series_color
+from ezqens.gui.result_presentation import outcome_diagnostic_text, series_color
 from ezqens.gui.scientific_canvas import (
     SCIENTIFIC_BACKGROUND_COLOR,
     SCIENTIFIC_ELASTIC_COLOR,
@@ -348,6 +348,11 @@ class ParameterViewer(QDialog):
                         else None
                     )
                     point = derived.points[group]
+                    outcome_notes = tuple(
+                        outcome_diagnostic_text(diagnostic.severity, diagnostic.message)
+                        for diagnostic in point.source_outcome.diagnostics
+                    )
+                    outcome_text = "".join(f"\n{message}" for message in outcome_notes)
                     status = self.statuses[group]
                     if (
                         (parameter is None if metadata is not None else item is None)
@@ -362,10 +367,7 @@ class ParameterViewer(QDialog):
                             reason += f" · {point.derivation_status.value}"
                         if point.source_outcome.error_message:
                             reason += f"\n{point.source_outcome.error_message}"
-                        reason += "".join(
-                            f"\n{diagnostic.message}"
-                            for diagnostic in point.source_outcome.diagnostics
-                        )
+                        reason += outcome_text
                         reason += "".join(f"\n{w.message}" for w in point.warnings)
                         if (
                             item is None
@@ -433,6 +435,7 @@ class ParameterViewer(QDialog):
                         f"\n{mark.value.replace('_', ' ')}" for mark in marks
                     )
                     text += "".join(f"\n{warning}" for warning in warnings)
+                    text += outcome_text
                     # Caps and hollow markers expose small available errors;
                     # no scientific error sizes or values are inflated.
                     axes.errorbar(

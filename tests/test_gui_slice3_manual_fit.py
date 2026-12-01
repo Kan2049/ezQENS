@@ -4567,7 +4567,7 @@ def test_fit_all_q_transfer_dialog_uses_active_metadata_and_atomic_ties(
     elastic_area = ParameterReference(ELASTIC_COMPONENT, ParameterFamily.AREA)
     offset = ParameterReference(BACKGROUND_COMPONENT, ParameterFamily.OFFSET)
     assert dialog.rows[elastic_area].bounds is not None
-    assert dialog.rows[elastic_area].bounds_value.text() == "[0, 2] counts·meV"
+    assert dialog.rows[elastic_area].bounds_value.text() == "0 – 2 counts·meV"
     assert dialog.rows[offset].fixed is not None
     assert dialog.rows[offset].fixed_value.text() == "-0.02 counts"
     fwhm = next(
@@ -4578,11 +4578,16 @@ def test_fit_all_q_transfer_dialog_uses_active_metadata_and_atomic_ties(
     assert dialog.rows[fwhm].parameter.text().endswith(" FWHM")
     assert dialog.rows[elastic_area].bounds_value.toolTip() == "counts·meV"
     assert dialog.rows[offset].fixed_value.toolTip() == "counts"
-    assert all(
-        row.bounds is None
-        for reference, row in dialog.rows.items()
-        if reference != elastic_area
-    )
+    assert dialog.rows[elastic_area].bounds.isChecked()
+    assert dialog.rows[offset].fixed.isChecked()
+    assert dialog.rows[offset].tie is None
+    for reference, row in dialog.rows.items():
+        if reference != elastic_area:
+            assert row.bounds_value.text() == "No limit"
+            assert not row.bounds.isChecked()
+        if reference != offset:
+            assert row.fixed_value.text() == "Free"
+            assert not row.fixed.isChecked()
 
     tie_checks = next(iter(dialog.tie_checkboxes.values()))
     assert len(tie_checks) == 3
@@ -4596,9 +4601,13 @@ def test_fit_all_q_transfer_dialog_uses_active_metadata_and_atomic_ties(
     assert not policy.bounds and not policy.fixed and not policy.ties
     dialog.transfer_all_button.click()
     policy = dialog.transfer_policy()
-    assert elastic_area in policy.bounds
-    assert offset in policy.fixed
-    assert len(policy.ties) == 1
+    active = active_transferable_constraints(model)
+    assert policy == MultiQConstraintTransferPolicy(
+        model,
+        bounds=frozenset(model.parameter_references()),
+        fixed=frozenset(model.parameter_references()),
+        ties=frozenset((*dialog.tie_checkboxes, *active.not_tied)),
+    )
     dialog.close()
 
 
@@ -4636,6 +4645,13 @@ def test_fit_all_q_tie_colors_reuse_manual_model_owned_order(
         ),
     )
     settings = QSettings(str(tmp_path / "tie-colors.ini"), QSettings.Format.IniFormat)
+    singleton_keys = (
+        "manual_fit/transfer/tie/L1.center",
+        "manual_fit/transfer/tie/L2.center",
+    )
+    if singleton:
+        for key in singleton_keys:
+            settings.setValue(key, True)
     dialog = FitAllQTransferDialog(
         model,
         metadata=_transfer_metadata(model),
@@ -4648,13 +4664,14 @@ def test_fit_all_q_tie_colors_reuse_manual_model_owned_order(
 
     if singleton:
         assert not colors
-        assert dialog.rows[first_center].tie is None
-        assert dialog.rows[second_center].tie is None
+        for reference in (first_center, second_center):
+            check = dialog.rows[reference].tie
+            assert check is not None
+            assert check.text() == "Not tied" and not check.isChecked()
         assert not dialog.transfer_policy().ties
         dialog.save_defaults()
-        assert not any(
-            key.startswith("manual_fit/transfer/tie/") for key in settings.allKeys()
-        )
+        assert set(settings.allKeys()) == set(singleton_keys)
+        assert all(settings.value(key) is True for key in singleton_keys)
     else:
         assert colors["tie-1"] == manual_tie_color(model, "tie-1") == "accent"
         assert colors["center-1"] == manual_tie_color(model, "center-1") == "amber"

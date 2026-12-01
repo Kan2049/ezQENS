@@ -36,6 +36,7 @@ from ezqens.fitting import (
     SpectralModelDefinition,
 )
 from ezqens.gui.icons import IconName, apply_disclosure_icon, load_icon
+from ezqens.gui.result_presentation import outcome_diagnostic_text
 from ezqens.gui.scientific_canvas import SCIENTIFIC_LORENTZIAN_COLORS
 from ezqens.workflow import (
     ManualComponentKind,
@@ -762,7 +763,10 @@ class ManualFitEditor(QFrame):
             ()
             if outcome is None
             else (
-                *(item.message for item in outcome.diagnostics),
+                *(
+                    outcome_diagnostic_text(item.severity, item.message)
+                    for item in outcome.diagnostics
+                ),
                 *((outcome.error_message,) if outcome.error_message else ()),
             )
         )
@@ -1443,6 +1447,12 @@ def manual_tie_color(model: ManualModelState, group_id: str) -> str:
 
     index = _tie_group_index(model, group_id) - 1
     return ("accent", "amber", "violet")[index % 3]
+
+
+def manual_tie_label(model: ManualModelState, group_id: str) -> str:
+    """Use the Manual editor's visible number for a named relationship."""
+
+    return f"Chain {_tie_group_index(model, group_id)}"
 
 
 def _shared_group_id(
