@@ -66,13 +66,12 @@ from ezqens.domain import (
 )
 from ezqens.gui.icons import IconName, load_icon
 from ezqens.gui.masking import (
-    AutoMaskState,
     create_auto_mask_state,
     mask_task_available,
     rebind_auto_mask_state,
 )
 from ezqens.gui.theme import DEFAULT_LAYOUT_TOKENS
-from ezqens.workflow import ResultSnapshot, SavedFitResult
+from ezqens.workflow import AutoMaskState, ResultSnapshot, SavedFitResult
 
 PROJECT_INDEX_ROLE = Qt.ItemDataRole.UserRole
 ITEM_KIND_ROLE = Qt.ItemDataRole.UserRole + 1

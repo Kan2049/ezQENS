@@ -12,10 +12,9 @@ The package remains under `src/ezqens`, uses typed Python, avoids global
 mutable state, and passes explicit immutable or validated values between
 layers.
 
-Milestones 1–6 implement only minimal typed in-memory domain objects needed for
-import through derived QENS results. Version 1.0 uses export as its durable output
-(§7). The final project-container format and extension are unresolved; the
-former `.qensfit` proposal is not a contract.
+Milestones 1–6 implement the typed in-memory domain objects needed for import
+through derived QENS results. Version 1.0 saves self-contained `.ezqens`
+Projects and keeps data and parameter export as the shareable output (§7).
 
 ## 2. Architectural principles
 
@@ -101,8 +100,8 @@ Dataclasses are appropriate for small immutable computational values. Pydantic
 or equivalent validated types are appropriate at import boundaries. During
 milestones 1–6, numerical arrays may be direct NumPy values held by typed
 in-memory objects; UUIDs, entity schema versions, hash-addressed registries,
-and migration machinery are not mandatory. No persistence schema is
-anticipated before a concrete v1.0 reproducibility workflow requires one.
+and migration machinery are not mandatory for the domain layer. The v1 Project
+file schema belongs to the workflow boundary described in §7.
 
 `Spectrum` contains only its scientific role, ordered group identity, immutable
 energy/intensity/uncertainty arrays, units, and invalid-value masks.
@@ -495,19 +494,19 @@ Manual refits remain separate result objects rather than mutating successful
 neighbors. Complete persistent history and migration semantics are not v1.0
 requirements.
 
-## 7. Reproducibility and future project-file format
+## 7. Reproducibility and Project files
 
-Version 1.0 has no project save or reopen. Data and parameter files are the
-durable output. Their short metadata header records software version, export
-time, input file names, Result name, units, and per-Q Q value, fit status and
+Data and parameter files are the shareable scientific output. Their short
+metadata header records software version, export time, input file names,
+Result name, units, and per-Q Q value, fit status and
 warnings. A used-in-fit column in the data export records the fitting mask.
 Methods and fit settings (bounds, Fixed state, ties) are not exported.
 
-Any later project-file design begins from stable scientific contracts and must
-choose its format and extension explicitly. The former `.qensfit` proposal is
-not permanent. If a container is introduced, its data-only security, redaction,
-integrity, size, path-safety, and atomic-write requirements are reviewed then;
-no current domain object or dependency exists solely to anticipate it.
+The GUI delegates Project save/open to `ezqens.workflow.persistence`. This
+application boundary retains object references and invokes existing core
+constructors and workflow issuers to restore validated state. It does not
+recompute fits or rewrite their fit-time inputs. The v1 archive is data-only,
+saved atomically, and has no schema migration.
 
 ## 8. Reporting and logging
 
@@ -547,8 +546,8 @@ preventing UI-specific reinterpretation.
 
 For milestones 1–6, minimal in-memory typed objects and simple traceability are
 sufficient. Before the v1.0 release gate, lightweight reproducibility, export,
-GUI delegation, and macOS/Windows packaging must be validated. Complete
-persistence is not a v1.0 acceptance criterion.
+minimal Project save/open, GUI delegation, and macOS/Windows packaging must be
+validated.
 
 ## 10. Assumptions and explicit non-goals
 
@@ -563,8 +562,8 @@ plugin execution, a public stable Python API, or a final GUI visual design.
 
 ## 11. Unresolved decisions and risks
 
-Unresolved engineering choices include later result types, any future
-persistence format and limits, worker process versus
+Unresolved engineering choices include later result types, extensions beyond
+the v1 Project format, worker process versus
 thread execution, stable report formats, and concrete raw HDF/NeXus schemas if
 raw reduction is ever added.
 

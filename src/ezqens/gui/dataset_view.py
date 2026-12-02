@@ -55,7 +55,6 @@ from ezqens.fitting import (
     ManualModelPreview,
     ModelEvaluation,
 )
-from ezqens.gui.masking import BoundaryCoordinates
 from ezqens.gui.q_editor import QAssignmentEditor
 from ezqens.gui.result_presentation import series_color
 from ezqens.gui.scientific_canvas import (
@@ -74,7 +73,11 @@ from ezqens.gui.workspace import (
     q_method_drag_indices_from_mime_data,
 )
 from ezqens.preprocessing import FittingSelection
-from ezqens.workflow import ManualComponentKind, ResultDisplayStatus
+from ezqens.workflow import (
+    BoundaryCoordinates,
+    ManualComponentKind,
+    ResultDisplayStatus,
+)
 
 type FitDisplayStatus = MultiQFitStatus | ResultDisplayStatus | None
 
