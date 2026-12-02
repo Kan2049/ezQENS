@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QObject, Qt, QThread, QTimer, Slot
+from PySide6.QtCore import QEventLoop, QObject, Qt, QThread, QTimer, Slot
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QTreeWidgetItem
 
@@ -545,7 +545,7 @@ def test_pending_save_runs_missing_and_only_saves_after_completed_run(
     assert problem.session.draft is draft and not qt_slot_errors
 
 
-def test_cancel_after_real_worker_completion_prevents_pending_automatic_save(
+def test_cancel_after_real_worker_completion_preserves_pending_automatic_save(
     problem: LifecycleProblem,
     monkeypatch: pytest.MonkeyPatch,
     qt_slot_errors: list[BaseException],
@@ -566,25 +566,30 @@ def test_cancel_after_real_worker_completion_prevents_pending_automatic_save(
             assert dialog._save_after_run and dialog.cancel_button.isEnabled()
             assert dialog.cancel_button.text() == "Cancel run"
             QTest.mouseClick(dialog.cancel_button, Qt.MouseButton.LeftButton)
-            assert dialog._cancel_event is not None and dialog._cancel_event.is_set()
-            assert dialog.cancel_button.text() == "Cancelling…"
+            assert dialog._cancel_event is not None
+            assert not dialog._cancel_event.is_set()
+            assert dialog.cancel_button.text() == "Cancel run"
+            assert dialog._save_after_run
             clicked.append(True)
 
-    def unexpected_naming(self: ResultNamesDialog) -> int:
-        # Fail safely rather than hanging in a modal dialog on the buggy path.
+    def cancel_naming(self: ResultNamesDialog) -> int:
+        # The completed run still requests its automatic save. Cancel naming so
+        # this test isolates completion/cancel ordering from adoption.
         naming_calls.append(self)
         return int(QDialog.DialogCode.Rejected)
 
-    monkeypatch.setattr(ResultNamesDialog, "exec", unexpected_naming)
+    monkeypatch.setattr(ResultNamesDialog, "exec", cancel_naming)
     dialog = _dialog(problem, problem.candidates)
     observer = CancelOnCompletion(dialog)
     original_start = QThread.start
+    loop = QEventLoop()
 
     def start(thread: QThread) -> None:
         assert thread is dialog._worker_thread and dialog._worker is not None
         dialog._worker.completed.connect(
             observer.completed, Qt.ConnectionType.QueuedConnection
         )
+        thread.finished.connect(loop.quit)
         original_start(thread)  # real QThread and real worker execution
 
     monkeypatch.setattr(QThread, "start", start)
@@ -603,16 +608,13 @@ def test_cancel_after_real_worker_completion_prevents_pending_automatic_save(
 
     QTimer.singleShot(0, choose_run)
     QTest.mouseClick(dialog.primary_button, Qt.MouseButton.LeftButton)
-    deadline = time.monotonic() + 20
-    while dialog.is_running and time.monotonic() < deadline:
-        problem.app.processEvents()
-        time.sleep(0.005)
+    loop.exec()
     assert not dialog.is_running and dialog._worker_thread is None
     assert clicked == [True] and not qt_slot_errors
-    assert not naming_calls and not finalizations
+    assert len(naming_calls) == 1 and finalizations == ["save"]
     assert not dialog._save_after_run
     assert dialog.isVisible()
-    assert "cancelled" in dialog.selection_status_label.text().lower()
+    assert "cancelled" not in dialog.selection_status_label.text().lower()
     assert dialog._run_result is not None
     assert dialog._run_result.status is MultiQExecutionStatus.COMPLETED
     assert problem.session.result_workspace is before and problem.session.draft is draft

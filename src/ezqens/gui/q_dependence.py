@@ -156,13 +156,20 @@ class ParameterViewer(QDialog):
         button.clicked.connect(self._panels_changed)
         button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         button.customContextMenuRequested.connect(
-            lambda position: self._toggle_menu(name).exec(button.mapToGlobal(position))
+            lambda position: self._show_toggle_menu(name, button, position)
         )
         self.panel_buttons[name] = button
         self.scales[name] = "linear"
         self.controls.insertWidget(self.controls.indexOf(self.add_button), button)
         self._populate_add_menu()
         self._draw()
+
+    def _show_toggle_menu(self, name: str, button: QWidget, position: QPoint) -> None:
+        menu = self._toggle_menu(name)
+        try:
+            menu.exec(button.mapToGlobal(position))
+        finally:
+            menu.deleteLater()
 
     def _toggle_menu(self, name: str) -> QMenu:
         menu = QMenu(self)
@@ -724,7 +731,11 @@ class ParameterViewer(QDialog):
                 ** 2
             ),
         )
-        self.build_context_menu(panel).exec(self.canvas.mapToGlobal(position))
+        menu = self.build_context_menu(panel)
+        try:
+            menu.exec(self.canvas.mapToGlobal(position))
+        finally:
+            menu.deleteLater()
 
     def set_scale(self, panel: str, scale: str) -> None:
         if scale not in {"linear", "log"}:

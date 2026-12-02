@@ -1389,9 +1389,12 @@ def test_mask_boundary_rejected_release_keeps_last_shown_value(
     assert draft is not None and not draft.can_undo and not draft.can_redo
     before = draft.selection
     assert draft.boundary_coordinates[0].right_energy == 1.0
-    view.canvas.draw()  # type: ignore[no-untyped-call]
     axes = view.spectrum_axes
     assert axes is not None
+    # Explicit user zoom keeps the rejected release inside the canvas. Mask
+    # handles no longer enlarge the measured-data extent for this gesture test.
+    axes.set_xlim(-2.2, 2.2)
+    view.canvas.draw()  # type: ignore[no-untyped-call]
     draw = Mock(wraps=view._draw)
     monkeypatch.setattr(view, "_draw", draw)
     requests = Mock()

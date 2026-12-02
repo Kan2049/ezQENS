@@ -980,6 +980,9 @@ def test_plot_context_menus_use_their_qt_canvas_as_the_full_hit_region(
     opened: list[tuple[str, QPoint]] = []
 
     class RecordingMenu:
+        def deleteLater(self) -> None:
+            pass
+
         def __init__(self, role: str) -> None:
             self.role = role
 

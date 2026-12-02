@@ -1350,7 +1350,10 @@ class WorkspaceSidebar(QWidget):
         menu = self._create_context_menu(item)
         if menu is None:
             return
-        menu.exec(self.tree.viewport().mapToGlobal(position))
+        try:
+            menu.exec(self.tree.viewport().mapToGlobal(position))
+        finally:
+            menu.deleteLater()
 
     def _create_context_menu(self, item: QTreeWidgetItem | None) -> QMenu | None:
         """Build the smallest context menu appropriate to a Workspace item."""
