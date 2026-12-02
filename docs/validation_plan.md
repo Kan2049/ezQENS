@@ -38,8 +38,8 @@ v1.0 non-goals are excluded. Temporal and spatial dynamics models are outside v1
 Early unit tests cover validators, units, Q mappings, masks, spectrum roles,
 parameter bounds, minimal processing traceability, formula constants, and
 result diagnostics. Tests are fast, deterministic, and do not read private
-data. Complex archive and migration tests are added only if a post-v1.0
-persistence design actually requires them.
+data. Section 9 specifies v1 Project format tests. Migration tests come only
+with a later format version.
 
 Required convention cases include:
 
@@ -539,31 +539,29 @@ For that later structure-driven workflow:
 - test invalid parameter and weak-discrimination warnings; and
 - verify comparison language does not claim a unique mechanism.
 
-## 9. Lightweight reproducibility and future persistence
+## 9. Lightweight reproducibility and Project persistence
 
-v1.0 has no project save or reopen. Verify that its durable data and parameter
-exports carry a short metadata header with software version, export time, input
+Verify that v1.0 shareable data and parameter exports carry a short
+metadata header with software version, export time, input
 file names, Result name, units, and per-Q Q value, fit status, and warnings.
 Verify the fitting mask in the data export's used-in-fit column and confirm
 that Methods and fit settings (bounds, Fixed state, ties) are not exported.
 
-The remaining validation is provisional post-v1.0 and begins only if a
-project-container design is approved. Its format and extension are unresolved;
-the former `.qensfit` proposal is not a contract.
+Round-trip synthetic Projects, including retired fittings, exact array
+contents, masks, fitting and Method state, shared object references, and all
+Result statuses. Compare derived quantities and exports across Open. A fit
+that is stale when saved stays stale after Open. Status comes only from
+comparing fit-time inputs with the active context by value, so a fit is
+current again only if those inputs are restored. An app version change alone
+must change neither loading nor fit
+status. Each Open must make a new Project identity.
 
-Round-trip tests compare scientific meaning, units, exact masks, IDs,
-provenance, configurations, diagnostics, warnings, exclusions, and array hashes
-before and after reload. Include incomplete/failed fits and manual-refit
-history.
-
-Security tests reject traversal paths, links, duplicate entries, unsupported
-versions, oversized archives, altered hashes, object/pickle arrays, invalid
-JSON, dangling references, and inconsistent units. Simulate interrupted writes
-to ensure the prior project is not corrupted.
-
-Each supported schema migration has immutable before/after fixtures and tests
-for idempotent current-version loading. Source files are never migrated in
-place.
+Open the checked-in synthetic v1 fixture without refitting. Reject unknown
+formats or versions, invalid manifest keys or field types, extra or missing
+members, disallowed arrays, invalid object references, incorrect record field
+types, invalid constructor values, and truncated archives. Simulate a
+failed atomic save and verify that neither a partial replacement nor a temp
+file remains.
 
 ## 10. Cross-platform and packaging matrix
 
@@ -678,14 +676,16 @@ active-context-bound anchor `FitResult` enters the executor.
 
 Gates A–D plus guided GUI delegation to the core, durable data and parameter
 exports meeting §9, user/scientific documentation, representative external-user
-validation, and supported macOS/Windows packages. Project save/reopen and
-dynamics models are not v1.0 gates.
+validation, minimal Project save/open, and supported macOS/Windows packages.
+Dynamics models are not a v1.0 gate.
 
 ### Gate F: later capabilities — provisional
 
 Any post-v1.0 dynamics analysis requires approved equations and independent
-references. Any later project container requires an approved format plus safe
-round-trip, migration where necessary, privacy, integrity, and security tests.
+references.
+Any later Project file format version requires owner approval, must keep
+opening v1 files, and needs migration where necessary plus privacy and
+security tests.
 
 ## 13. Assumptions and explicit non-goals
 
@@ -702,8 +702,8 @@ candidate-motion comparison, or GPU acceleration.
 Unresolved items include detailed general parser grammar, explicit-list comment
 policy, future edge-padding refinements, convolution grid
 details, fit-quality thresholds, Auto information-criterion weighting/decision
-rules, and supported Windows versions. Post-v1.0 motion equations and
-persistence format also remain unresolved. Q-bin edge/midpoint and DAVE
+rules, supported Windows versions, and post-v1.0 motion equations.
+Q-bin edge/midpoint and DAVE
 four-value semantics, invalid-sigma handling, and padding-v2 are approved.
 
 Risks include circular tests, overfitting tolerances to one benchmark,

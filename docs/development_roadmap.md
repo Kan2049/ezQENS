@@ -506,8 +506,8 @@ existing historical Result. Re-running an edited or reused Method produces a
 new Result rather than rewriting the scientific meaning of an older Result.
 
 Current workflow state distinguishes editable Methods, Current Results, and
-saved in-memory Result snapshots. Durable project persistence remains future
-work.
+saved in-memory Result snapshots. The v1 Project file preserves this workflow
+state; GUI save/open wiring is a separate step.
 
 ### 8.3 Method contents and application semantics
 
@@ -696,8 +696,8 @@ fitting through their own core-owned model relationships. Such global fitting
 is a separate later capability and must not be simulated by GUI-side parameter
 ties or by silently changing the semantics of Milestone-6 batch fitting.
 
-In-memory workflow state is final for v1.0. Durable project save and reopen are
-post-v1.0 work (§13).
+Version 1.0 saves and reopens the in-memory workflow state in one self-contained
+`.ezqens` Project document.
 
 ### Scientific visualization
 
@@ -721,8 +721,9 @@ Required release capabilities are:
 
 * a guided, responsive desktop GUI that delegates all science to the same
   GUI-independent Python core;
-* data and parameter export as the durable output; v1.0 has no project save or
-  reopen. Files carry a short metadata header with software version, export
+* minimal Project save/open, using one self-contained file per Project;
+* data and parameter export as the shareable output. Files carry a short
+  metadata header with software version, export
   time, input file names, Result name, units, and per-Q Q value, fit status,
   and warnings. The data export records the fitting mask in a used-in-fit
   column. Methods and fit settings (bounds, Fixed state, ties) are not exported;
@@ -733,8 +734,8 @@ Required release capabilities are:
   available, without instrument-specific core assumptions.
 
 Detailed GUI, export, and packaging work is refined as it becomes active.
-Project persistence, raw-data reduction, automatic molecular interpretation,
-and dynamics models are outside v1.0.
+Raw-data reduction, automatic molecular interpretation, and dynamics models
+are outside v1.0.
 
 ---
 
@@ -868,7 +869,6 @@ Possible later product work includes:
 
 * richer scientific plotting;
 * publication-oriented export;
-* durable project save and reopen;
 * independent Method creation/editing without loaded data;
 * reusable Method libraries;
 * richer Method-application workflows across Groups and related datasets;
@@ -878,10 +878,8 @@ Possible later product work includes:
 These capabilities consume the validated scientific core rather than redefine
 scientific behavior.
 
-The final project-container format and extension remain unresolved. Container,
-migration, security, and long-term persistence architecture are designed only
-when those capabilities become active; the former `.qensfit` proposal is not a
-permanent contract.
+The v1 Project file is specified in [data model §5.2](data_model.md#52-project-file-v1).
+Migration and broader persistence work are considered with later format versions.
 
 They are not current scientific-core requirements.
 

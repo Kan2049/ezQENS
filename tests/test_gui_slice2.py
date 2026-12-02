@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 from ezqens.domain import QBins, ReducedDataset, Spectrum, SpectrumRole
 from ezqens.gui import MainWindow, create_application
 from ezqens.gui import masking as masking_module
-from ezqens.gui.masking import AutoMaskState, MaskTaskDraft, create_auto_mask_state
+from ezqens.gui.masking import MaskTaskDraft, create_auto_mask_state
 from ezqens.gui.q_editor import (
     EXPLICIT_VALUES,
     Q_CENTER,
@@ -39,6 +39,7 @@ from ezqens.gui.units_editor import SourceUnitsDialog
 from ezqens.gui.workspace import DatasetAnalysisState, dataset_analysis_state
 from ezqens.io import parse_dave_q_bins
 from ezqens.preprocessing import BoundarySide, FittingSelection
+from ezqens.workflow import AutoMaskState
 
 Q_FIXTURES = Path(__file__).parent / "fixtures" / "q_bins"
 REDUCED_FIXTURES = Path(__file__).parent / "fixtures" / "reduced_data"

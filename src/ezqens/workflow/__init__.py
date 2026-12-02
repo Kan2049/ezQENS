@@ -61,6 +61,7 @@ from ezqens.workflow.manual_state import (
     ManualParameterTieState,
     materialize_manual_model,
 )
+from ezqens.workflow.masking import AutoMaskState, BoundaryCoordinates
 from ezqens.workflow.multi_q import (
     AppliedFittingMethod,
     AutoFitCandidateBranchResult,
@@ -112,6 +113,17 @@ from ezqens.workflow.multi_q import (
     unsaved_result_items,
     update_working_draft,
 )
+from ezqens.workflow.persistence import (
+    PROJECT_SUFFIX,
+    DocumentDataset,
+    DocumentFitting,
+    DocumentPreservedSource,
+    DocumentQMethod,
+    ProjectDocument,
+    ProjectFileError,
+    open_project,
+    save_project,
+)
 from ezqens.workflow.project import (
     CommittedFittingSelection,
     ManualFitContext,
@@ -148,6 +160,17 @@ from ezqens.workflow.results import (
 )
 
 __all__ = [
+    "PROJECT_SUFFIX",
+    "AutoMaskState",
+    "BoundaryCoordinates",
+    "DocumentDataset",
+    "DocumentFitting",
+    "DocumentPreservedSource",
+    "DocumentQMethod",
+    "ProjectDocument",
+    "ProjectFileError",
+    "open_project",
+    "save_project",
     "export_data",
     "export_parameters",
     "ActiveTieConstraint",

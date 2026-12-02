@@ -4,8 +4,8 @@
 
 This document defines the small current scientific boundary and the minimum
 near-term values needed for the v1.0 reduced-data workflow. It does not
-prescribe production classes for post-v1.0 workflows or a future persistence
-container.
+prescribe production classes for post-v1.0 workflows. Section 5.2 specifies
+the v1 Project file.
 
 The design rule is to preserve scientific invariants while deriving state that
 can be calculated reliably. General abstractions are introduced only after at
@@ -821,9 +821,9 @@ Changed Q assignment, measured inputs, selection, or Resolution do not prevent
 loading: evidence remains, retained working states are installed, and affected
 Qs show needs-fit and have no available derived values. The same value-based
 per-Q validity rule applies to every active copy, including restored modified
-work. Execution-time/adoption context guards remain strict and separate. This
-lifecycle is in-memory only, not durable project persistence; GUI prompts,
-naming and default-view preferences remain application concerns.
+work. Execution-time/adoption context guards remain strict and separate. The
+Project file preserves this lifecycle state; GUI prompts, naming and
+default-view preferences remain application concerns.
 
 ### 4.7 Later dynamics values — provisional
 
@@ -838,19 +838,10 @@ Automatic model inference from molecular coordinates, symmetry, or structures
 is a substantially later and separate capability. It does not shape current
 derived-result values.
 
-## 5. Lightweight v1.0 reproducibility and future persistence
+## 5. Lightweight v1.0 reproducibility
 
-Version 1.0 uses the data and parameter exports below as its durable output.
-It does not save or reopen projects, or export Methods and fit settings
-(bounds, Fixed state, ties).
-
-A complex project container is not a v1.0 requirement. The former `.qensfit`
-proposal is not a permanent format or extension. Any post-v1.0 persistence
-design begins from then-stable scientific values and addresses data-only
-security, identifiers, schemas, hashes, migration, archive layout, redaction,
-and atomic writes only if the selected format requires them. No UUID, hash
-registry, entity migration, append-only history, archive object, or persistence
-dependency is added merely to anticipate that work.
+Version 1.0 saves one self-contained Project file. Data and parameter exports
+are the shareable output and do not export Methods or fit settings.
 
 ### 5.1 v1.0 data and parameter files
 
@@ -924,6 +915,49 @@ missing from the data file is not evidence that the qualification is absent.
   `derive_result_in_context`. Notes retain available failure/blocked and
   staleness reasons or derived qualifications, without attempting a refit.
 
+### 5.2 Project file v1
+
+One `.ezqens` file contains one Project. The ZIP_DEFLATED members, in write
+order, are `manifest.json`, `document.json`, and `arrays/<n>.npy`. The
+manifest identifies `ezqens-project`, integer format version 1, the writing
+app's version and the UTC save time. The document is an object table: typed
+records and containers are referenced by index so shared objects, such as a
+draft and a Result's fitted model, stay shared. NPY members deduplicate equal
+array dtype, shape and bytes, and never contain pickled objects.
+
+Open validates the manifest and checks the type of every stored record field
+before construction. Save applies the same field-type checks before writing.
+
+The file embeds the measured datasets, display names and sidebar order,
+applied Resolution associations, committed fitting selections, committed
+AutoMask state, Q assignments and Q Methods, working and saved Methods,
+saved Results with their draft baselines and modified copies, and the active
+and untitled items. Preserved source datasets are embedded as well. Source
+paths record provenance and are not read on Open. Both Project names are
+retained, including when display and workflow names differ.
+
+A retained fitting session also stores whether editing was retired. Its
+unchanged template draft and workspace are kept even after a role or
+Group-count change; Open does not revive editing. AutoFit candidates,
+previews, notices, running fits, open Mask task drafts, pending Manual
+interactions, view state and app preferences are not saved.
+
+Open assigns a fresh Project id throughout the reconstructed document and
+retains Dataset ids. Workflow issuers restore issued Result records. Fit-time
+inputs in `FitContextBinding` are restored without rebinding; the existing
+per-Q evidence check determines status against the active context. A stale
+Result still opens and displays Needs fit where applicable. A different app
+version alone never invalidates a Result. Unknown file formats or versions
+are rejected, without migration or partial restore.
+
+The opening app recomputes invalid and fitting masks from stored data and
+selections. Before changing mask derivation, a later version must compare each
+fit's stored points against the active retained points per Q, so older files
+show Needs fit rather than incorrectly appearing current.
+
+Any later change to the stored records bumps `format_version`. Later versions
+keep opening v1 files; the checked-in v1 fixture is never regenerated.
+
 ## 6. Relationship summary
 
 ```text
@@ -971,8 +1005,8 @@ molecular/structure input -> automatic candidate inference
 ## 8. Explicit non-goals and unresolved decisions
 
 This model does not define raw reduction, HDF/NeXus schemas, Mantid or
-instrument protocols, plugin systems, generic reduction factories, GUI state,
-or current persistence classes.
+instrument protocols, plugin systems, generic reduction factories, or GUI
+view state.
 
 Still unresolved are detailed general DAVE grammar, explicit-list comment
 syntax, any

@@ -83,8 +83,8 @@ A user must be able to:
 11. Calculate relaxation times.
 12. Calculate experimental EISF.
 13. Inspect diagnostics, warnings, residuals, and failure states.
-14. Export data and parameters as the durable scientific output. v1.0 does not
-    save or reopen projects.
+14. Save and reopen a Project in one self-contained `.ezqens` file. Export data
+    and parameters as the shareable scientific output.
 15. Inspect the export metadata and the data export's used-in-fit column.
 
 Within the open session, each stage must preserve sufficient provenance to
@@ -441,10 +441,12 @@ v1.0.
 
 ## 9. Reproducibility, export, visualization, and GUI requirements
 
-Version 1.0 has no project save or reopen. Data and parameter exports are its
-durable output. Both carry a short metadata header with software version,
-export time, input file names, Result name, units, and per-Q Q value, fit status,
-and warnings. The data export records the fitting mask in a used-in-fit column.
+Version 1.0 saves one self-contained file per Project. Reopening restores the
+saved analysis without locating the original input files. Data and parameter
+exports remain the shareable output. Both carry a short metadata header with
+software version, export time, input file names, Result name, units, and per-Q
+Q value, fit status, and warnings. The data export records the fitting mask in
+a used-in-fit column.
 Methods and fit settings (bounds, Fixed state, ties) are not exported in v1.0.
 
 Reusable Methods are logically independent from the concrete data on which they
@@ -497,9 +499,9 @@ Discard / Cancel and cannot be saved as fit evidence. Dataset/Project removal
 collects unsaved Results and unfitted edits in one Save All / Discard / Cancel
 dialog. Save All overwrites modified saved entries and names untitled fitted
 items together; cancelling naming cancels closure. Unfitted untitled setups are
-listed as discarded. Quit also warns for clean saved Results: there is no disk
-project persistence yet, so all Results are lost on quit. Dataset removal does
-not delete source files and explicitly warns that its Results are discarded.
+listed as discarded. Until the GUI exposes Project save/open, Quit warns even
+for clean saved Results because they are lost when the app closes. Dataset
+removal does not delete source files and warns that its Results are discarded.
 
 The Parameter Viewer action beside Manual Fit / AutoFit opens or raises one
 owned, non-modal `Parameter Viewer — <Dataset> · <Result | Untitled>` window.
@@ -593,11 +595,9 @@ the first free suffix ` (1)`, ` (2)`, etc.; user names must be non-empty but nee
 not be unique. There is no Save As action in this dialog. Recommendation and
 scientific semantics and Method Save behavior remain unchanged.
 
-The former `.qensfit` project-container proposal is not a permanent contract.
-The final container format and extension remain unresolved until persistence
-work is actually designed. Heavy persistence, migration, security, and archive
-architecture are provisional post-v1.0 work and must not delay scientific or
-release validation.
+Version 1.0 uses one self-contained `.ezqens` file per Project, as specified
+in [data model §5.2](data_model.md#52-project-file-v1). Migration machinery
+is post-v1.0 work.
 
 Scientific export is a first-class evolving boundary. v1.0 exports data, fit
 curves and residuals, fitted parameters, and experimental derived quantities.
@@ -693,8 +693,9 @@ Version 1.0 is acceptable when:
 * linewidth/EISF conventions are explicit in UI, tables, plots,
   reproducibility records, and exports;
 * sequential batch fits remain independent per Q;
+* one self-contained Project file can be saved and reopened;
 * data and parameter exports preserve the metadata and used-in-fit information
-  specified in §9 without project save/reopen or export of Methods and fit settings;
+  specified in §9 without exporting Methods and fit settings;
 * private-data rules are enforced by design and test;
 * the scientific validation plan passes on macOS Apple Silicon and supported
   Windows targets; and
@@ -712,7 +713,6 @@ Version 1.0 is acceptable when:
 * Exact supported uncertainty-propagation and fallback policy for derived QENS
   quantities when covariance is unavailable or incomplete.
 * Final public packaging, licensing, and Windows installer technology.
-* Final project-container format and extension, if a container is later needed.
 * Post-v1.0 molecular/motion-model equations and parameterizations.
 
 ## 14. Risks and milestone dependencies
