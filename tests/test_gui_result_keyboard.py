@@ -170,8 +170,12 @@ def test_object_keys_use_existing_removal_confirmation(
     QApplication.processEvents()
     assert tree.hasFocus() and tree.selectedItems() == [row]
     before = session.result_workspace
-    title = "Delete Project" if kind == "project" else "Remove from Project"
-    accept = "Delete Project" if kind == "project" else "Remove"
+    title = (
+        f"Do you want to save the changes to “{project.name}”?"
+        if kind == "project"
+        else "Remove from Project"
+    )
+    accept = "Don't Save" if kind == "project" else "Remove"
     messages = _respond((title, "Cancel" if cancel else accept))
     QTest.keyClick(tree, key)
     assert messages
@@ -213,13 +217,23 @@ def test_object_keys_preserve_unsaved_result_close_prompt(
     tree.setCurrentItem(row)
     tree.setFocus()
     QApplication.processEvents()
-    title = "Delete Project" if kind == "project" else "Remove from Project"
-    accept = "Delete Project" if kind == "project" else "Remove"
-    messages = _respond(
-        (title, accept), ("Close Results", "Cancel" if cancel else "Discard")
+    title = (
+        f"Do you want to save the changes to “{project.name}”?"
+        if kind == "project"
+        else "Remove from Project"
     )
+    accept = "Don't Save" if kind == "project" else "Remove"
+    if kind == "project":
+        messages = _respond((title, "Cancel" if cancel else accept))
+    else:
+        messages = _respond(
+            (title, accept), ("Close Results", "Cancel" if cancel else "Discard")
+        )
     QTest.keyClick(tree, key)
-    assert any("unfitted edits" in text for text in messages)
+    assert any(
+        ("changes will be lost" if kind == "project" else "unfitted edits") in text
+        for text in messages
+    )
     if cancel:
         assert project in window.workspace.projects and sample in project.datasets
         assert session.result_workspace is before and session.draft is draft

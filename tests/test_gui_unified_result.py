@@ -6,6 +6,7 @@ import time
 from collections.abc import Iterator
 from dataclasses import replace
 from threading import Event
+from types import MethodType
 
 import pytest
 from PySide6.QtCore import Qt, QTimer
@@ -21,6 +22,7 @@ from test_gui_autofit_result_lifecycle import (
 )
 
 from ezqens.domain import DiagnosticSeverity, QBins, SpectrumRole
+from ezqens.gui import MainWindow
 from ezqens.gui.auto_fit import ResultNamesDialog
 from ezqens.gui.manual_fit import ManualFitLifecycle
 from ezqens.gui.workspace import (
@@ -41,6 +43,8 @@ from ezqens.workflow import (
     set_best_saved_result,
     set_current_result,
 )
+
+_REAL_QUIT = MainWindow._resolve_quit
 
 
 @pytest.fixture
@@ -282,9 +286,8 @@ def test_close_save_all_naming_is_transactional(
     before = state.session.result_workspace
     names: str | tuple[str, ...] = "Cancel" if cancel_names else ("New",)
     messages = _respond(("Close Results", "Save All"), ("Save Results As", names))
-    result = state.window._resolve_result_close((state.session,), quitting=True)
+    result = state.window._resolve_result_close((state.session,))
     assert result is not cancel_names
-    assert any("All Results" in message for message in messages)
     assert any("Saved · unfitted edits" in message for message in messages)
     if cancel_names:
         assert state.session.result_workspace is before
@@ -299,20 +302,22 @@ def test_close_save_all_naming_is_transactional(
         )
 
 
-def test_clean_saved_result_still_requires_quit_warning(
+def test_saved_result_in_unsaved_project_requires_quit_decision(
     state: LifecycleProblem,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _seed_single(state, "Saved")
-    messages = _respond(("Close Results", "Cancel"))
-    assert not state.window.close()
-    assert state.window.isVisible()
-    assert any(
-        "discarded on quit. Use Export to keep data, fits and parameters as files."
-        in text
-        for text in messages
-    )
-    _respond(("Close Results", "Discard"))
-    assert state.window.close()
+    title = f"Do you want to save the changes to “{state.project.name}”?"
+    with monkeypatch.context() as context:
+        context.setattr(
+            state.window, "_resolve_quit", MethodType(_REAL_QUIT, state.window)
+        )
+        messages = _respond((title, "Cancel"))
+        assert not state.window.close()
+        assert state.window.isVisible()
+        assert any("Your changes will be lost" in text for text in messages)
+        _respond((title, "Don't Save"))
+        assert state.window.close()
 
 
 def test_manual_run_replaces_only_active_q_and_failure_retains_result(
@@ -495,7 +500,7 @@ def test_equal_scientific_context_replacement_keeps_core_current_status(
     assert state.window.dataset_view._manual_fit_result is result
 
 
-def test_project_close_collects_sessions_and_saves_all_with_real_dialogs(
+def test_result_close_collects_sessions_and_saves_all_with_real_dialogs(
     state: LifecycleProblem,
 ) -> None:
     from test_gui_slice3_manual_fit import (
@@ -543,14 +548,13 @@ def test_project_close_collects_sessions_and_saves_all_with_real_dialogs(
     )
     original = second_session.result_workspace
     messages = _respond(("Close Results", "Save All"), ("Save Results As", "Cancel"))
-    assert not window.remove_project(project, confirmed=True)
+    assert not window._resolve_result_close((first_session, second_session))
     assert second_session.result_workspace is original
     assert any("Untitled" in message and "Named" in message for message in messages)
     _respond(("Close Results", "Save All"), ("Save Results As", ("First saved",)))
-    assert window.remove_project(project, confirmed=True)
+    assert window._resolve_result_close((first_session, second_session))
     assert first_session.result_workspace.saved_results[0].name == "First saved"
     assert second_session.result_workspace.saved_results[0].modified_copy is None
-    assert not window._manual_sessions
     window.close()
 
 
@@ -584,7 +588,13 @@ def test_quit_cancel_after_worker_shutdown_restores_interaction(
         state.session, fit, MultiQConstraintTransferPolicy(model)
     )
     assert started.wait(timeout=2)
-    _respond(("Close Results", "Cancel"), wait=True)
+    monkeypatch.setattr(
+        state.window, "_resolve_quit", MethodType(_REAL_QUIT, state.window)
+    )
+    _respond(
+        (f"Do you want to save the changes to “{state.project.name}”?", "Cancel"),
+        wait=True,
+    )
     state.window.close()
     assert cancelled.wait(timeout=2)
     finish_release.set()

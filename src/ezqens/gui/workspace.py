@@ -16,6 +16,7 @@ from PySide6.QtCore import (
     QPersistentModelIndex,
     QPoint,
     QRect,
+    QSignalBlocker,
     QSize,
     Qt,
     Signal,
@@ -568,6 +569,7 @@ class WorkspaceSidebar(QWidget):
     export_requested = Signal()
     export_rows_requested = Signal(object, object, object, bool)
     dataset_analysis_changed = Signal()
+    q_methods_changed = Signal()
     dataset_open_requested = Signal(object, object)
     saved_result_open_requested = Signal(object, object, object)
     saved_result_delete_requested = Signal(object, object, object)
@@ -597,6 +599,7 @@ class WorkspaceSidebar(QWidget):
         self.setObjectName("workspaceSidebar")
         self.setMinimumWidth(180)
         self.setMaximumWidth(420)
+        self._can_close_project: Callable[[ProjectState], bool] = lambda _project: True
         self._projects: list[ProjectState] = []
         self._project_items: list[QTreeWidgetItem] = []
         self._data_items: list[QTreeWidgetItem] = []
@@ -763,6 +766,14 @@ class WorkspaceSidebar(QWidget):
         ordinal = len(self._projects) + 1
         name = "Untitled Project" if ordinal == 1 else f"Untitled Project {ordinal}"
         project = ProjectState(name=name)
+        self.add_project(project)
+        self.project_created.emit(project)
+        return project
+
+    def add_project(self, project: ProjectState) -> None:
+        """Publish a Project and its existing rows without importing anything."""
+
+        ordinal = len(self._projects) + 1
         self._projects.append(project)
 
         project_item = QTreeWidgetItem([project.name, ""])
@@ -780,15 +791,31 @@ class WorkspaceSidebar(QWidget):
         self._data_items.append(data_item)
         self._methods_items.append(methods_item)
         self.tree.addTopLevelItem(project_item)
-        project_item.setFirstColumnSpanned(True)
+        project_item.setToolTip(0, "Not saved")
         data_item.setFirstColumnSpanned(True)
         methods_item.setFirstColumnSpanned(True)
         project_item.setExpanded(True)
         data_item.setExpanded(True)
-        self.tree.setCurrentItem(project_item)
+        self._rebuild_dataset_items(ordinal - 1)
+        self._rebuild_method_items(ordinal - 1)
+        self.select_project(project)
         self._update_command_affordance()
-        self.project_created.emit(project)
-        return project
+
+    def select_project(self, project: ProjectState) -> None:
+        self.tree.setCurrentItem(self._project_items[self._project_index(project)])
+
+    def set_project_file_state(
+        self, project: ProjectState, path: Path | None, modified: bool
+    ) -> None:
+        item = self._project_items[self._project_index(project)]
+        item.setText(1, "●" if modified else "")
+        item.setToolTip(0, "Not saved" if path is None else str(path))
+        item.setToolTip(1, "Unsaved changes" if modified else "")
+
+    def set_project_close_resolver(
+        self, can_close: Callable[[ProjectState], bool]
+    ) -> None:
+        self._can_close_project = can_close
 
     def add_dataset(
         self,
@@ -886,6 +913,7 @@ class WorkspaceSidebar(QWidget):
         )
         project.q_methods.append(method)
         self._rebuild_method_items(project_index)
+        self.q_methods_changed.emit()
         return method
 
     def remove_project(self, project: ProjectState) -> None:
@@ -896,11 +924,14 @@ class WorkspaceSidebar(QWidget):
         self._project_items.pop(project_index)
         self._data_items.pop(project_index)
         self._methods_items.pop(project_index)
+        blocker = QSignalBlocker(self.tree)
         self.tree.takeTopLevelItem(project_index)
         if self._active_project is project:
             self._active_project = None
             self._active_dataset = None
         self._update_project_indices()
+        del blocker
+        self.project_selected.emit(self.current_project)
         self._update_command_affordance()
 
     def remove_dataset(self, project: ProjectState, dataset: DatasetState) -> None:
@@ -929,6 +960,7 @@ class WorkspaceSidebar(QWidget):
             ) from error
         project.q_methods.pop(method_index)
         self._rebuild_method_items(self._project_index(project))
+        self.q_methods_changed.emit()
 
     def clear_active_dataset(self) -> None:
         """Clear the explicit Open/View marker independently of tree selection."""
@@ -1313,11 +1345,7 @@ class WorkspaceSidebar(QWidget):
         current: QTreeWidgetItem | None,
         _previous: QTreeWidgetItem | None,
     ) -> None:
-        if current is None:
-            return
-        project_index = current.data(0, PROJECT_INDEX_ROLE)
-        if isinstance(project_index, int):
-            self.project_selected.emit(self._projects[project_index])
+        self.project_selected.emit(self._project_for_item(current))
 
     def _on_item_clicked(
         self, item: QTreeWidgetItem, _column: int, *, fresh: bool = False
@@ -1373,8 +1401,9 @@ class WorkspaceSidebar(QWidget):
             menu = QMenu(self)
             action = menu.addAction("Rename")
             action.triggered.connect(lambda: self._prompt_project_rename(project))
-            delete_action = menu.addAction("Delete Project")
-            delete_action.triggered.connect(
+            close_action = menu.addAction("Close Project")
+            close_action.setEnabled(self._can_close_project(project))
+            close_action.triggered.connect(
                 lambda: self._request_item_removal(item),
             )
             return menu

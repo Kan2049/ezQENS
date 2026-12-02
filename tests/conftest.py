@@ -31,22 +31,14 @@ def qt_slot_errors(monkeypatch: pytest.MonkeyPatch) -> list[BaseException]:
 
 @contextmanager
 def _noninteractive_window_close() -> Iterator[None]:
-    from ezqens.gui.main_window import MainWindow, ManualFitSession
+    from ezqens.gui.main_window import MainWindow
 
-    original = MainWindow._resolve_result_close
-
-    def resolve(
-        self: MainWindow,
-        sessions: tuple[ManualFitSession, ...],
-        *,
-        quitting: bool = False,
-    ) -> bool:
-        if quitting:
-            return True
-        return original(self, sessions, quitting=quitting)
+    def close_without_prompts(self: MainWindow) -> bool:
+        self._flush_project_run_events()
+        return True
 
     with pytest.MonkeyPatch.context() as teardown_patch:
-        teardown_patch.setattr(MainWindow, "_resolve_result_close", resolve)
+        teardown_patch.setattr(MainWindow, "_resolve_quit", close_without_prompts)
         yield
 
 
@@ -128,7 +120,8 @@ def gui_module_widgets(request: pytest.FixtureRequest) -> Iterator[Counter[str] 
     report = (
         Counter[str]() if os.environ.get("EZQENS_TEST_WIDGET_LEAKS") == "1" else None
     )
-    yield report
+    with _noninteractive_window_close():
+        yield report
     app = _application()
     if app is None:
         return
@@ -164,16 +157,10 @@ def legacy_window_teardown(
         yield
         return
     before = _top_level_widgets()
-    # Unified Result tests exercise the real quit prompt during their test body.
-    legacy_close = module != "test_gui_unified_result"
-    if legacy_close:
-        with _noninteractive_window_close():
-            yield
-    else:
-        yield
+    yield
     app = _application()
     if app is not None:
-        survivors = _dispose_new_widgets(app, before, legacy_close=legacy_close)
+        survivors = _dispose_new_widgets(app, before, legacy_close=True)
         if gui_module_widgets is not None:
             gui_module_widgets.update(survivors)
 

@@ -2333,7 +2333,7 @@ def test_workspace_method_and_project_removal_are_in_memory_only(
     assert window.remove_q_method(project, method, confirmed=True)
     assert source_path.exists()
     assert project.q_methods == []
-    assert window.remove_project(project, confirmed=True)
+    assert window.remove_project(project)
     assert source_path.exists()
     assert window.workspace.projects == ()
     window.close()

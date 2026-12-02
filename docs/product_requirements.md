@@ -495,13 +495,50 @@ editing.
 
 Replacing/retiring untitled fitted work requires Save / Discard / Cancel; Save
 requires a non-empty name before continuing. Untitled edits without a fit require
-Discard / Cancel and cannot be saved as fit evidence. Dataset/Project removal
-collects unsaved Results and unfitted edits in one Save All / Discard / Cancel
-dialog. Save All overwrites modified saved entries and names untitled fitted
-items together; cancelling naming cancels closure. Unfitted untitled setups are
-listed as discarded. Until the GUI exposes Project save/open, Quit warns even
-for clean saved Results because they are lost when the app closes. Dataset
-removal does not delete source files and warns that its Results are discarded.
+Discard / Cancel and cannot be saved as fit evidence. Dataset removal collects
+unsaved Results and unfitted edits in a Save All / Discard / Cancel dialog.
+Save All updates modified saved entries and names untitled fitted items
+together. Cancelling naming cancels removal. Unfitted untitled setups are
+listed as discarded. Dataset removal leaves the source files in place.
+
+The File menu offers New Project (Cmd+N on macOS), Open Project…, Open Recent,
+Close Project, Save Project, Save Project As…, Import Data…, Export…, and Quit,
+in that order. Open, Save, and Save As use the platform shortcuts. Close and
+both Save commands act on the Project selected in Workspace. Save opens the
+Save As panel for an untitled Project. A Project name stays the same when the
+file is saved under a different name. The last folder and up to ten recent
+Project paths are application preferences. Opening an already open path
+selects its Project. Distinct paths may have the same display name. Opening a
+Project selects its row without opening a dataset.
+
+A Project row shows a dot in its second column when its document content differs
+from its last saved or opened state. Its tooltip shows the file path or
+“Not saved”. The window's modified indicator reflects all open Projects.
+A new empty Project starts clean. Save during a fit writes the committed
+document state after delivering any queued run events. A subsequent fit
+completion can modify the Project again.
+
+Close Project removes the Project from Workspace and leaves both its Project
+file and source files in place. It is unavailable while that Project owns a
+running fit. Close Project and Quit resolve an unapplied Mask task first. Then
+each modified Project prompts for Save, Don't Save, or Cancel. Quit prompts in
+sidebar order. Cancel, including cancelling a Save As panel, leaves the app
+open. Earlier successful saves still apply. Clean Projects close without a
+prompt. A direct Save or Save As with unapplied Mask edits offers Save Mask
+and Project, Save Project Only, or Cancel. Save Project Only keeps the Mask
+task open and writes the last committed Mask.
+
+One self-contained .ezqens file stores both Project names (display and
+workflow), the full workflow and measured datasets, sidebar metadata and order,
+committed Masks, Q Methods, preserved Q sources, and fitting sessions with their
+drafts, saved Results, and Untitled Current. A pristine Manual Fit session
+created by opening the editor is kept in memory and enters the Project file
+once edited. Loaded and retired sessions are saved, and retired sessions
+reopen with editing still retired. Source paths record provenance.
+Group selection, display scales, expansion and zoom reset on Open. Active fits,
+AutoFit previews, open Mask drafts, pending Manual interactions, execution
+indicators and application preferences stay outside the file.
+
 
 The Parameter Viewer action beside Manual Fit / AutoFit opens or raises one
 owned, non-modal `Parameter Viewer — <Dataset> · <Result | Untitled>` window.
