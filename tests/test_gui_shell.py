@@ -474,9 +474,9 @@ def test_native_window_chrome_uses_platform_safe_configuration(
     window = MainWindow()
     if sys.platform == "darwin":
         assert window.unifiedTitleAndToolBarOnMac()
-        assert window.windowTitle() == ""
+        assert window.windowTitle() == "[*]"
     else:
-        assert window.windowTitle() == "ezQENS"
+        assert window.windowTitle() == "ezQENS[*]"
     window.close()
 
 

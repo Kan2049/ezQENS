@@ -124,7 +124,7 @@ def test_import_uses_core_and_adds_project_data_hierarchy_without_opening(
     data_item = project_item.child(0)
     assert data_item is not None
     assert data_item.text(0) == "Data"
-    assert project_item.isFirstColumnSpanned()
+    assert not project_item.isFirstColumnSpanned()
     assert data_item.isFirstColumnSpanned()
     assert project_item.isExpanded()
     assert data_item.isExpanded()
@@ -1914,7 +1914,7 @@ def test_project_rename_updates_open_context_without_changing_view_state(
     assert menu is not None
     assert [action.text() for action in menu.actions()] == [
         "Rename",
-        "Delete Project",
+        "Close Project",
     ]
     window.close()
 

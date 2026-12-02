@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -110,7 +112,12 @@ from ezqens.io import parse_dave_q_bins
 from ezqens.io.importers import import_reduced_data
 from ezqens.preprocessing import BoundarySide, FittingSelection
 from ezqens.workflow import (
+    PROJECT_SUFFIX,
     AutoFitCandidateBranchResult,
+    DocumentDataset,
+    DocumentFitting,
+    DocumentPreservedSource,
+    DocumentQMethod,
     FittingWorkspaceState,
     ManualComponentKind,
     ManualFitContext,
@@ -121,6 +128,8 @@ from ezqens.workflow import (
     MultiQConstraintTransferPolicy,
     PendingManualInteraction,
     ProjectDataset,
+    ProjectDocument,
+    ProjectFileError,
     ResultDisplayStatus,
     ResultSnapshot,
     ResultWorkingCopy,
@@ -158,6 +167,7 @@ from ezqens.workflow import (
     materialize_manual_setup,
     measured_point_correspondence_exactly_unchanged,
     open_manual_fit_draft,
+    open_project,
     preflight_apply_resolution,
     preview_fit_all_q_transfer_conflicts,
     preview_manual_fit,
@@ -177,6 +187,7 @@ from ezqens.workflow import (
     run_single_q_auto_fit,
     save_current_result,
     save_current_result_as,
+    save_project,
     set_best_saved_result,
     set_current_result,
     swap_current_lorentzian_positions,
@@ -267,7 +278,12 @@ class ManualFitSession:
     """Project the active workflow working copy into the Manual editor."""
 
     def __init__(
-        self, owner: tuple[ProjectState, str], draft: ManualFitDraft, group_index: int
+        self,
+        owner: tuple[ProjectState, str],
+        draft: ManualFitDraft,
+        group_index: int,
+        *,
+        opened_for_editing: bool = False,
     ) -> None:
         self.owner = owner
         self._template = draft
@@ -280,6 +296,19 @@ class ManualFitSession:
         self.result_expanded = False
         if any(setup.model is not None for setup in draft.setups):
             self.result_workspace = update_working_draft(self.result_workspace, draft)
+        self._initial_contents = (
+            (draft, self.result_workspace) if opened_for_editing else None
+        )
+
+    @property
+    def is_pristine(self) -> bool:
+        initial = self._initial_contents
+        return (
+            initial is not None
+            and self.draft_available
+            and self.result_workspace is initial[1]
+            and self.draft is initial[0]
+        )
 
     @property
     def draft(self) -> ManualFitDraft:
@@ -355,6 +384,63 @@ class FitAllQRunContext:
     anchor_fit: FitResult
     dataset: ReducedDataset
     selection: FittingSelection | None
+
+
+@dataclass(frozen=True)
+class _ProjectContents:
+    """References to the same committed inputs used for Save and comparison."""
+
+    name: str
+    workflow: WorkflowProject
+    datasets: tuple[DatasetState, ...]
+    q_methods: tuple[QMethodState, ...]
+    fittings: tuple[tuple[str, ManualFitDraft, FittingWorkspaceState, bool], ...]
+    preserved_sources: tuple[tuple[str, ReducedDataset], ...]
+
+    def document(self) -> ProjectDocument:
+        return ProjectDocument(
+            self.name,
+            self.workflow,
+            tuple(
+                DocumentDataset(
+                    row.workflow_dataset_id,
+                    row.name,
+                    row.source_order,
+                    None if row.source_path is None else str(row.source_path),
+                    row.auto_mask,
+                )
+                for row in self.datasets
+            ),
+            tuple(DocumentQMethod(row.name, row.q_bins) for row in self.q_methods),
+            tuple(DocumentFitting(*row) for row in self.fittings),
+            tuple(DocumentPreservedSource(*row) for row in self.preserved_sources),
+        )
+
+    def key(self) -> tuple[object, ...]:
+        # Keeping the saved contents alive prevents reuse of these identities.
+        return (
+            self.name,
+            id(self.workflow),
+            tuple(
+                (
+                    row.workflow_dataset_id,
+                    row.name,
+                    row.source_order,
+                    row.source_path,
+                    id(row.auto_mask),
+                )
+                for row in self.datasets
+            ),
+            tuple((row.name, id(row.q_bins)) for row in self.q_methods),
+            tuple(
+                (dataset_id, id(draft), id(workspace), retired)
+                for dataset_id, draft, workspace, retired in self.fittings
+            ),
+            tuple(
+                (dataset_id, id(dataset))
+                for dataset_id, dataset in self.preserved_sources
+            ),
+        )
 
 
 @dataclass(slots=True)
@@ -541,12 +627,14 @@ class MainWindow(QMainWindow):
         self.dataset_view = ReducedDatasetView()
         self._apply_dataset_view_theme()
         self.scientific_canvas = self.dataset_view.canvas
-        self._active_project: ProjectState | None = None
         self._open_project: ProjectState | None = None
         self._open_dataset: DatasetState | None = None
         self._mask_draft: MaskTaskDraft | None = None
         self._mask_draft_owner: DatasetState | None = None
         self._workflow_projects: dict[ProjectState, WorkflowProject] = {}
+        self._project_paths: dict[ProjectState, Path] = {}
+        self._saved_projects: dict[ProjectState, _ProjectContents] = {}
+        self._auto_fit_owners: dict[AutoFitCandidateDialog, ProjectState] = {}
         self._preserved_q_sources: dict[tuple[ProjectState, str], ReducedDataset] = {}
         self.q_rebin_dialog: QRebinDialog | None = None
         self._manual_sessions: dict[tuple[ProjectState, str], ManualFitSession] = {}
@@ -572,6 +660,7 @@ class MainWindow(QMainWindow):
             self._resolve_scientific_dataset_replacement,
         )
         self.workspace.set_dataset_replacement_guard(self._approve_dataset_replacement)
+        self.workspace.set_project_close_resolver(self._can_close_project)
         self.workspace.set_fitting_started_resolver(self._dataset_fitting_started)
         self.workspace.set_saved_results_resolver(self._workspace_saved_results)
         self.workspace.set_active_result_resolver(self._workspace_active_result)
@@ -598,8 +687,9 @@ class MainWindow(QMainWindow):
         self.inspector.hide()
 
         self._create_menus()
-        self.workspace.project_created.connect(self._set_active_project)
-        self.workspace.project_selected.connect(self._set_active_project)
+        self.workspace.project_created.connect(self._on_project_created)
+        self.workspace.project_selected.connect(self._sync_project_actions)
+        self.workspace.q_methods_changed.connect(self._refresh_project_modified)
         self.workspace.project_renamed.connect(self._on_project_renamed)
         self.workspace.import_files_requested.connect(self._prompt_import_files)
         self.workspace.import_folder_requested.connect(self._prompt_import_folder)
@@ -696,6 +786,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.splitter)
         self.setCentralWidget(shell)
         self._apply_layout_defaults()
+        self._sync_project_actions()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt virtual.
         """Cancel active work and close only after its QThread has stopped."""
@@ -713,11 +804,8 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
 
-        self._fit_all_q_events.flush()
         self.setEnabled(True)
-        if not self._resolve_result_close(
-            tuple(self._manual_sessions.values()), quitting=True
-        ):
+        if not self._resolve_quit():
             event.ignore()
             return
         if isValid(self.dataset_view):
@@ -793,6 +881,23 @@ class MainWindow(QMainWindow):
         self.new_project_action = QAction("New Project", self)
         self.new_project_action.setShortcut(QKeySequence.StandardKey.New)
         self.new_project_action.triggered.connect(self.workspace.new_project)
+
+        self.open_project_action = QAction("Open Project…", self)
+        self.open_project_action.setShortcut(QKeySequence.StandardKey.Open)
+        self.open_project_action.triggered.connect(self._prompt_open_project)
+
+        self.close_project_action = QAction("Close Project", self)
+        self.close_project_action.triggered.connect(self._close_selected_project)
+
+        self.save_project_action = QAction("Save Project", self)
+        self.save_project_action.setShortcut(QKeySequence.StandardKey.Save)
+        self.save_project_action.triggered.connect(lambda: self.save_project())
+
+        self.save_project_as_action = QAction("Save Project As…", self)
+        self.save_project_as_action.setShortcut(QKeySequence.StandardKey.SaveAs)
+        self.save_project_as_action.triggered.connect(
+            lambda: self.save_project(save_as=True)
+        )
 
         self.import_data_action = QAction("Import Data…", self)
         self.import_data_action.setShortcut("Ctrl+I")
@@ -880,6 +985,18 @@ class MainWindow(QMainWindow):
         file_menu = menu_bar.addMenu("&File")
         assert file_menu is not None
         file_menu.addAction(self.new_project_action)
+        file_menu.addAction(self.open_project_action)
+        recent_menu = file_menu.addMenu("Open Recent")
+        assert recent_menu is not None
+        self.open_recent_menu = recent_menu
+        recent_menu.setEnabled(False)
+        with suppress(Exception):
+            self._refresh_recent_projects()
+        file_menu.addSeparator()
+        file_menu.addAction(self.close_project_action)
+        file_menu.addAction(self.save_project_action)
+        file_menu.addAction(self.save_project_as_action)
+        file_menu.addSeparator()
         file_menu.addAction(self.import_data_action)
         file_menu.addAction(self.export_action)
         file_menu.addSeparator()
@@ -1392,9 +1509,270 @@ class MainWindow(QMainWindow):
         self.inspector_button.setAccessibleName(tooltip)
         del button_blocker
 
-    def _set_active_project(self, project: ProjectState) -> None:
-        self._active_project = project
-        self.import_data_action.setEnabled(True)
+    def _on_project_created(self, project: ProjectState) -> None:
+        self._workflow_project_for(project)
+        self._saved_projects[project] = self._project_contents(project)
+        self._refresh_project_modified()
+
+    def _sync_project_actions(self) -> None:
+        project = self.workspace.current_project
+        selected = project is not None
+        self.import_data_action.setEnabled(selected)
+        self.save_project_action.setEnabled(selected)
+        self.save_project_as_action.setEnabled(selected)
+        self.close_project_action.setEnabled(
+            project is not None and self._can_close_project(project)
+        )
+
+    def _project_contents(self, project: ProjectState) -> _ProjectContents:
+        return _ProjectContents(
+            project.name,
+            self._workflow_projects[project],
+            tuple(project.datasets),
+            tuple(project.q_methods),
+            tuple(
+                (
+                    dataset_id,
+                    session.draft,
+                    session.result_workspace,
+                    not session.draft_available,
+                )
+                for (owner, dataset_id), session in self._manual_sessions.items()
+                if owner is project and not session.is_pristine
+            ),
+            tuple(
+                (dataset_id, dataset)
+                for (owner, dataset_id), dataset in self._preserved_q_sources.items()
+                if owner is project
+            ),
+        )
+
+    def _project_is_modified(self, project: ProjectState) -> bool:
+        saved = self._saved_projects.get(project)
+        return (
+            saved is not None and saved.key() != self._project_contents(project).key()
+        )
+
+    def _refresh_project_modified(self) -> None:
+        modified = False
+        for project in self.workspace.projects:
+            dirty = self._project_is_modified(project)
+            self.workspace.set_project_file_state(
+                project, self._project_paths.get(project), dirty
+            )
+            modified |= dirty
+        self.setWindowModified(modified)
+
+    def _project_at_path(self, path: Path) -> ProjectState | None:
+        return next(
+            (
+                project
+                for project, saved in self._project_paths.items()
+                if _same_project_file(saved, path)
+            ),
+            None,
+        )
+
+    def _recent_projects(self) -> list[str]:
+        paths = self._export_settings.value("project/recent", [], type=list)
+        return (
+            [path for path in paths if isinstance(path, str)][:10]
+            if isinstance(paths, list)
+            else []
+        )
+
+    def _last_project_folder(self) -> str:
+        value = self._export_settings.value("project/lastFolder", "", type=str)
+        return value if isinstance(value, str) else ""
+
+    def _refresh_recent_projects(self) -> None:
+        menu = self.open_recent_menu
+        menu.clear()
+        paths = self._recent_projects()
+        menu.setEnabled(bool(paths))
+        for path in paths:
+            action = menu.addAction(path.replace("&", "&&"))
+            action.triggered.connect(
+                lambda _checked=False, path=path: self.open_project(
+                    Path(path), recent=True
+                )
+            )
+        if paths:
+            menu.addSeparator()
+            menu.addAction("Clear Menu", self._clear_recent_projects)
+
+    def _clear_recent_projects(self) -> None:
+        with suppress(Exception):
+            self._export_settings.remove("project/recent")
+            self._refresh_recent_projects()
+
+    def _remember_project_path(self, path: Path) -> None:
+        # A document operation has already succeeded. Recent files are optional
+        # preferences and their paths are labels, not file identity checks.
+        with suppress(Exception):
+            text = str(path)
+            recent = [item for item in self._recent_projects() if item != text]
+            self._export_settings.setValue("project/recent", [text, *recent[:9]])
+            self._export_settings.setValue("project/lastFolder", str(path.parent))
+            self._refresh_recent_projects()
+
+    def _prompt_open_project(self) -> None:
+        path, _filter = QFileDialog.getOpenFileName(
+            self,
+            "Open Project",
+            self._last_project_folder(),
+            "ezQENS Project (*.ezqens)",
+        )
+        if path:
+            self.open_project(Path(path))
+
+    def open_project(self, path: Path, *, recent: bool = False) -> ProjectState | None:
+        """Read a complete Project before publishing it to the Workspace."""
+
+        try:
+            path = path.absolute()
+            existing = self._project_at_path(path)
+            if existing is not None:
+                self.workspace.select_project(existing)
+                self._remember_project_path(path)
+                return existing
+            document = open_project(path)
+        except (ProjectFileError, OSError, RuntimeError) as error:
+            if recent:
+                with suppress(Exception):
+                    self._export_settings.setValue(
+                        "project/recent",
+                        [item for item in self._recent_projects() if item != str(path)],
+                    )
+                    self._refresh_recent_projects()
+            show_message_dialog(self, "Open Project Failed", str(error))
+            return None
+
+        datasets = {
+            entry.dataset_id: entry.dataset for entry in document.project.datasets
+        }
+        project = ProjectState(
+            document.name,
+            [
+                DatasetState(
+                    row.name,
+                    datasets[row.dataset_id],
+                    row.source_order,
+                    None if row.source_path is None else Path(row.source_path),
+                    row.auto_mask,
+                    row.dataset_id,
+                )
+                for row in document.datasets
+            ],
+            [QMethodState(row.name, row.q_bins) for row in document.q_methods],
+        )
+        self._workflow_projects[project] = document.project
+        for row in document.fittings:
+            owner = (project, row.dataset_id)
+            session = ManualFitSession(owner, row.draft, 0)
+            session.result_workspace = row.workspace
+            session.draft_available = not row.editing_retired
+            session.context_for = partial(self._manual_context, session)
+            self._manual_sessions[owner] = session
+        for source in document.preserved_sources:
+            self._preserved_q_sources[project, source.dataset_id] = source.dataset
+        self._project_paths[project] = path
+        self._saved_projects[project] = self._project_contents(project)
+        self.workspace.add_project(project)
+        self._sync_export_actions()
+        self._remember_project_path(path)
+        return project
+
+    def _choose_project_destination(self, project: ProjectState) -> Path | None:
+        dialog = QFileDialog(self, "Save Project As")
+        try:
+            dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+            dialog.setNameFilter("ezQENS Project (*.ezqens)")
+            dialog.setDefaultSuffix(PROJECT_SUFFIX.removeprefix("."))
+            folder = self._last_project_folder()
+            if folder:
+                dialog.setDirectory(folder)
+            dialog.selectFile(project.name + PROJECT_SUFFIX)
+            if dialog.exec() == QFileDialog.DialogCode.Accepted:
+                return Path(dialog.selectedFiles()[0])
+            return None
+        finally:
+            dialog.deleteLater()
+
+    def _flush_project_run_events(self) -> None:
+        self._fit_all_q_events.flush()
+        for dialog in tuple(self._auto_fit_owners):
+            if isValid(dialog):
+                dialog._run_events.flush()
+
+    def save_project(
+        self, project: ProjectState | None = None, *, save_as: bool = False
+    ) -> bool:
+        """Save the selected Project's committed state at its document path."""
+
+        project = project if project is not None else self.workspace.current_project
+        if project is None or project not in self.workspace.projects:
+            return False
+        self._flush_project_run_events()
+        if (
+            project is self._open_project
+            and self._mask_draft is not None
+            and self._mask_draft.is_dirty
+        ):
+            choice = choose_dialog(
+                self,
+                "Unapplied Mask Changes",
+                "Save the Mask changes before saving this Project?",
+                (
+                    DialogChoice("Save Mask and Project", "both", default=True),
+                    DialogChoice("Save Project Only", "project"),
+                    DialogChoice("Cancel", "cancel"),
+                ),
+                cancel_value="cancel",
+            )
+            self._flush_project_run_events()
+            if choice == "cancel" or (choice == "both" and not self.save_mask_task()):
+                return False
+        path = self._project_paths.get(project)
+        if save_as or path is None:
+            path = self._choose_project_destination(project)
+            self._flush_project_run_events()
+            if path is None:
+                return False
+        try:
+            path = path.absolute()
+            existing = self._project_at_path(path)
+            if existing is not None and existing is not project:
+                raise ValueError(f"This file is already open as “{existing.name}”.")
+            contents = self._project_contents(project)
+            save_project(path.resolve(), contents.document())
+        except (ValueError, OSError, RuntimeError) as error:
+            show_message_dialog(self, "Save Project Failed", str(error))
+            return False
+        self._saved_projects[project] = contents
+        self._project_paths[project] = path
+        self._refresh_project_modified()
+        self._remember_project_path(path)
+        return True
+
+    def _maybe_save_project(self, project: ProjectState) -> bool:
+        if not self._project_is_modified(project):
+            return True
+        choice = choose_dialog(
+            self,
+            f"Do you want to save the changes to “{project.name}”?",
+            "Your changes will be lost if you don't save them.",
+            (
+                DialogChoice("Save", "save", default=True),
+                DialogChoice("Don't Save", "discard", destructive=True),
+                DialogChoice("Cancel", "cancel"),
+            ),
+            cancel_value="cancel",
+        )
+        self._flush_project_run_events()
+        if choice == "save":
+            return self.save_project(project)
+        return choice == "discard"
 
     def _workflow_project_for(self, project: ProjectState) -> WorkflowProject:
         """Synchronize small GUI identity state into the immutable workflow Project."""
@@ -1403,17 +1781,10 @@ class MainWindow(QMainWindow):
         if workflow is None:
             workflow = create_project(project.name)
         states = {state.workflow_dataset_id: state for state in project.datasets}
-        retained_workflow_ids = {
-            association.resolution_id
-            for association in workflow.resolution_associations
-        }
-        for reference in tuple(workflow.datasets):
+        # Explicit removal owns deletion. Some workflow Resolutions have no row.
+        for reference in workflow.datasets:
             state = states.pop(reference.dataset_id, None)
-            if state is None:
-                if reference.dataset_id in retained_workflow_ids:
-                    continue
-                workflow = remove_project_dataset(workflow, reference)
-            elif reference.dataset is not state.dataset:
+            if state is not None and reference.dataset is not state.dataset:
                 workflow, _ = replace_project_dataset(
                     workflow,
                     reference,
@@ -1958,6 +2329,7 @@ class MainWindow(QMainWindow):
                     owner,
                     draft,
                     self.dataset_view.current_group_index,
+                    opened_for_editing=True,
                 )
                 self._manual_sessions[owner] = session
             else:
@@ -1989,24 +2361,10 @@ class MainWindow(QMainWindow):
         owner = (target_project, target_dataset.workflow_dataset_id)
         workflow = self._workflow_project_for(target_project)
         session = self._manual_sessions.get(owner)
-        if session is not None and not session.draft_available:
-            try:
-                session.resume(
-                    open_manual_fit_draft(
-                        workflow,
-                        self._workflow_dataset(workflow, target_dataset),
-                    )
-                )
-            except WorkflowError as error:
-                self._show_workflow_error("AutoFit", error)
-                return
-            session.group_index = self.dataset_view.current_group_index
-            session.execution_by_group.clear()
-            session.draft_available = True
         try:
             draft = (
                 session.draft
-                if session is not None
+                if session is not None and session.draft_available
                 else open_manual_fit_draft(
                     workflow,
                     self._workflow_dataset(workflow, target_dataset),
@@ -2060,6 +2418,8 @@ class MainWindow(QMainWindow):
                 dialog, owner, draft, action, selections
             )
         )
+        self._auto_fit_owners[dialog] = project
+        dialog.destroyed.connect(lambda: self._auto_fit_owners.pop(dialog, None))
         dialog.running_changed.connect(self._sync_export_actions)
         return dialog
 
@@ -2127,7 +2487,10 @@ class MainWindow(QMainWindow):
                 naming.deleteLater()
             if not all(name.strip() for name in names):
                 return
-        draft = original_draft if session is None else session.draft
+        retired = session is not None and not session.draft_available
+        draft = original_draft if session is None or retired else session.draft
+        if retired:
+            workspace, draft = fresh_analysis(workspace, draft, discard_untitled=True)
         active_copy = workspace.active_working_copy
         load_first = active_copy is None or not (
             active_copy.has_result or active_copy.has_draft_edits
@@ -2213,6 +2576,10 @@ class MainWindow(QMainWindow):
             self._manual_sessions[owner] = session
         if (action != "save" or load_first) and session is self._active_manual_session:
             self._discard_pending_manual_interaction()
+        if retired:
+            session._template = draft
+            session.draft_available = True
+            session.execution_by_group.clear()
         session.result_workspace = workspace
         if action == "save":
             self.workspace.refresh_dataset_analysis(owner[0])
@@ -3051,7 +3418,8 @@ class MainWindow(QMainWindow):
         return True
 
     def _resolve_result_close(
-        self, sessions: tuple[ManualFitSession, ...], *, quitting: bool = False
+        self,
+        sessions: tuple[ManualFitSession, ...],
     ) -> bool:
         """Resolve all affected in-memory work in one explicit close decision."""
         lines: list[str] = []
@@ -3073,20 +3441,9 @@ class MainWindow(QMainWindow):
                 if item.has_draft_edits:
                     kinds.append("unfitted edits")
                 lines.append(f"{dataset_name} · {name} · {' / '.join(kinds)}")
-        any_result = any(
-            session.result_workspace.saved_results
-            or session.result_workspace.current_result is not None
-            for session in sessions
-        )
-        if not lines and not (quitting and any_result):
+        if not lines:
             return True
         message = "\n".join(lines)
-        if quitting:
-            message += (
-                "\n\nezQENS does not yet save projects to disk. All Results, "
-                "including saved Results, are discarded on quit. "
-                "Use Export to keep data, fits and parameters as files."
-            )
         message += "\nUnfitted Untitled setups cannot be saved and will be discarded."
         choice = choose_dialog(
             self,
@@ -4160,34 +4517,50 @@ class MainWindow(QMainWindow):
         dialog.open()
         return dialog
 
-    def remove_project(self, project: ProjectState, *, confirmed: bool = False) -> bool:
-        """Remove Project state after confirming source files stay intact."""
-
-        if self._fit_all_q_mutation_blocked():
-            return False
-        if not confirmed:
-            accepted = confirm_dialog(
-                self,
-                "Delete Project",
-                "Remove this ezQENS Project from the Workspace? Imported source "
-                "files will not be deleted from disk.",
-                accept_text="Delete Project",
-                destructive=True,
+    def _can_close_project(self, project: ProjectState) -> bool:
+        run = self._fit_all_q_session
+        return not (
+            (
+                run is not None
+                and run.owner[0] is project
+                and self._active_fit_all_q_generation is not None
             )
-            if not accepted:
-                return False
+            or any(
+                owner is project and dialog.is_running
+                for dialog, owner in self._auto_fit_owners.items()
+            )
+        )
+
+    def _close_selected_project(self) -> None:
+        project = self.workspace.current_project
+        if project is not None:
+            self.remove_project(project)
+
+    def _resolve_quit(self) -> bool:
+        self._flush_project_run_events()
+        if not self._resolve_mask_task_transition():
+            return False
+        return all(
+            self._maybe_save_project(project) for project in self.workspace.projects
+        )
+
+    def remove_project(self, project: ProjectState) -> bool:
+        """Close a Project after resolving Mask edits and unsaved content."""
+
+        self._flush_project_run_events()
+        if project not in self.workspace.projects or not self._can_close_project(
+            project
+        ):
+            return False
         if self._open_project is project and not self._resolve_mask_task_transition():
             return False
-        sessions = tuple(
-            session
-            for session in self._manual_sessions.values()
-            if session.owner[0] is project
-        )
-        if not self._resolve_result_close(sessions):
+        if not self._maybe_save_project(project):
             return False
         if self._open_project is project:
             self._clear_open_context()
         self._workflow_projects.pop(project, None)
+        self._saved_projects.pop(project, None)
+        self._project_paths.pop(project, None)
         for owner in tuple(self._preserved_q_sources):
             if owner[0] is project:
                 self._preserved_q_sources.pop(owner)
@@ -5330,6 +5703,8 @@ class MainWindow(QMainWindow):
         )
 
     def _sync_export_actions(self) -> None:
+        self._sync_project_actions()
+        self._refresh_project_modified()
         allowed = self._export_allowed()
         available = self._has_exportable_results()
         self.workspace.export_button.setVisible(available)
@@ -5832,6 +6207,7 @@ class MainWindow(QMainWindow):
         """Register imported dataset identity before any later replacement."""
 
         self._workflow_project_for(project)
+        self._refresh_project_modified()
 
     def _on_dataset_updated(
         self,
@@ -5934,6 +6310,8 @@ class MainWindow(QMainWindow):
             self._refresh_inspector_context()
             self._refresh_manual_fit()
 
+        self._refresh_project_modified()
+
     def _on_dataset_renamed(
         self,
         project: ProjectState,
@@ -5948,7 +6326,10 @@ class MainWindow(QMainWindow):
             self._refresh_inspector_context()
             self._refresh_parameter_viewer()
 
+        self._refresh_project_modified()
+
     def _on_project_renamed(self, project: ProjectState) -> None:
+        self._refresh_project_modified()
         if self._open_project is project:
             self._refresh_context_label()
             self._refresh_inspector_context()
@@ -5957,9 +6338,9 @@ class MainWindow(QMainWindow):
         """Use Qt's safe native title integration where macOS supports it."""
         if sys.platform == "darwin":
             self.setUnifiedTitleAndToolBarOnMac(True)
-            self.setWindowTitle("")
+            self.setWindowTitle("[*]")
         else:
-            self.setWindowTitle("ezQENS")
+            self.setWindowTitle("ezQENS[*]")
 
     def _show_about(self) -> None:
         show_message_dialog(
@@ -6045,6 +6426,24 @@ def _compact_inspector_value(value: str, limit: int = 72) -> str:
     if len(text) <= limit:
         return text
     return f"{text[: limit - 1].rstrip()}…"
+
+
+def _same_project_file(first: Path, second: Path) -> bool:
+    """Compare file identity even if a path cannot be inspected."""
+
+    try:
+        return os.path.samefile(first, second)
+    except (OSError, RuntimeError, ValueError):
+        pass
+    try:
+        return first.resolve() == second.resolve()
+    except (OSError, RuntimeError, ValueError):
+        pass
+    try:
+        return str(first.absolute()) == str(second.absolute())
+    except (OSError, RuntimeError, ValueError):
+        # A relative path may have lost its working directory.
+        return str(first) == str(second)
 
 
 def _supported_reduced_data_files(directory: Path) -> tuple[Path, ...]:

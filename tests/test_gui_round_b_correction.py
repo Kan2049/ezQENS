@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from pathlib import Path
 from threading import Event
 from types import MethodType
 from typing import cast
@@ -32,10 +33,11 @@ from ezqens.workflow import (
     MultiQConstraintTransferPolicy,
     SelectedAutoFitMultiQResult,
     fit_all_q_from_current_with_adoption,
+    open_project,
 )
 
 # Capture before the legacy autouse fixture suppresses quit prompts.
-_REAL_RESULT_CLOSE = main_module.MainWindow._resolve_result_close
+_REAL_QUIT = main_module.MainWindow._resolve_quit
 
 
 @dataclass
@@ -278,16 +280,16 @@ def test_auto_user_action_delivers_completion_and_preserves_outcome(
         for delivery in ("before", "prompt", "naming")
         if choice == "save" or delivery != "naming"
     ]
-    + [("name_cancel", "naming")],
+    + [("panel_cancel", "naming")],
 )
 def test_close_decision_uses_delivered_real_result(
-    case: Case, monkeypatch: pytest.MonkeyPatch, delivery: str, choice: str
+    case: Case,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    delivery: str,
+    choice: str,
 ) -> None:
-    monkeypatch.setattr(
-        case.window,
-        "_resolve_result_close",
-        MethodType(_REAL_RESULT_CLOSE, case.window),
-    )
+    destination = tmp_path / "queued.ezqens"
     run = _start_manual(case, monkeypatch)
     generation = -1
     if delivery == "before":
@@ -319,10 +321,10 @@ def test_close_decision_uses_delivered_real_result(
             if delivery == "prompt":
                 case.window._on_fit_all_q_completed(generation, run.results[0])
             label = {
-                "save": "Save All",
-                "discard": "Discard",
+                "save": "Save",
+                "discard": "Don't Save",
                 "cancel": "Cancel",
-                "name_cancel": "Save All",
+                "panel_cancel": "Save",
             }[choice]
             next(
                 b for b in widget.findChildren(QPushButton) if b.text() == label
@@ -332,32 +334,32 @@ def test_close_decision_uses_delivered_real_result(
         return actual_choose(*args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(main_module, "choose_dialog", choose)
-    original_exec = ResultNamesDialog.exec
 
-    def name_exec(dialog: ResultNamesDialog) -> int:
-        from PySide6.QtCore import QTimer
+    def choose_path(_project: object) -> Path | None:
+        if delivery == "naming":
+            modal = _modal(case.window)
+            case.window._on_fit_all_q_completed(generation, run.results[0])
+            modal.reject()
+            modal.deleteLater()
+        return None if choice == "panel_cancel" else destination
 
-        def respond() -> None:
-            if delivery == "naming":
-                case.window._on_fit_all_q_completed(generation, run.results[0])
-            dialog.name_edits[0].setText("Delivered result")
-            if choice == "name_cancel":
-                dialog.reject()
-            else:
-                dialog.accept()
-
-        QTimer.singleShot(0, respond)
-        return original_exec(dialog)
-
-    monkeypatch.setattr(ResultNamesDialog, "exec", name_exec)
-    closed = case.window.close()
+    monkeypatch.setattr(case.window, "_choose_project_destination", choose_path)
+    with monkeypatch.context() as context:
+        context.setattr(
+            case.window, "_resolve_quit", MethodType(_REAL_QUIT, case.window)
+        )
+        closed = case.window.close()
     assert closed is (choice in ("save", "discard"))
+    # A cancelled file panel can leave the queued event for normal replay.
+    case.window._fit_all_q_events.flush()
     _assert_delivered(case, run)
     if choice == "save":
-        saved = case.session.result_workspace.saved_results[-1]
-        assert saved.name == "Delivered result"
-        assert saved.result is run.results[0].snapshot.result
-    assert case.window.isVisible() is (choice in ("cancel", "name_cancel"))
+        loaded = open_project(destination)
+        result = loaded.fittings[0].workspace.current_result
+        assert result is not None and result.fitted_count == 2
+    else:
+        assert not destination.exists()
+    assert case.window.isVisible() is (choice in ("cancel", "panel_cancel"))
 
 
 @pytest.mark.parametrize("xscale", ["linear", "log", "symlog"])
