@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -26,6 +26,7 @@ class SourceUnitsDialog(QDialog):
 
     def __init__(self, dataset: ReducedDataset, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setObjectName("sourceUnitsDialog")
         self.setWindowTitle("Source Units")
         self._apply_handler: Callable[[str, str], bool] | None = None

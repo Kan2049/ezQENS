@@ -866,9 +866,9 @@ def test_manual_release_at_same_pixel_keeps_preview_after_remap(
     assert evaluation is not None
     axes = view.spectrum_axes
     assert axes is not None
+    # Overlays no longer remap Y. Exercise an explicit remap for every family.
+    axes.set_ylim(old_y[0], old_y[1] + 1.0)
     if kind is not ManualComponentKind.BACKGROUND:
-        # Exercise a remap even for peaks that stay inside the measured Y range.
-        axes.set_ylim(old_y[0], old_y[1] + 1.0)
         if kind is ManualComponentKind.LORENTZIAN:
             # Lorentzian release X, not release Y, was used for the width hint.
             low, high = axes.get_xlim()

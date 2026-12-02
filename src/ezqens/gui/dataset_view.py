@@ -1196,25 +1196,6 @@ class ReducedDatasetView(QWidget):
                 alpha=0.6,
                 capsize=1.5,
             )
-        if self.mask_inspection_mode:
-            masked_points = _visible_masked_points(
-                spectrum.energy, spectrum.intensity, excluded, self.y_scale
-            )
-            self._mask_inspection_spans = _draw_mask_inspection_spans(
-                axes, spectrum.energy, masked_points
-            )
-            if np.any(masked_points):
-                axes.scatter(
-                    spectrum.energy[masked_points],
-                    spectrum.intensity[masked_points],
-                    color="#8d819d",
-                    marker="x",
-                    s=24,
-                    alpha=0.52,
-                    zorder=3,
-                )
-            self._draw_mask_boundary_handles(axes)
-        self._draw_manual_preview(axes)
         axes.set_xlabel(axis_label("Energy", spectrum.energy_unit))
         axes.set_ylabel(axis_label("Intensity", spectrum.intensity_unit))
         title = axes.set_title(
@@ -1246,12 +1227,33 @@ class ReducedDatasetView(QWidget):
         axes.grid(True, color="#e8e8e8", linewidth=0.6)
         if self._spectrum_x_limits is not None:
             axes.set_xlim(self._spectrum_x_limits)
-            axes.relim()
             axes.autoscale_view(scalex=False, scaley=True)
         if self.y_range_locked and self._locked_y_limits is not None:
             axes.set_ylim(self._locked_y_limits)
         if self._spectrum_y_limits is not None:
             axes.set_ylim(self._spectrum_y_limits)
+        # Establish the measured-data view before adding full-grid overlays.
+        axes.autoscale_view()
+        axes.set_autoscale_on(False)
+        if self.mask_inspection_mode:
+            masked_points = _visible_masked_points(
+                spectrum.energy, spectrum.intensity, excluded, self.y_scale
+            )
+            self._mask_inspection_spans = _draw_mask_inspection_spans(
+                axes, spectrum.energy, masked_points
+            )
+            if np.any(masked_points):
+                axes.scatter(
+                    spectrum.energy[masked_points],
+                    spectrum.intensity[masked_points],
+                    color="#8d819d",
+                    marker="x",
+                    s=24,
+                    alpha=0.52,
+                    zorder=3,
+                )
+            self._draw_mask_boundary_handles(axes)
+        self._draw_manual_preview(axes)
 
     def _draw_manual_preview(self, axes: Axes) -> None:
         """Overlay the typed core preview without evaluating a scientific model here."""
@@ -1262,6 +1264,8 @@ class ReducedDatasetView(QWidget):
         axes.plot(
             evaluation.energy,
             self._log_display_values(evaluation.total),
+            scalex=False,
+            scaley=False,
             color="#314b63",
             linewidth=1.7,
             zorder=4,
@@ -1272,6 +1276,8 @@ class ReducedDatasetView(QWidget):
             axes.plot(
                 evaluation.energy,
                 self._log_display_values(curve.values),
+                scalex=False,
+                scaley=False,
                 color=series_color(slot) if slot is not None else "#6d8191",
                 label=f"L{slot + 1}" if slot is not None else None,
                 linewidth=1.35 if emphasized else 0.8,
@@ -1281,6 +1287,8 @@ class ReducedDatasetView(QWidget):
         axes.plot(
             evaluation.energy,
             self._log_display_values(evaluation.background),
+            scalex=False,
+            scaley=False,
             color="#8a7564",
             linewidth=1.0,
             alpha=0.72,
@@ -3067,14 +3075,20 @@ class ReducedDatasetView(QWidget):
         if self.canvas.gesture.active or self.spectrum_axes is None:
             return
         menu = self._build_spectrum_context_menu()
-        menu.exec(self.canvas.mapToGlobal(position))
+        try:
+            menu.exec(self.canvas.mapToGlobal(position))
+        finally:
+            menu.deleteLater()
 
     def _show_overview_context_menu(self, position: QPoint) -> None:
         axes = self.overview_axes or self.navigator_axes
         if axes is None or self.overview_canvas.gesture.active:
             return
         menu = self._build_overview_context_menu()
-        menu.exec(self.overview_canvas.mapToGlobal(position))
+        try:
+            menu.exec(self.overview_canvas.mapToGlobal(position))
+        finally:
+            menu.deleteLater()
 
     def _build_overview_context_menu(self) -> QMenu:
         """Build display and workflow commands for the overview figure."""
@@ -3118,7 +3132,10 @@ class ReducedDatasetView(QWidget):
             return
         menu = QMenu(self)
         self._add_q_assignment_action(menu)
-        menu.exec(source.mapToGlobal(position))
+        try:
+            menu.exec(source.mapToGlobal(position))
+        finally:
+            menu.deleteLater()
 
     def _add_q_assignment_action(self, menu: QMenu) -> None:
         dataset = self._require_dataset()

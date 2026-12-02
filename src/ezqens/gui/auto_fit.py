@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from threading import Event
 
 import numpy as np
@@ -61,6 +62,7 @@ from ezqens.fitting import (
     FitResult,
     StandardModelCandidate,
 )
+from ezqens.gui.dialogs import RunEventQueue
 from ezqens.gui.scientific_canvas import (
     SCIENTIFIC_BACKGROUND,
     SCIENTIFIC_BACKGROUND_COLOR,
@@ -392,7 +394,9 @@ class AutoFitCandidateDialog(QDialog):
         self._comparison_columns = 1
         self._drawing_comparison = False
         self._running = False
+        self._finalized = False
         self._cancel_event: Event | None = None
+        self._run_events = RunEventQueue(self)
         self._worker: _SelectedCandidatesWorker | None = None
         self._worker_thread: QThread | None = None
         self._run_candidates: tuple[StandardModelCandidate, ...] = ()
@@ -681,13 +685,22 @@ class AutoFitCandidateDialog(QDialog):
     def reject(self) -> None:
         """Cancel running work, or close without retaining a final choice."""
 
-        if self._running:
+        presented_running = self._running
+        self._run_events.flush()
+        if self._finalized:
+            return
+        if presented_running:
             self.request_cancel()
             return
         super().reject()
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self._running:
+        presented_running = self._running
+        self._run_events.flush()
+        if self._finalized:
+            event.accept()
+            return
+        if presented_running:
             self.request_cancel()
             event.ignore()
             return
@@ -695,6 +708,7 @@ class AutoFitCandidateDialog(QDialog):
         super().closeEvent(event)
 
     def done(self, result: int) -> None:
+        self._finalized = True
         self._finish_q_selection_drag()
         super().done(result)
 
@@ -1069,7 +1083,10 @@ class AutoFitCandidateDialog(QDialog):
         if self.spectrum_axes is None:
             return
         menu = self._build_preview_context_menu()
-        menu.exec(self.preview_canvas.mapToGlobal(position))
+        try:
+            menu.exec(self.preview_canvas.mapToGlobal(position))
+        finally:
+            menu.deleteLater()
 
     def _comparison_entries(self) -> tuple[_ComparisonEntry, ...]:
         selected = self.checked_candidates
@@ -1211,16 +1228,7 @@ class AutoFitCandidateDialog(QDialog):
         )
         shared_linthresh: float | None = None
         if self.y_scale == "symlog":
-            scale_values: list[np.ndarray] = [intensity]
-            for _candidate, fit, _status in compared:
-                if fit is None:
-                    continue
-                scale_values.append(fit.evaluation.total)
-                scale_values.extend(
-                    curve.values for curve in fit.evaluation.component_curves
-                )
-                scale_values.append(fit.evaluation.background)
-            shared_linthresh = symlog_linthresh(np.concatenate(scale_values))
+            shared_linthresh = symlog_linthresh(intensity)
 
         for index, (candidate, fit, status) in enumerate(compared):
             leftmost_column = index % columns == 0
@@ -1308,10 +1316,14 @@ class AutoFitCandidateDialog(QDialog):
                 label="Measured",
                 zorder=3,
             )
+            spectrum_axes.autoscale_view()
+            spectrum_axes.set_autoscale_on(False)
             if fit is not None:
                 spectrum_axes.plot(
                     fit.evaluation.energy,
                     self._spectrum_display_values(fit.evaluation.total),
+                    scalex=False,
+                    scaley=False,
                     color=SCIENTIFIC_TOTAL_FIT_COLOR,
                     linewidth=1.7,
                     label="Total fit",
@@ -1327,6 +1339,8 @@ class AutoFitCandidateDialog(QDialog):
                     spectrum_axes.plot(
                         fit.evaluation.energy,
                         self._spectrum_display_values(curve.values),
+                        scalex=False,
+                        scaley=False,
                         color=color,
                         linewidth=0.95,
                         linestyle="--",
@@ -1339,6 +1353,8 @@ class AutoFitCandidateDialog(QDialog):
                     spectrum_axes.plot(
                         fit.evaluation.energy,
                         self._spectrum_display_values(fit.evaluation.background),
+                        scalex=False,
+                        scaley=False,
                         color=SCIENTIFIC_BACKGROUND_COLOR,
                         linewidth=1.0,
                         alpha=0.78,
@@ -1348,6 +1364,7 @@ class AutoFitCandidateDialog(QDialog):
                 residual_axes.plot(
                     fit.evaluation.energy,
                     fit.standardized_residuals,
+                    scalex=False,
                     color=SCIENTIFIC_RESIDUAL_COLOR,
                     linewidth=1.0,
                     marker=".",
@@ -1862,7 +1879,13 @@ class AutoFitCandidateDialog(QDialog):
     def run_selected_across_q(self) -> bool:
         """Run only checked candidates without cached branches."""
 
-        if self._running or self._project is None or self._draft is None:
+        self._run_events.flush()
+        if (
+            self._finalized
+            or self._running
+            or self._project is None
+            or self._draft is None
+        ):
             return False
         pending = tuple(
             candidate.candidate
@@ -1912,7 +1935,13 @@ class AutoFitCandidateDialog(QDialog):
     def request_cancel(self) -> bool:
         """Request cooperative cancellation through the public core contract."""
 
-        if not self._running or self._cancel_event is None:
+        self._run_events.flush()
+        if (
+            not self._running
+            or self._cancel_event is None
+            or self._run_result is not None
+            or self._run_error is not None
+        ):
             return False
         self._save_after_run = False
         self._cancel_event.set()
@@ -1922,6 +1951,8 @@ class AutoFitCandidateDialog(QDialog):
 
     @Slot(int, object)
     def _execution_progress(self, generation: int, event: object) -> None:
+        if self._run_events.defer(partial(self._execution_progress, generation, event)):
+            return
         if (
             generation != self._active_run_generation
             or not self._running
@@ -1940,6 +1971,8 @@ class AutoFitCandidateDialog(QDialog):
 
     @Slot(object)
     def _execution_completed(self, result: object) -> None:
+        if self._run_events.defer(partial(self._execution_completed, result)):
+            return
         if not isinstance(result, SelectedAutoFitMultiQResult):
             self._run_error = TypeError(
                 "selected-candidate worker returned an unexpected result"
@@ -1961,6 +1994,8 @@ class AutoFitCandidateDialog(QDialog):
 
     @Slot(object)
     def _execution_failed(self, error: object) -> None:
+        if self._run_events.defer(partial(self._execution_failed, error)):
+            return
         self._run_error = (
             error if isinstance(error, Exception) else RuntimeError(str(error))
         )
@@ -1970,9 +2005,11 @@ class AutoFitCandidateDialog(QDialog):
 
     @Slot()
     def _execution_thread_finished(self) -> None:
-        cancel_requested = (
-            self._cancel_event is not None and self._cancel_event.is_set()
-        )
+        # Physical lifetime does not wait for presentation replay.
+        self._worker = None
+        self._worker_thread = None
+        if self._run_events.defer(partial(self._execution_thread_finished)):
+            return
         self._running = False
         self._worker = None
         self._worker_thread = None
@@ -1990,8 +2027,7 @@ class AutoFitCandidateDialog(QDialog):
         elif self._run_result is not None:
             self.selection_status_label.setText(
                 "Run cancelled; completed and partial branches were retained."
-                if cancel_requested
-                or self._run_result.status is MultiQExecutionStatus.CANCELLED
+                if self._run_result.status is MultiQExecutionStatus.CANCELLED
                 else "Selected candidates are available across Q."
             )
         self._draw_comparison()
@@ -2005,12 +2041,19 @@ class AutoFitCandidateDialog(QDialog):
             self._save_checked_branches()
 
     def _cancel_or_reject(self) -> None:
-        if self._running:
+        presented_running = self._running
+        self._run_events.flush()
+        if self._finalized:
+            return
+        if presented_running:
             self.request_cancel()
         else:
             self.reject()
 
     def _request_finalization(self) -> None:
+        self._run_events.flush()
+        if self._finalized:
+            return
         if not self.primary_button.isEnabled():
             return
         checked = self.checked_candidates
@@ -2031,13 +2074,17 @@ class AutoFitCandidateDialog(QDialog):
                 "Discard them and Save", QMessageBox.ButtonRole.DestructiveRole
             )
             prompt.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
-            prompt.exec()
-            if prompt.clickedButton() is run:
+            try:
+                prompt.exec()
+                clicked = prompt.clickedButton()
+            finally:
+                prompt.deleteLater()
+            if clicked is run:
                 self._save_after_run = True
                 if not self.run_selected_across_q():
                     self._save_after_run = False
                 return
-            if prompt.clickedButton() is not discard:
+            if clicked is not discard:
                 return
         self._save_checked_branches()
 

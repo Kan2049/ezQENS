@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from threading import Event
 from uuid import uuid4
@@ -63,6 +64,7 @@ from ezqens.gui.auto_fit import AutoFitCandidateDialog, ResultNamesDialog
 from ezqens.gui.dataset_view import FitDisplayStatus, ReducedDatasetView
 from ezqens.gui.dialogs import (
     DialogChoice,
+    RunEventQueue,
     choose_dialog,
     confirm_dialog,
     show_message_dialog,
@@ -147,6 +149,7 @@ from ezqens.workflow import (
     draft_edit_items,
     export_data,
     export_parameters,
+    fit_evidence_is_current,
     fresh_analysis,
     join_center_group,
     join_parameter_tie,
@@ -347,7 +350,6 @@ class FitAllQRunContext:
     generation: int
     session: ManualFitSession
     owner: tuple[ProjectState, str]
-    workflow: WorkflowProject
     draft: ManualFitDraft
     anchor_group: int
     anchor_fit: FitResult
@@ -555,6 +557,7 @@ class MainWindow(QMainWindow):
         self._pending_manual_interaction: PendingManualInteraction | None = None
         self._manual_preview: ManualModelPreview | None = None
         self._transfer_defaults = TransferDefaultsStore()
+        self._fit_all_q_events = RunEventQueue(self)
         self._fit_all_q_generation = 0
         self._active_fit_all_q_generation: int | None = None
         self._fit_all_q_worker: FitAllQWorker | None = None
@@ -710,6 +713,7 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
 
+        self._fit_all_q_events.flush()
         self.setEnabled(True)
         if not self._resolve_result_close(
             tuple(self._manual_sessions.values()), quitting=True
@@ -2027,7 +2031,14 @@ class MainWindow(QMainWindow):
         dialog = self._create_auto_fit_dialog(
             target_project, target_dataset, workflow, draft, outcome
         )
-        dialog.exec()
+        try:
+            dialog.exec()
+        finally:
+            thread = dialog._worker_thread
+            if thread is not None and thread.isRunning():
+                thread.finished.connect(dialog.deleteLater)
+            else:
+                dialog.deleteLater()
 
     def _create_auto_fit_dialog(
         self,
@@ -2108,9 +2119,12 @@ class MainWindow(QMainWindow):
                 dialog,
                 save_as=False,
             )
-            if naming.exec() != QDialog.DialogCode.Accepted:
-                return
-            names = naming.names
+            try:
+                if naming.exec() != QDialog.DialogCode.Accepted:
+                    return
+                names = naming.names
+            finally:
+                naming.deleteLater()
             if not all(name.strip() for name in names):
                 return
         draft = original_draft if session is None else session.draft
@@ -2599,8 +2613,6 @@ class MainWindow(QMainWindow):
             or current.point(context.anchor_group).fit_result is not context.anchor_fit
         ):
             return False
-        if self._workflow_projects.get(context.owner[0]) is not context.workflow:
-            return False
         dataset_state = next(
             (
                 item
@@ -2616,7 +2628,12 @@ class MainWindow(QMainWindow):
             if dataset_state.auto_mask is None
             else dataset_state.auto_mask.selection
         )
-        return selection is context.selection
+        if selection is not context.selection:
+            return False
+        current_context = self._manual_context(context.session, context.anchor_group)
+        return current_context is not None and fit_evidence_is_current(
+            context.anchor_fit, current_context, context.anchor_group
+        )
 
     def _show_fit_all_q(self) -> None:
         """Review the workflow's overwrite preview before starting the worker."""
@@ -2695,7 +2712,11 @@ class MainWindow(QMainWindow):
             or session.draft is not draft
             or session.result_workspace.current_result is not current
             or self.dataset_view.current_group_index != group_index
-            or self._workflow_projects.get(session.owner[0]) is not workflow
+        ):
+            return
+        current_context = self._manual_context(session, group_index)
+        if current_context is None or not fit_evidence_is_current(
+            current_fit, current_context, group_index
         ):
             return
         self._start_fit_all_q(
@@ -2766,7 +2787,6 @@ class MainWindow(QMainWindow):
             generation,
             session,
             owner,
-            workflow,
             session.draft,
             anchor,
             current_fit,
@@ -2783,10 +2803,15 @@ class MainWindow(QMainWindow):
         thread.start()
 
     def _cancel_fit_all_q(self) -> None:
+        self._fit_all_q_events.flush()
         if self._fit_all_q_cancel_event is not None:
             self._fit_all_q_cancel_event.set()
 
     def _on_fit_all_q_group_started(self, generation: int, group_index: int) -> None:
+        if self._fit_all_q_events.defer(
+            partial(self._on_fit_all_q_group_started, generation, group_index)
+        ):
+            return
         if generation != self._active_fit_all_q_generation:
             return
         statuses = self._fit_all_q_live_statuses
@@ -2804,6 +2829,10 @@ class MainWindow(QMainWindow):
         generation: int,
         outcome: MultiQFitOutcome,
     ) -> None:
+        if self._fit_all_q_events.defer(
+            partial(self._on_fit_all_q_progress, generation, outcome)
+        ):
+            return
         if generation != self._active_fit_all_q_generation:
             return
         statuses = self._fit_all_q_live_statuses
@@ -2818,6 +2847,10 @@ class MainWindow(QMainWindow):
         generation: int,
         outcome: ManualMultiQFitExecutionOutcome,
     ) -> None:
+        if self._fit_all_q_events.defer(
+            partial(self._on_fit_all_q_completed, generation, outcome)
+        ):
+            return
         if generation != self._active_fit_all_q_generation:
             return
         session = self._fit_all_q_session
@@ -2843,6 +2876,10 @@ class MainWindow(QMainWindow):
         self._finish_fit_all_q_run(generation)
 
     def _on_fit_all_q_failed(self, generation: int, error: Exception) -> None:
+        if self._fit_all_q_events.defer(
+            partial(self._on_fit_all_q_failed, generation, error)
+        ):
+            return
         if generation != self._active_fit_all_q_generation:
             return
         context = self._fit_all_q_run_context
@@ -3062,6 +3099,7 @@ class MainWindow(QMainWindow):
             ),
             cancel_value="cancel",
         )
+        self._fit_all_q_events.flush()
         if choice != "save":
             return choice == "discard"
         try:
@@ -3070,7 +3108,8 @@ class MainWindow(QMainWindow):
                     {
                         session: unsaved_result_items(session.result_workspace)
                         for session in sessions
-                    }
+                    },
+                    refresh_after_dialog=True,
                 )
                 is not None
             )
@@ -3079,7 +3118,10 @@ class MainWindow(QMainWindow):
             return False
 
     def _save_result_items(
-        self, selected: dict[ManualFitSession, tuple[ResultItem, ...]]
+        self,
+        selected: dict[ManualFitSession, tuple[ResultItem, ...]],
+        *,
+        refresh_after_dialog: bool = False,
     ) -> dict[int, SavedFitResult] | None:
         """Save selected working copies atomically, without opening saved entries."""
 
@@ -3097,11 +3139,19 @@ class MainWindow(QMainWindow):
                 ),
                 self,
             )
-            if naming.exec() != QDialog.DialogCode.Accepted:
+            try:
+                accepted = naming.exec() == QDialog.DialogCode.Accepted
+                names = naming.names
+            finally:
+                naming.deleteLater()
+            self._fit_all_q_events.flush()
+            if not accepted or not all(name.strip() for name in names):
                 return None
-            names = naming.names
-            if not all(name.strip() for name in names):
-                return None
+        if refresh_after_dialog:
+            selected = {
+                session: unsaved_result_items(session.result_workspace)
+                for session in selected
+            }
         if self._fit_all_q_mutation_blocked():
             return None
         updates: list[tuple[ManualFitSession, FittingWorkspaceState]] = []

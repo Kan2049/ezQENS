@@ -2858,6 +2858,9 @@ def test_autofit_dialog_preview_and_explicit_adoption_are_group_local(
     opened_at: list[QPoint] = []
 
     class RecordingMenu:
+        def deleteLater(self) -> None:
+            pass
+
         def exec(self, position: QPoint) -> None:
             opened_at.append(position)
 

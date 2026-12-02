@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QHBoxLayout,
     QLabel,
@@ -77,8 +80,11 @@ def choose_dialog(
     layout.addWidget(body)
     layout.addLayout(buttons)
     dialog.setWindowModality(Qt.WindowModality.WindowModal)
-    dialog.exec()
-    return selected
+    try:
+        dialog.exec()
+        return selected
+    finally:
+        dialog.deleteLater()
 
 
 def confirm_dialog(
@@ -121,3 +127,71 @@ def show_message_dialog(parent: QWidget | None, title: str, message: str) -> Non
         (DialogChoice("OK", "ok", default=True),),
         cancel_value="ok",
     )
+
+
+class RunEventQueue:
+    """Hold a run's GUI callbacks while a foreign modal or popup owns input."""
+
+    def __init__(self, owner: QWidget) -> None:
+        self.owner = owner
+        self._events: deque[Callable[[], None]] = deque()
+        self._replaying = False
+        self._flushing = 0
+        self.timer = QTimer(owner)
+        self.timer.setSingleShot(True)
+        self.timer.setInterval(50)
+        self.timer.timeout.connect(self._replay)
+
+    @property
+    def pending(self) -> bool:
+        return bool(self._events)
+
+    def clear(self) -> None:
+        self._events.clear()
+        self.timer.stop()
+
+    def _foreign_dialog(self) -> bool:
+        modal = QApplication.activeModalWidget()
+        return (modal is not None and modal is not self.owner) or (
+            QApplication.activePopupWidget() is not None
+        )
+
+    def defer(self, event: Callable[[], None]) -> bool:
+        # Bypass exactly the replayed entry, not events it may emit reentrantly.
+        if self._replaying:
+            self._replaying = False
+            return False
+        if self._flushing or self._foreign_dialog() or self._events:
+            self._events.append(event)
+            if not self.timer.isActive():
+                self.timer.start()
+            return True
+        return False
+
+    def flush(self) -> None:
+        """Deliver pending presentation before a user action, even inside dialogs."""
+
+        self.timer.stop()
+        self._flushing += 1
+        try:
+            while self._events:
+                self._deliver_next()
+        finally:
+            self._flushing -= 1
+            self.timer.stop()
+
+    def _deliver_next(self) -> None:
+        event = self._events.popleft()
+        self._replaying = True
+        try:
+            event()
+        finally:
+            self._replaying = False
+
+    def _replay(self) -> None:
+        while self._events and not self._foreign_dialog():
+            self._deliver_next()
+        if self._events:
+            self.timer.start()
+        else:
+            self.timer.stop()

@@ -1326,7 +1326,10 @@ class ManualFitEditor(QFrame):
             leave.triggered.connect(
                 lambda _checked=False: self.chain_requested.emit(reference),
             )
-            menu.exec(button.mapToGlobal(position))
+            try:
+                menu.exec(button.mapToGlobal(position))
+            finally:
+                menu.deleteLater()
             return
         action = menu.addAction("New Tie Group")
         action.triggered.connect(self._new_tie_group_emitter(reference))
@@ -1346,7 +1349,10 @@ class ManualFitEditor(QFrame):
                 item.triggered.connect(
                     self._join_tie_emitter(reference, group_id),
                 )
-        menu.exec(button.mapToGlobal(position))
+        try:
+            menu.exec(button.mapToGlobal(position))
+        finally:
+            menu.deleteLater()
 
     def _emit_parameter_edit(self, reference: ParameterReference) -> None:
         controls = self._controls[reference]
