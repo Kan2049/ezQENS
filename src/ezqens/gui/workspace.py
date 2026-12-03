@@ -264,6 +264,44 @@ class WorkspaceTree(QTreeWidget):
         self._selection_anchor = QPersistentModelIndex()
         self._handled_selection_press = False
 
+    def drawBranches(  # noqa: N802 - Qt virtual.
+        self, painter: QPainter, rect: QRect, index: QModelIndex | QPersistentModelIndex
+    ) -> None:
+        # Keep disclosure independent of the platform's selected-row painting.
+        if not self.rootIsDecorated() and not index.parent().isValid():
+            return
+        item = self.itemFromIndex(index)
+        if item is None:
+            return
+        policy = item.childIndicatorPolicy()
+        if policy is QTreeWidgetItem.ChildIndicatorPolicy.DontShowIndicator or (
+            policy
+            is QTreeWidgetItem.ChildIndicatorPolicy.DontShowIndicatorWhenChildless
+            and not self.model().hasChildren(index)
+        ):
+            return
+
+        branch = QRect(0, 0, self.indentation(), rect.height())
+        rtl = self.layoutDirection() is Qt.LayoutDirection.RightToLeft
+        if rtl:
+            branch.moveTopLeft(rect.topLeft())
+        else:
+            branch.moveTopRight(rect.topRight())
+        indicator = QRect(0, 0, 10, 10)
+        indicator.moveCenter(branch.center())
+        expanded = item.isExpanded()
+        name = IconName.CHEVRON_DOWN if expanded else IconName.CHEVRON_RIGHT
+        color = self.palette().color(QPalette.ColorRole.Text).name()
+        icon = load_icon(name, color)
+        if rtl and not expanded:
+            painter.save()
+            painter.translate(indicator.left() + indicator.right() + 1, 0)
+            painter.scale(-1, 1)
+            icon.paint(painter, indicator)
+            painter.restore()
+        else:
+            icon.paint(painter, indicator)
+
     def select_object_for_menu(self, item: QTreeWidgetItem) -> None:
         """Keep a selected range, or select just the context-menu row."""
 

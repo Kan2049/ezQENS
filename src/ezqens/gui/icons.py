@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from enum import Enum
 from importlib import resources
+from math import floor
 
-from PySide6.QtCore import QByteArray, QSize, Qt
-from PySide6.QtGui import QIcon, QPainter, QPixmap
+from PySide6.QtCore import QByteArray, QRect, QRectF, QSize, Qt
+from PySide6.QtGui import QIcon, QIconEngine, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QAbstractButton
+from PySide6.QtWidgets import QAbstractButton, QApplication, QStyleOption
 
 
 class IconName(Enum):
@@ -27,7 +28,52 @@ class IconName(Enum):
     CHEVRON_DOWN = "chevron-down"
 
 
-_ICON_SIZE = 18
+class _SvgIconEngine(QIconEngine):
+    """Render the token-colored SVG at Qt's requested device resolution."""
+
+    def __init__(self, svg: QByteArray) -> None:
+        super().__init__()
+        self._svg = svg
+        self._renderer = QSvgRenderer(svg)
+        self._pixmaps: dict[tuple[int, int, float, QIcon.Mode], QPixmap] = {}
+
+    def clone(self) -> QIconEngine:
+        return _SvgIconEngine(self._svg)
+
+    def pixmap(self, size: QSize, mode: QIcon.Mode, state: QIcon.State) -> QPixmap:
+        return self.scaledPixmap(size, mode, state, 1.0)
+
+    def scaledPixmap(  # noqa: N802 - Qt virtual.
+        self, size: QSize, mode: QIcon.Mode, state: QIcon.State, scale: float
+    ) -> QPixmap:
+        key = (size.width(), size.height(), scale, mode)
+        if key in self._pixmaps:
+            return self._pixmaps[key]
+        pixmap = QPixmap(
+            floor(size.width() * scale + 0.5),
+            floor(size.height() * scale + 0.5),
+        )
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        self._renderer.render(painter, QRectF(pixmap.rect()))
+        painter.end()
+        if mode is not QIcon.Mode.Normal:
+            pixmap = QApplication.style().generatedIconPixmap(
+                mode, pixmap, QStyleOption()
+            )
+        pixmap.setDevicePixelRatio(scale)
+        self._pixmaps[key] = pixmap
+        return pixmap
+
+    def paint(
+        self, painter: QPainter, rect: QRect, mode: QIcon.Mode, state: QIcon.State
+    ) -> None:
+        pixmap = self.scaledPixmap(
+            rect.size(), mode, state, painter.device().devicePixelRatioF()
+        )
+        painter.drawPixmap(rect, pixmap)
+
+
 _icon_cache: dict[tuple[IconName, str], QIcon] = {}
 
 
@@ -44,14 +90,7 @@ def load_icon(name: IconName, color: str) -> QIcon:
         f"{name.value}.svg",
     )
     svg = icon_file.read_text(encoding="utf-8").replace("currentColor", color)
-    renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
-    pixmap = QPixmap(_ICON_SIZE, _ICON_SIZE)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    renderer.render(painter)
-    painter.end()
-
-    icon = QIcon(pixmap)
+    icon = QIcon(_SvgIconEngine(QByteArray(svg.encode("utf-8"))))
     _icon_cache[cache_key] = icon
     return icon
 

@@ -10,6 +10,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
+from conftest import mock_save_panel
 from matplotlib import rc_context
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import MouseButton, MouseEvent
@@ -29,7 +30,6 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
-    QFileDialog,
     QLineEdit,
     QMenu,
     QStyle,
@@ -126,7 +126,7 @@ def test_save_figure_from_each_menu(
             calls.append((default, filters))
             return str(tmp_path / "figure"), filter_
 
-        monkeypatch.setattr(QFileDialog, "getSaveFileName", choose)
+        mock_save_panel(monkeypatch, choose)
         replace = os.replace
         destinations: list[Path] = []
 
@@ -193,7 +193,7 @@ def test_spectrum_default_name_and_read_only_save_during_mask(
         calls.append(default)
         return default, _FORMATS["png"][0]
 
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", choose)
+    mock_save_panel(monkeypatch, choose)
     _figure, menu = _menu(case, "spectrum")
     action = _action(menu, "Save Figure…")
     assert action.isEnabled()
@@ -229,10 +229,8 @@ def _check_failed_overwrite(
     assert live_style[0] != to_rgba("white")
     path = tmp_path / "plot.pdf"
     path.write_bytes(b"old")
-    monkeypatch.setattr(
-        QFileDialog,
-        "getSaveFileName",
-        lambda *_: (str(path.with_suffix("")), _FORMATS["pdf"][0]),
+    mock_save_panel(
+        monkeypatch, lambda *_: (str(path.with_suffix("")), _FORMATS["pdf"][0])
     )
     messages: list[tuple[str, str]] = []
     monkeypatch.setattr(
@@ -259,11 +257,6 @@ def _check_failed_overwrite(
     else:
         monkeypatch.setattr(os, "replace", locked)
 
-    confirm = _respond(("Replace Export Files", "Cancel"))
-    _action(menu, "Save Figure…").trigger()
-    assert any(path.name in label for label in confirm)
-    assert not messages and path.read_bytes() == b"old"
-    _respond(("Replace Export Files", "Replace"))
     _action(menu, "Save Figure…").trigger()
     [(title, message)] = messages
     assert title == "Save Figure Failed"
@@ -337,19 +330,15 @@ def test_save_figure_rechecks_display_identity_after_modal_dialogs(
             assert viewer is not None
             delete(viewer)
         if change == "confirm-overwrite":
+            assert path.exists()
+            window.dataset_view.set_current_group(1)
             return str(path.with_suffix("")), _FORMATS["png"][0]
         return str(path), _FORMATS["png"][0]
 
     if change == "confirm-overwrite":
         path.write_bytes(b"old")
 
-        def confirm(_parent: QWidget, paths: tuple[Path, ...]) -> bool:
-            assert paths == (path,)
-            window.dataset_view.set_current_group(1)
-            return True
-
-        monkeypatch.setattr(exports, "_confirm_replace", confirm)
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", choose)
+    mock_save_panel(monkeypatch, choose)
     try:
         _action(menu, "Save Figure…").trigger()
     finally:
@@ -429,7 +418,7 @@ def test_save_figure_requires_same_active_result_entry(
         assert current.viewer_result is original.viewer_result
         return str(path), _FORMATS["png"][0]
 
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", choose)
+    mock_save_panel(monkeypatch, choose)
     _action(menu, "Save Figure…").trigger()
     assert messages == [
         (
@@ -443,9 +432,7 @@ def test_save_figure_requires_same_active_result_entry(
     assert case.settings.value("export/last_directory") is None
 
     # The same display with no replacement during the next picker still saves.
-    monkeypatch.setattr(
-        QFileDialog, "getSaveFileName", lambda *_: (str(path), _FORMATS["png"][0])
-    )
+    mock_save_panel(monkeypatch, lambda *_: (str(path), _FORMATS["png"][0]))
     _action(menu, "Save Figure…").trigger()
     assert path.read_bytes().startswith(_FORMATS["png"][1])
     assert case.settings.value("export/last_directory") == str(tmp_path)

@@ -140,6 +140,11 @@ class ScientificCanvas(FigureCanvasQTAgg):
         self.figure.set_facecolor(SCIENTIFIC_BACKGROUND)
         self.gesture = CanvasGesture(self)
 
+    def display_pixels(self, logical_pixels: float) -> float:
+        """Scale a Qt logical distance to Matplotlib event coordinates."""
+
+        return logical_pixels * self.device_pixel_ratio
+
     @property
     def pointer_capture_active(self) -> bool:
         """Whether a canvas-owned pointer gesture is currently active."""

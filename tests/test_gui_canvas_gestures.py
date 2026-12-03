@@ -20,7 +20,7 @@ from PySide6.QtGui import (
     QWheelEvent,
 )
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QToolButton, QWidget
+from PySide6.QtWidgets import QApplication, QFileDialog, QToolButton
 from test_gui_export import Case
 from test_gui_export import case as case
 from test_gui_slice3_auto_fit import (
@@ -719,9 +719,10 @@ def test_save_figure_action_shortcut_is_cancelled_by_modal_window_block(
     key.activated.connect(save.trigger)
     observed: list[bool] = []
 
-    def choose(parent: QWidget, *args: object) -> tuple[str, str]:
+    execute = QFileDialog.exec
+
+    def choose(dialog: QFileDialog) -> int:
         assert view.canvas.gesture.active
-        dialog = QFileDialog(parent, "Save Figure")
         dialog.setOption(QFileDialog.Option.DontUseNativeDialog)
 
         def finish() -> None:
@@ -729,10 +730,9 @@ def test_save_figure_action_shortcut_is_cancelled_by_modal_window_block(
             dialog.reject()
 
         QTimer.singleShot(0, finish)
-        dialog.exec()
-        return "", ""
+        return execute(dialog)
 
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", choose)
+    monkeypatch.setattr(QFileDialog, "exec", choose)
     end = _drag_spectrum(view)
     QTest.keyClick(window, Qt.Key.Key_F9)
     _release(view.canvas, end)

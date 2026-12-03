@@ -501,9 +501,10 @@ Save All updates modified saved entries and names untitled fitted items
 together. Cancelling naming cancels removal. Unfitted untitled setups are
 listed as discarded. Dataset removal leaves the source files in place.
 
-The File menu offers New Project (Cmd+N on macOS), Open Project…, Open Recent,
+The File menu offers New Project, Open Project…, Open Recent,
 Close Project, Save Project, Save Project As…, Import Data…, Export…, and Quit,
-in that order. Open, Save, and Save As use the platform shortcuts. Close and
+in that order. The Quit command reads Exit on Windows. New, Open, Close, Save,
+and Save As use platform shortcuts. Close and
 both Save commands act on the Project selected in Workspace. Save opens the
 Save As panel for an untitled Project. A Project name stays the same when the
 file is saved under a different name. The last folder and up to ten recent
@@ -527,6 +528,10 @@ open. Earlier successful saves still apply. Clean Projects close without a
 prompt. A direct Save or Save As with unapplied Mask edits offers Save Mask
 and Project, Save Project Only, or Cancel. Save Project Only keeps the Mask
 task open and writes the last committed Mask.
+
+The Edit menu offers Undo Mask Edit and Redo Mask Edit with the platform
+shortcuts. They are enabled in the Mask task when its edit history allows.
+Focused text fields keep their own text undo and redo.
 
 One self-contained .ezqens file stores both Project names (display and
 workflow), the full workflow and measured datasets, sidebar metadata and order,

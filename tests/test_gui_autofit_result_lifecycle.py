@@ -440,11 +440,16 @@ def test_pending_save_prompt_discards_only_unrun_or_cancels(
         assert prompt.text() == (
             f"{1 if has_branch else 2} selected candidates have not been fit to all Q"
         )
-        assert {button.text() for button in prompt.buttons()} == {
-            "Fit to all Q",
-            "Discard them and Save",
-            "Cancel",
+        role = QMessageBox.ButtonRole
+        assert {
+            button.text(): prompt.buttonRole(button) for button in prompt.buttons()
+        } == {
+            "Fit to all Q": role.AcceptRole,
+            "Discard them and Save": role.DestructiveRole,
+            "Cancel": role.RejectRole,
         }
+        assert prompt.defaultButton().text() == "Fit to all Q"
+        assert prompt.escapeButton().text() == "Cancel"
         if saved:
             QTimer.singleShot(0, name_result)
         QTest.mouseClick(
@@ -545,8 +550,10 @@ def test_pending_save_runs_missing_and_only_saves_after_completed_run(
     assert problem.session.draft is draft and not qt_slot_errors
 
 
+@pytest.mark.parametrize("activation", ("click", "mouse-release", "space-release"))
 def test_cancel_after_real_worker_completion_preserves_pending_automatic_save(
     problem: LifecycleProblem,
+    activation: str,
     monkeypatch: pytest.MonkeyPatch,
     qt_slot_errors: list[BaseException],
 ) -> None:
@@ -565,7 +572,13 @@ def test_cancel_after_real_worker_completion_preserves_pending_automatic_save(
             assert dialog.is_running and dialog._worker_thread is not None
             assert dialog._save_after_run and dialog.cancel_button.isEnabled()
             assert dialog.cancel_button.text() == "Cancel run"
-            QTest.mouseClick(dialog.cancel_button, Qt.MouseButton.LeftButton)
+            if activation == "mouse-release":
+                QTest.mousePress(dialog.cancel_button, Qt.MouseButton.LeftButton)
+            elif activation == "space-release":
+                dialog.cancel_button.setFocus()
+                QTest.keyPress(dialog.cancel_button, Qt.Key.Key_Space)
+            else:
+                QTest.mouseClick(dialog.cancel_button, Qt.MouseButton.LeftButton)
             assert dialog._cancel_event is not None
             assert not dialog._cancel_event.is_set()
             assert dialog.cancel_button.text() == "Cancel run"
@@ -610,6 +623,12 @@ def test_cancel_after_real_worker_completion_preserves_pending_automatic_save(
     QTest.mouseClick(dialog.primary_button, Qt.MouseButton.LeftButton)
     loop.exec()
     assert not dialog.is_running and dialog._worker_thread is None
+    assert dialog.cancel_button.text() == "Cancel"
+    assert dialog.cancel_button.isDown() is (activation != "click")
+    if activation == "mouse-release":
+        QTest.mouseRelease(dialog.cancel_button, Qt.MouseButton.LeftButton)
+    elif activation == "space-release":
+        QTest.keyRelease(dialog.cancel_button, Qt.Key.Key_Space)
     assert clicked == [True] and not qt_slot_errors
     assert len(naming_calls) == 1 and finalizations == ["save"]
     assert not dialog._save_after_run

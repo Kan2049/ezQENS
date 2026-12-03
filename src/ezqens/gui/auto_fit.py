@@ -605,6 +605,8 @@ class AutoFitCandidateDialog(QDialog):
         splitter.setSizes([320, 640])
 
         self.cancel_button = QPushButton("Cancel")
+        self._cancel_pressed_running: bool | None = None
+        self.cancel_button.pressed.connect(self._record_cancel_press)
         self.cancel_button.clicked.connect(self._cancel_or_reject)
         self.primary_button = QPushButton("Apply")
         self.primary_button.setObjectName("autoFitPrimaryButton")
@@ -1745,7 +1747,7 @@ class AutoFitCandidateDialog(QDialog):
             return
         target_left = max(
             _COMPARISON_BASE_LEFT_MARGIN,
-            (clearance + 4.0 * self.preview_canvas.device_pixel_ratio) / figure_width,
+            (clearance + self.preview_canvas.display_pixels(4)) / figure_width,
         )
         if abs(target_left - figure.subplotpars.left) * figure_width <= 1.0:
             return
@@ -2040,8 +2042,17 @@ class AutoFitCandidateDialog(QDialog):
         ):
             self._save_checked_branches()
 
+    def _record_cancel_press(self) -> None:
+        self._cancel_pressed_running = self._running
+
     def _cancel_or_reject(self) -> None:
-        presented_running = self._running
+        pressed_running, self._cancel_pressed_running = (
+            self._cancel_pressed_running,
+            None,
+        )
+        presented_running = (
+            self._running if pressed_running is None else pressed_running
+        )
         self._run_events.flush()
         if self._finalized:
             return
@@ -2073,7 +2084,10 @@ class AutoFitCandidateDialog(QDialog):
             discard = prompt.addButton(
                 "Discard them and Save", QMessageBox.ButtonRole.DestructiveRole
             )
-            prompt.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+            discard.setProperty("destructive", True)
+            cancel = prompt.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+            prompt.setDefaultButton(run)
+            prompt.setEscapeButton(cancel)
             try:
                 prompt.exec()
                 clicked = prompt.clickedButton()

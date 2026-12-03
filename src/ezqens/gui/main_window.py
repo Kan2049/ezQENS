@@ -68,6 +68,7 @@ from ezqens.gui.dialogs import (
     DialogChoice,
     RunEventQueue,
     choose_dialog,
+    choose_save_path,
     confirm_dialog,
     show_message_dialog,
 )
@@ -879,25 +880,39 @@ class MainWindow(QMainWindow):
 
     def _create_actions(self) -> None:
         self.new_project_action = QAction("New Project", self)
-        self.new_project_action.setShortcut(QKeySequence.StandardKey.New)
+        self.new_project_action.setShortcuts(QKeySequence.StandardKey.New)
         self.new_project_action.triggered.connect(self.workspace.new_project)
 
         self.open_project_action = QAction("Open Project…", self)
-        self.open_project_action.setShortcut(QKeySequence.StandardKey.Open)
+        self.open_project_action.setShortcuts(QKeySequence.StandardKey.Open)
         self.open_project_action.triggered.connect(self._prompt_open_project)
 
         self.close_project_action = QAction("Close Project", self)
+        self.close_project_action.setShortcuts(QKeySequence.StandardKey.Close)
         self.close_project_action.triggered.connect(self._close_selected_project)
 
         self.save_project_action = QAction("Save Project", self)
-        self.save_project_action.setShortcut(QKeySequence.StandardKey.Save)
+        self.save_project_action.setShortcuts(QKeySequence.StandardKey.Save)
         self.save_project_action.triggered.connect(lambda: self.save_project())
 
         self.save_project_as_action = QAction("Save Project As…", self)
-        self.save_project_as_action.setShortcut(QKeySequence.StandardKey.SaveAs)
+        save_as_shortcuts = QKeySequence.keyBindings(QKeySequence.StandardKey.SaveAs)
+        if sys.platform == "win32" and not save_as_shortcuts:
+            save_as_shortcuts = [QKeySequence("Ctrl+Shift+S")]
+        self.save_project_as_action.setShortcuts(save_as_shortcuts)
         self.save_project_as_action.triggered.connect(
             lambda: self.save_project(save_as=True)
         )
+
+        self.undo_mask_action = QAction("Undo Mask Edit", self)
+        self.undo_mask_action.setShortcuts(QKeySequence.StandardKey.Undo)
+        self.undo_mask_action.setEnabled(False)
+        self.undo_mask_action.triggered.connect(self._undo_mask)
+
+        self.redo_mask_action = QAction("Redo Mask Edit", self)
+        self.redo_mask_action.setShortcuts(QKeySequence.StandardKey.Redo)
+        self.redo_mask_action.setEnabled(False)
+        self.redo_mask_action.triggered.connect(self._redo_mask)
 
         self.import_data_action = QAction("Import Data…", self)
         self.import_data_action.setShortcut("Ctrl+I")
@@ -956,8 +971,10 @@ class MainWindow(QMainWindow):
             self._appearance_controller.appearance,
         )
 
-        self.quit_action = QAction("Quit ezQENS", self)
-        self.quit_action.setShortcut(QKeySequence.StandardKey.Quit)
+        self.quit_action = QAction(
+            "Exit" if sys.platform == "win32" else "Quit ezQENS", self
+        )
+        self.quit_action.setShortcuts(QKeySequence.StandardKey.Quit)
         self.quit_action.setMenuRole(QAction.MenuRole.QuitRole)
         self.quit_action.triggered.connect(QApplication.closeAllWindows)
 
@@ -1002,6 +1019,11 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         file_menu.addAction(self.quit_action)
 
+        edit_menu = menu_bar.addMenu("&Edit")
+        assert edit_menu is not None
+        edit_menu.addAction(self.undo_mask_action)
+        edit_menu.addAction(self.redo_mask_action)
+
         analysis_menu = menu_bar.addMenu("&Analysis")
         assert analysis_menu is not None
         # Q Rebin is hidden for v1.0; re-enable with the resolution energy cut in v1.1.
@@ -1021,7 +1043,14 @@ class MainWindow(QMainWindow):
         help_menu = menu_bar.addMenu("&Help")
         assert help_menu is not None
         help_menu.addAction(self.about_action)
-        for menu in (file_menu, analysis_menu, view_menu, appearance_menu, help_menu):
+        for menu in (
+            file_menu,
+            edit_menu,
+            analysis_menu,
+            view_menu,
+            appearance_menu,
+            help_menu,
+        ):
             menu.aboutToShow.connect(self.dataset_view.cancel_canvas_gestures)
 
     def _build_central_workspace(self) -> QWidget:
@@ -1684,20 +1713,14 @@ class MainWindow(QMainWindow):
         return project
 
     def _choose_project_destination(self, project: ProjectState) -> Path | None:
-        dialog = QFileDialog(self, "Save Project As")
-        try:
-            dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
-            dialog.setNameFilter("ezQENS Project (*.ezqens)")
-            dialog.setDefaultSuffix(PROJECT_SUFFIX.removeprefix("."))
-            folder = self._last_project_folder()
-            if folder:
-                dialog.setDirectory(folder)
-            dialog.selectFile(project.name + PROJECT_SUFFIX)
-            if dialog.exec() == QFileDialog.DialogCode.Accepted:
-                return Path(dialog.selectedFiles()[0])
-            return None
-        finally:
-            dialog.deleteLater()
+        folder = self._last_project_folder()
+        return choose_save_path(
+            self,
+            "Save Project As",
+            project.name + PROJECT_SUFFIX,
+            {f"ezQENS Project (*{PROJECT_SUFFIX})": PROJECT_SUFFIX.removeprefix(".")},
+            directory=Path(folder) if folder else None,
+        )
 
     def _flush_project_run_events(self) -> None:
         self._fit_all_q_events.flush()
@@ -5471,8 +5494,12 @@ class MainWindow(QMainWindow):
 
     def _sync_mask_controls(self, _group_index: int | None = None) -> None:
         draft = self._mask_draft
-        self.mask_undo_button.setEnabled(draft is not None and draft.can_undo)
-        self.mask_redo_button.setEnabled(draft is not None and draft.can_redo)
+        can_undo = draft is not None and draft.can_undo
+        can_redo = draft is not None and draft.can_redo
+        self.mask_undo_button.setEnabled(can_undo)
+        self.mask_redo_button.setEnabled(can_redo)
+        self.undo_mask_action.setEnabled(can_undo)
+        self.redo_mask_action.setEnabled(can_redo)
         self.mask_disable_auto_button.setEnabled(
             draft is not None and draft.can_disable_auto_mask,
         )

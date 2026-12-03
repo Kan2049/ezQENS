@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
-from ezqens.gui.dialogs import confirm_dialog, show_message_dialog
+from ezqens.gui.dialogs import choose_save_path, confirm_dialog, show_message_dialog
 from ezqens.gui.scientific_canvas import (
     SCIENTIFIC_BACKGROUND,
     SCIENTIFIC_MEASURED_COLOR,
@@ -286,16 +286,11 @@ def choose_destinations(
     default = _default_directory(files[0].target.dataset.source_path, settings)
     paths: tuple[Path, ...]
     if len(files) == 1:
-        chosen, _filter = QFileDialog.getSaveFileName(
-            parent, "Export", str(default / files[0].name), _FILE_FILTER
+        path = choose_save_path(
+            parent, "Export", files[0].name, {_FILE_FILTER: "dat"}, directory=default
         )
-        if not chosen:
+        if path is None:
             return None
-        path = Path(chosen)
-        if path.suffix.casefold() != ".dat":
-            path = Path(f"{path}.dat")
-            if os.path.lexists(path) and not _confirm_replace(parent, (path,)):
-                return None
         paths = (path,)
     else:
         chosen = QFileDialog.getExistingDirectory(parent, "Export", str(default))
@@ -334,21 +329,20 @@ def save_figure(
         )
         return False
 
-    chosen, selected_filter = QFileDialog.getSaveFileName(
+    path = choose_save_path(
         parent,
         "Save Figure",
-        str(_default_directory(source, settings) / f"{name}.png"),
-        ";;".join(_FIGURE_FORMATS),
+        f"{name}.png",
+        _FIGURE_FORMATS,
+        directory=_default_directory(source, settings),
+        before_replace=check_view,
     )
-    if not chosen or not check_view():
+    if path is None:
+        if not isValid(parent):
+            check_view()
         return
-    path = Path(chosen)
-    if path.suffix[1:].casefold() not in _FIGURE_FORMATS.values():
-        path = Path(f"{path}.{_FIGURE_FORMATS.get(selected_filter, 'png')}")
-        if os.path.lexists(path):
-            confirmed = _confirm_replace(dialog_parent(), (path,))
-            if not check_view() or not confirmed:
-                return
+    if not check_view():
+        return
     temporary = path.with_name(f".ezqens-figure-{uuid4().hex}")
     try:
         # Exclusive create with the ordinary process umask, like data export.

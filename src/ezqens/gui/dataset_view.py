@@ -28,6 +28,7 @@ from PySide6.QtGui import (
     QDragMoveEvent,
     QDropEvent,
     QKeyEvent,
+    QKeySequence,
     QMouseEvent,
 )
 from PySide6.QtWidgets import (
@@ -1451,7 +1452,7 @@ class ReducedDatasetView(QWidget):
             editor = QLineEdit(value, self.canvas)
             editor.setObjectName("maskBoundaryValueEditor")
             width = max(72, editor.fontMetrics().horizontalAdvance(editor.text()) + 16)
-            ratio = self.canvas.device_pixel_ratio
+            ratio = self.canvas.display_pixels(1.0)
             x = round(bbox.x0 / ratio)
             y = round((self.canvas.figure.bbox.height - bbox.y1) / ratio)
             editor.resize(width, editor.sizeHint().height())
@@ -1770,7 +1771,6 @@ class ReducedDatasetView(QWidget):
         """Choose Group/Q pairs using their available display width."""
 
         q_values = self._editable_q_center_values(dataset)
-        ratio = self.overview_canvas.device_pixel_ratio
         fontsize = 8 if axes is self.overview_axes else 7
         widths = self._navigation_label_widths(
             dataset,
@@ -1783,16 +1783,16 @@ class ReducedDatasetView(QWidget):
             ],
             dtype=np.float64,
         )
-        edge_clearance = 3.0 * ratio
+        edge_clearance = self.overview_canvas.display_pixels(3)
         right_bound = axes.bbox.xmax - edge_clearance
         if q_values is not None:
             right_bound -= self._rendered_text_width(Q_DISPLAY_UNIT, fontsize=7)
-            right_bound -= 8.0 * ratio
+            right_bound -= self.overview_canvas.display_pixels(8)
         return _discrete_label_indices(
             positions,
             widths,
             display_bounds=(axes.bbox.xmin + edge_clearance, right_bound),
-            gap=8.0 * ratio,
+            gap=self.overview_canvas.display_pixels(8),
         )
 
     def _navigation_label_widths(
@@ -1850,7 +1850,6 @@ class ReducedDatasetView(QWidget):
         )
         if base_limits is not None:
             axes.set_xlim(base_limits)
-        ratio = self.overview_canvas.device_pixel_ratio
         widths = self._navigation_label_widths(dataset, fontsize=fontsize)
         has_q_scale = self._editable_q_center_values(dataset) is not None
         unit_width = (
@@ -1858,12 +1857,17 @@ class ReducedDatasetView(QWidget):
             if has_q_scale
             else 0.0
         )
-        unit_clearance = 8.0 * ratio if has_q_scale else 0.0
-        rendered_slack = 1.0 * ratio
-        left_target = axes.bbox.xmin + 3.0 * ratio + widths[0] / 2.0 + rendered_slack
+        unit_clearance = self.overview_canvas.display_pixels(8) if has_q_scale else 0.0
+        rendered_slack = self.overview_canvas.display_pixels(1)
+        left_target = (
+            axes.bbox.xmin
+            + self.overview_canvas.display_pixels(3)
+            + widths[0] / 2.0
+            + rendered_slack
+        )
         right_target = (
             axes.bbox.xmax
-            - 3.0 * ratio
+            - self.overview_canvas.display_pixels(3)
             - unit_width
             - unit_clearance
             - widths[-1] / 2.0
@@ -2522,7 +2526,7 @@ class ReducedDatasetView(QWidget):
             return
         distance = QApplication.styleHints().mouseDoubleClickDistance()
         if max(abs(x - start[0]), abs(y - start[1])) > (
-            distance * self.canvas.device_pixel_ratio
+            self.canvas.display_pixels(distance)
         ):
             self._mask_dragged = True
 
@@ -2781,9 +2785,7 @@ class ReducedDatasetView(QWidget):
         event_x = getattr(event, "x", None)
         event_y = getattr(event, "y", None)
         if event_x is not None:
-            tolerance = BOUNDARY_HIT_RADIUS_LOGICAL_PX * max(
-                1.0, float(self.canvas.devicePixelRatioF())
-            )
+            tolerance = self.canvas.display_pixels(BOUNDARY_HIT_RADIUS_LOGICAL_PX)
             if event_y is not None and not (
                 self.spectrum_axes.bbox.y0 - tolerance
                 <= float(event_y)
@@ -2918,7 +2920,10 @@ class ReducedDatasetView(QWidget):
     def _set_mask_operation_feedback(self, operation: str, *, inverted: bool) -> None:
         text = operation.title()
         if inverted:
-            text += " (Option/Alt)"
+            alt = QKeySequence(Qt.Key.Key_Alt).toString(
+                QKeySequence.SequenceFormat.NativeText
+            )
+            text += f" ({alt})"
         if self.mask_operation_feedback != text:
             self.mask_operation_feedback = text
             self.mask_operation_feedback_changed.emit(text)

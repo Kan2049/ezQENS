@@ -1347,6 +1347,7 @@ def test_axes_edge_boundaries_are_hittable_and_require_explicit_manual_intent(
 
     with monkeypatch.context() as high_dpi:
         high_dpi.setattr(view.canvas, "devicePixelRatioF", lambda: 2.0)
+        high_dpi.setattr(view.canvas, "_device_pixel_ratio", 2.0)
         view.canvas.draw()  # type: ignore[no-untyped-call]
         high_dpi_press = MouseEvent(
             "button_press_event",

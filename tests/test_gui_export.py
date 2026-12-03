@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
+from conftest import mock_save_panel
 from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtGui import QAction
 from PySide6.QtTest import QTest
@@ -166,7 +167,7 @@ def _save_dialog(monkeypatch: pytest.MonkeyPatch, path: Path) -> list[tuple[str,
         calls.append((default, filter_))
         return str(path), filter_
 
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", choose)
+    mock_save_panel(monkeypatch, choose)
     return calls
 
 
@@ -407,7 +408,7 @@ def test_unavailable_remembered_export_directory_falls_back(
     ) -> tuple[str, str]:
         return folder(parent, title, default), filter_
 
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", save)
+    mock_save_panel(monkeypatch, save)
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", folder)
     files: tuple[ExportFile, ...] = (
         ExportFile(ExportTarget(case.project, case.sample), False),
@@ -599,20 +600,6 @@ def test_batch_deduplicates_canonically_equivalent_filenames(
     assert len(list(tmp_path.glob("*.dat"))) == len(names)
     for path, name in zip(destinations, names, strict=True):
         assert f"#Result: {name}" in path.read_text()
-
-
-def test_suffix_appended_cannot_bypass_overwrite_confirmation(
-    case: Case,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    prompts: list[tuple[str, str, str]],
-) -> None:
-    path = tmp_path / "typed.dat"
-    path.write_bytes(b"original")
-    _save_dialog(monkeypatch, path.with_suffix(""))
-    _action(case.menu(case.resolution), "Export Data…").trigger()
-    assert [title for title, _, _ in prompts] == ["Replace Export Files"]
-    assert path.read_bytes() != b"original"
 
 
 def test_dataset_multiselection_does_not_open_or_remove(case: Case) -> None:

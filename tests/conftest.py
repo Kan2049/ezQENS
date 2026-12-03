@@ -6,7 +6,7 @@ import os
 import sys
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
@@ -27,6 +27,34 @@ def qt_slot_errors(monkeypatch: pytest.MonkeyPatch) -> list[BaseException]:
         sys, "excepthook", lambda _kind, error, _traceback: errors.append(error)
     )
     return errors
+
+
+def mock_save_panel(
+    monkeypatch: pytest.MonkeyPatch,
+    choose: Callable[[QWidget, str, str, str], tuple[str, str]],
+) -> None:
+    """Replace the modal interaction while keeping QFileDialog's path handling."""
+
+    from PySide6.QtWidgets import QDialog, QFileDialog
+    from shiboken6 import isValid
+
+    def execute(dialog: QFileDialog) -> int:
+        parent = dialog.parentWidget()
+        assert parent is not None
+        path, selected_filter = choose(
+            parent,
+            dialog.windowTitle(),
+            dialog.selectedFiles()[0],
+            ";;".join(dialog.nameFilters()),
+        )
+        if not path or not isValid(dialog):
+            return QDialog.DialogCode.Rejected.value
+        dialog.selectNameFilter(selected_filter)
+        dialog.filterSelected.emit(selected_filter)
+        dialog.selectFile(path)
+        return QDialog.DialogCode.Accepted.value
+
+    monkeypatch.setattr(QFileDialog, "exec", execute)
 
 
 @contextmanager

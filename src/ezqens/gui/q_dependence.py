@@ -533,7 +533,7 @@ class ParameterViewer(QDialog):
 
     def _hit(self, event: MouseEvent) -> tuple[int, str] | None:
         best = None
-        distance = 9.0 * self.canvas.devicePixelRatioF()
+        distance = self.canvas.display_pixels(9.0)
         for axes, index, q, value, text in self.hits:
             if event.inaxes is not axes:
                 continue
@@ -592,10 +592,9 @@ class ParameterViewer(QDialog):
             return
         end, pixels = clamped_axes_data_point(axes, (float(event.x), float(event.y)))
         self.canvas.gesture.finish()
-        if (
-            max(abs(pixels[0] - display[0]), abs(pixels[1] - display[1]))
-            >= 4 * self.canvas.devicePixelRatioF()
-        ):
+        if max(
+            abs(pixels[0] - display[0]), abs(pixels[1] - display[1])
+        ) >= self.canvas.display_pixels(4):
             if end[0] != start[0] and end[1] != start[1]:
                 axes.set_xlim(min(start[0], end[0]), max(start[0], end[0]))
                 axes.set_ylim(min(start[1], end[1]), max(start[1], end[1]))
@@ -656,7 +655,7 @@ class ParameterViewer(QDialog):
             return
         for axes, _index, q, reason in self.unavailable:
             x, y = axes.get_xaxis_transform().transform((q, 0.025))
-            if np.hypot(x - event.x, y - event.y) < 9 * self.canvas.devicePixelRatioF():
+            if np.hypot(x - event.x, y - event.y) < self.canvas.display_pixels(9):
                 self.canvas.setToolTip(reason)
                 return
         self.canvas.setToolTip("")

@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
+import os
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
-    QHBoxLayout,
+    QDialogButtonBox,
+    QFileDialog,
     QLabel,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid
 
 
 @dataclass(frozen=True)
@@ -26,6 +30,7 @@ class DialogChoice:
     value: str
     destructive: bool = False
     default: bool = False
+    role: QDialogButtonBox.ButtonRole | None = None
 
 
 def choose_dialog(
@@ -51,15 +56,23 @@ def choose_dialog(
     body.setObjectName("ezqensDialogMessage")
     body.setWordWrap(True)
 
-    buttons = QHBoxLayout()
-    buttons.setContentsMargins(0, 0, 0, 0)
-    buttons.setSpacing(6)
-    buttons.addStretch(1)
+    buttons = QDialogButtonBox()
+    default_button = None
     for choice in choices:
         button = QPushButton(choice.text)
         button.setProperty("destructive", choice.destructive)
-        button.setDefault(choice.default)
+        if choice.role is not None:
+            role = choice.role
+        elif choice.value == cancel_value and len(choices) > 1:
+            role = QDialogButtonBox.ButtonRole.RejectRole
+        elif choice.destructive:
+            role = QDialogButtonBox.ButtonRole.DestructiveRole
+        else:
+            role = QDialogButtonBox.ButtonRole.AcceptRole
+        buttons.addButton(button, role)
         button.setAutoDefault(choice.default)
+        if choice.default:
+            default_button = button
 
         def accept(
             _checked: bool = False,
@@ -68,17 +81,21 @@ def choose_dialog(
         ) -> None:
             nonlocal selected
             selected = value
-            dialog.accept()
+            if value == cancel_value and len(choices) > 1:
+                dialog.reject()
+            else:
+                dialog.accept()
 
         button.clicked.connect(accept)
-        buttons.addWidget(button)
+    if default_button is not None:
+        default_button.setDefault(True)
 
     layout = QVBoxLayout(dialog)
     layout.setContentsMargins(16, 14, 16, 14)
     layout.setSpacing(8)
     layout.addWidget(heading)
     layout.addWidget(body)
-    layout.addLayout(buttons)
+    layout.addWidget(buttons)
     dialog.setWindowModality(Qt.WindowModality.WindowModal)
     try:
         dialog.exec()
@@ -109,6 +126,7 @@ def confirm_dialog(
                     "accept",
                     destructive=destructive,
                     default=True,
+                    role=QDialogButtonBox.ButtonRole.AcceptRole,
                 ),
             ),
             cancel_value="cancel",
@@ -127,6 +145,60 @@ def show_message_dialog(parent: QWidget | None, title: str, message: str) -> Non
         (DialogChoice("OK", "ok", default=True),),
         cancel_value="ok",
     )
+
+
+def _final_save_path(path: Path, suffix: str) -> Path:
+    extension = f".{suffix}"
+    if path.name.casefold().endswith(extension.casefold()):
+        return path
+    return path.with_name(path.name + extension)
+
+
+def choose_save_path(
+    parent: QWidget,
+    title: str,
+    filename: str,
+    formats: dict[str, str],
+    *,
+    directory: Path | None = None,
+    before_replace: Callable[[], bool] | None = None,
+) -> Path | None:
+    """Use the platform picker and check replacements for appended suffixes."""
+
+    dialog = QFileDialog(parent, title)
+    try:
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setNameFilters(list(formats))
+        suffix = next(iter(formats.values()))
+        dialog.setDefaultSuffix(suffix)
+        dialog.filterSelected.connect(
+            lambda selected: dialog.setDefaultSuffix(formats.get(selected, suffix))
+        )
+        if directory is not None:
+            dialog.setDirectory(str(directory))
+        dialog.selectFile(filename)
+        if dialog.exec() != QDialog.DialogCode.Accepted or not isValid(dialog):
+            return None
+        path = Path(dialog.selectedFiles()[0])
+        final_path = _final_save_path(
+            path, formats.get(dialog.selectedNameFilter(), suffix)
+        )
+    finally:
+        if isValid(dialog):
+            dialog.deleteLater()
+
+    if path != final_path and os.path.lexists(final_path):
+        if before_replace is not None and not before_replace():
+            return None
+        if not confirm_dialog(
+            parent,
+            "Replace File",
+            f"Replace the existing file “{final_path.name}”?",
+            accept_text="Replace",
+            destructive=True,
+        ):
+            return None
+    return final_path
 
 
 class RunEventQueue:

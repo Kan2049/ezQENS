@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from functools import cache
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtGui import QPalette
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication
 
 from ezqens.gui.scientific_canvas import SCIENTIFIC_LORENTZIAN_COLORS
@@ -193,7 +196,9 @@ def _color_scheme_from_qt(
         return ColorScheme.DARK
     if scheme is Qt.ColorScheme.Light:
         return ColorScheme.LIGHT
-    window_color = application.palette().color(QPalette.ColorRole.Window)
+    window_color = (
+        application.style().standardPalette().color(QPalette.ColorRole.Window)
+    )
     return ColorScheme.DARK if window_color.lightness() < 128 else ColorScheme.LIGHT
 
 
@@ -213,10 +218,22 @@ def indicator_tokens_for(scheme: ColorScheme) -> SemanticIndicatorTokens:
     return DARK_INDICATORS if scheme is ColorScheme.DARK else LIGHT_INDICATORS
 
 
+@cache
+def _control_glyphs(color: str) -> TemporaryDirectory[str]:
+    """Keep token-colored SVGs available to Qt's stylesheet URL loader."""
+
+    directory = TemporaryDirectory(prefix="ezqens-controls-")
+    for template in (Path(__file__).parent / "assets" / "controls").glob("*.svg"):
+        svg = template.read_text(encoding="utf-8").replace("currentColor", color)
+        (Path(directory.name) / template.name).write_text(svg, encoding="utf-8")
+    return directory
+
+
 def application_stylesheet(tokens: DesignTokens) -> str:
     """Build the restrained stylesheet for application chrome only."""
 
     layout = DEFAULT_LAYOUT_TOKENS
+    controls = Path(_control_glyphs(tokens.text_secondary).name).as_posix()
     indicators = indicator_tokens_for(
         ColorScheme.DARK if tokens is DARK_TOKENS else ColorScheme.LIGHT,
     )
@@ -286,7 +303,7 @@ QPushButton:disabled, QToolButton:disabled {{
     border-color: {tokens.canvas_boundary};
     color: {tokens.disabled};
 }}
-QComboBox, QLineEdit, QPlainTextEdit, QSpinBox {{
+QComboBox, QLineEdit, QPlainTextEdit, QAbstractSpinBox {{
     background: {tokens.surface_input};
     border: 1px solid {tokens.border_subtle};
     border-radius: {tokens.control_radius}px;
@@ -295,23 +312,88 @@ QComboBox, QLineEdit, QPlainTextEdit, QSpinBox {{
     font-weight: {TYPOGRAPHY.control_weight};
     padding: 3px {layout.control_horizontal_padding - 2}px;
 }}
-QComboBox:hover, QLineEdit:hover, QPlainTextEdit:hover, QSpinBox:hover {{
+QComboBox:hover, QLineEdit:hover, QPlainTextEdit:hover, QAbstractSpinBox:hover {{
     border-color: {tokens.border_focus};
 }}
-QComboBox:focus, QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus {{
+QComboBox:focus, QLineEdit:focus, QPlainTextEdit:focus, QAbstractSpinBox:focus {{
     border: 1px solid {tokens.border_focus};
 }}
-QComboBox:disabled, QLineEdit:disabled, QPlainTextEdit:disabled, QSpinBox:disabled {{
+QComboBox:disabled, QLineEdit:disabled, QPlainTextEdit:disabled,
+QAbstractSpinBox:disabled {{
     background: {tokens.surface};
     color: {tokens.disabled};
+}}
+QComboBox {{
+    padding-right: 20px;
 }}
 QComboBox::drop-down {{
     border: 0;
     width: 18px;
 }}
-QComboBox::down-arrow {{
+QComboBox::down-arrow, QAbstractSpinBox::down-arrow {{
+    image: url("{controls}/down.svg");
+    width: 10px;
+    height: 10px;
+}}
+QAbstractSpinBox {{
+    padding-right: 18px;
+}}
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{
+    subcontrol-origin: border;
+    width: 16px;
+    border: 0;
+    border-left: 1px solid {tokens.border_subtle};
+}}
+QAbstractSpinBox::up-button {{
+    subcontrol-position: top right;
+}}
+QAbstractSpinBox::down-button {{
+    subcontrol-position: bottom right;
+}}
+QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover {{
+    background: {tokens.surface_selected};
+}}
+QAbstractSpinBox::up-arrow {{
+    image: url("{controls}/up.svg");
+    width: 10px;
+    height: 10px;
+}}
+QCheckBox, QRadioButton {{
+    color: {tokens.text_primary};
+    spacing: {tokens.space_small}px;
+}}
+QCheckBox:disabled, QRadioButton:disabled {{
+    color: {tokens.disabled};
+}}
+QCheckBox::indicator, QRadioButton::indicator, QTreeWidget::indicator {{
+    width: 11px;
+    height: 11px;
+    border: 1px solid {tokens.text_muted};
+    border-radius: 3px;
+    background: {tokens.surface_input};
+}}
+QCheckBox::indicator:checked, QTreeWidget::indicator:checked {{
+    image: url("{controls}/check.svg");
+    border-color: {tokens.accent};
+    background: {tokens.surface_selected};
+}}
+QCheckBox::indicator:indeterminate, QTreeWidget::indicator:indeterminate {{
+    image: url("{controls}/mixed.svg");
+    border-color: {tokens.accent};
+}}
+QRadioButton::indicator {{
+    border-radius: 6px;
+}}
+QRadioButton::indicator:checked {{
     width: 7px;
     height: 7px;
+    border: 3px solid {tokens.surface_selected};
+    background: {tokens.accent};
+}}
+QCheckBox::indicator:disabled, QRadioButton::indicator:disabled,
+QTreeWidget::indicator:disabled {{
+    border-color: {tokens.disabled};
+    background: {tokens.surface};
 }}
 #newProjectButton, #importDataButton, #exportButton {{
     background: {tokens.surface};
@@ -342,7 +424,7 @@ QToolButton[controlKind="split"]::menu-arrow {{
 #groupSpinBox {{
     background: {tokens.surface_input};
     color: {tokens.text_primary};
-    padding: 2px 4px;
+    padding: 2px 18px 2px 4px;
 }}
 #inspectorButton {{
     border-color: transparent;
@@ -523,6 +605,12 @@ QTreeWidget {{
 QTreeWidget::viewport {{
     background: transparent;
 }}
+QTreeWidget::branch:has-children:closed {{
+    image: url("{controls}/right.svg");
+}}
+QTreeWidget::branch:has-children:open {{
+    image: url("{controls}/down.svg");
+}}
 QTreeWidget::item {{
     border-radius: 4px;
     padding: 4px;
@@ -533,6 +621,22 @@ QTreeWidget::item:hover {{
 QTreeWidget::item:focus {{
     border: 1px solid {tokens.border_focus};
 }}
+QScrollBar {{
+    background: {tokens.surface_input};
+    border: 0;
+}}
+QScrollBar:vertical {{ width: 10px; }}
+QScrollBar:horizontal {{ height: 10px; }}
+QScrollBar::handle {{
+    background: {tokens.text_muted};
+    border: 2px solid {tokens.surface_input};
+    border-radius: 5px;
+}}
+QScrollBar::handle:vertical {{ min-height: 24px; }}
+QScrollBar::handle:horizontal {{ min-width: 24px; }}
+QScrollBar::handle:hover {{ background: {tokens.text_secondary}; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 QSplitter::handle {{
     background: transparent;
     border: 0;
@@ -625,10 +729,10 @@ QMenu::separator {{
 #ezqensDialogMessage {{
     color: {tokens.text_secondary};
 }}
-#ezqensDialog QPushButton[destructive="true"] {{
+QPushButton[destructive="true"] {{
     color: {tokens.danger};
 }}
-#ezqensDialog QPushButton[destructive="true"]:hover {{
+QPushButton[destructive="true"]:hover {{
     background: {tokens.surface_hover};
     border-color: {tokens.danger};
 }}
@@ -655,7 +759,28 @@ def apply_application_theme(
 ) -> ColorScheme:
     """Apply centralized chrome styling while retaining native Qt behavior."""
     selected_scheme = scheme or system_color_scheme(application)
-    application.setStyleSheet(application_stylesheet(tokens_for(selected_scheme)))
+    tokens = tokens_for(selected_scheme)
+    palette = application.palette()
+    for role, value in {
+        QPalette.ColorRole.Window: tokens.surface,
+        QPalette.ColorRole.WindowText: tokens.text_primary,
+        QPalette.ColorRole.Base: tokens.surface_input,
+        QPalette.ColorRole.AlternateBase: tokens.surface_hover,
+        QPalette.ColorRole.Text: tokens.text_primary,
+        QPalette.ColorRole.Button: tokens.surface,
+        QPalette.ColorRole.ButtonText: tokens.text_primary,
+        QPalette.ColorRole.Highlight: tokens.accent,
+        QPalette.ColorRole.HighlightedText: tokens.surface_input,
+    }.items():
+        palette.setColor(role, QColor(value))
+    for role in (
+        QPalette.ColorRole.WindowText,
+        QPalette.ColorRole.Text,
+        QPalette.ColorRole.ButtonText,
+    ):
+        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor(tokens.disabled))
+    application.setPalette(palette)
+    application.setStyleSheet(application_stylesheet(tokens))
     return selected_scheme
 
 

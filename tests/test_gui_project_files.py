@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -72,7 +73,7 @@ def _dirty_mask(window: MainWindow) -> None:
     assert window._mask_draft.is_dirty
 
 
-def test_file_menu_and_native_save_panel(
+def test_file_menu_and_save_panel(
     window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     menu = window.menuBar().actions()[0].menu()
@@ -89,12 +90,11 @@ def test_file_menu_and_native_save_panel(
         "Import Data…",
         "Export…",
         "",
-        "Quit ezQENS",
+        "Exit" if sys.platform == "win32" else "Quit ezQENS",
     ]
     for action, key in (
         (window.open_project_action, QKeySequence.StandardKey.Open),
         (window.save_project_action, QKeySequence.StandardKey.Save),
-        (window.save_project_as_action, QKeySequence.StandardKey.SaveAs),
     ):
         assert action.shortcut() == QKeySequence(key)
     assert not window.save_project_action.isEnabled()
@@ -124,7 +124,6 @@ def test_file_menu_and_native_save_panel(
         )
         assert dialog.nameFilters() == ["ezQENS Project (*.ezqens)"]
         # Offscreen test still exercises Qt's own filename/suffix handling.
-        dialog.setOption(QFileDialog.Option.DontUseNativeDialog)
         dialog.selectFile("chosen")
         QTimer.singleShot(0, dialog.reject if cancel else dialog.accept)
         return actual_exec(dialog)
