@@ -32,6 +32,7 @@ from ezqens.fitting import (
     ParameterFamily,
     ParameterReference,
 )
+from ezqens.gui.display_format import format_number
 from ezqens.gui.q_dependence import ParameterViewer
 from ezqens.gui.result_presentation import (
     lorentzian_slots,
@@ -488,7 +489,8 @@ def test_unfitted_qs_are_gaps_and_tooltip_retains_derived_warnings(
     view.canvas.callbacks.process(
         "motion_notify_event", MouseEvent("motion_notify_event", view.canvas, x, y)
     )
-    assert view.canvas.toolTip() and "Q =" in view.canvas.toolTip()
+    assert f"Q = {format_number(q)} ·" in view.canvas.toolTip()
+    assert f": {format_number(value)}" in view.canvas.toolTip()
     for line in axes.lines:
         if line.get_label() in {"L1", "L2"}:
             assert np.all(np.isnan(np.asarray(line.get_ydata())[1:]))
@@ -844,9 +846,7 @@ def test_real_available_uncertainty_matches_info_and_capped_bars(
     assert estimate.standard_error is not None and estimate.standard_error > 0
     widgets = window.manual_fit_editor._result_rows[reference]
     assert widgets.uncertainty.text() != "—"
-    assert float(widgets.uncertainty.text()) == pytest.approx(
-        estimate.standard_error, abs=0.00051
-    )
+    assert widgets.uncertainty.text() == format_number(estimate.standard_error)
     assert view.derived is not None
     quantity = view.derived.lorentzian_series(1)[0]
     assert quantity is not None

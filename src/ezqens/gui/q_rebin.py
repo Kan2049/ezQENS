@@ -36,6 +36,7 @@ from ezqens.domain import (
     uniform_q_bins,
 )
 from ezqens.gui.dialogs import confirm_dialog
+from ezqens.gui.display_format import format_number, format_unit
 from ezqens.gui.q_editor import EXPLICIT_VALUES, parse_q_values
 from ezqens.gui.q_editor import REGULAR_GRID as _REGULAR_GRID
 from ezqens.gui.scientific_canvas import ScientificCanvas
@@ -459,7 +460,9 @@ class QRebinDialog(QDialog):
             self.legality_label.setText(str(error))
             return False
         self._exclusions.append(interval)
-        self.exclusion_list.addItem(f"{interval.lower_q:.6g} – {interval.upper_q:.6g}")
+        self.exclusion_list.addItem(
+            f"{format_number(interval.lower_q)} – {format_number(interval.upper_q)}"
+        )
         self._refresh_preview()
         return True
 
@@ -671,8 +674,8 @@ class QRebinDialog(QDialog):
             self.regular_coverage_label.clear()
         else:
             self.regular_coverage_label.setText(
-                f"Requested Upper: {upper:.12g} · "
-                f"Actual covered upper edge: {actual_upper:.12g}"
+                f"Requested Upper: {format_number(upper)} · "
+                f"Actual covered upper edge: {format_number(actual_upper)}"
             )
         return q_bins
 
@@ -776,7 +779,7 @@ class QRebinDialog(QDialog):
             return f"{len(dataset.spectra)} Groups · explicit Q edges unavailable"
         return (
             f"{q_bins.group_count} Groups · edges "
-            f"{q_bins.edges[0]:.6g} … {q_bins.edges[-1]:.6g} Å⁻¹"
+            f"{format_number(q_bins.edges[0])} … {format_number(q_bins.edges[-1])} Å⁻¹"
         )
 
     def _prepared_workflow(
@@ -875,8 +878,8 @@ class QRebinDialog(QDialog):
         target_bins = QBins.from_edges(specification.target_edges)
         self.target_preview_label.setText(
             f"{target_bins.group_count} target Groups · explicit edges "
-            f"{specification.target_edges[0]:.6g} … "
-            f"{specification.target_edges[-1]:.6g}"
+            f"{format_number(specification.target_edges[0])} … "
+            f"{format_number(specification.target_edges[-1])}"
         )
         self._draw_preview(target_bins)
 
@@ -976,7 +979,7 @@ class QRebinDialog(QDialog):
         self.previous_button.setEnabled(self.current_target_group > 0)
         self.next_button.setEnabled(self.current_target_group + 1 < q_bins.group_count)
         self.current_q_label.setText(
-            f"Q = {q_bins.q_values[self.current_target_group]:.6g} Å⁻¹"
+            f"Q = {format_number(q_bins.q_values[self.current_target_group])} Å⁻¹"
         )
 
     def _draw_preview(self, target_bins: QBins | None) -> None:
@@ -1068,7 +1071,7 @@ class QRebinDialog(QDialog):
                 hatch="//",
             )
         axes.set_xlim(float(source_bins.edges[0]), float(source_bins.edges[-1]))
-        axes.set_ylabel(f"Energy ({source.spectra[0].energy_unit})")
+        axes.set_ylabel(f"Energy ({format_unit(source.spectra[0].energy_unit)})")
         axes.tick_params(axis="x", labelbottom=False)
         axes.set_title(
             f"Preserved reduced source · {len(source.spectra)} Groups",
@@ -1083,7 +1086,7 @@ class QRebinDialog(QDialog):
         widest = (
             max(
                 max(len(str(target_bins.group_count)), 1),
-                max(len(f"{value:.4g}") for value in q_values),
+                max(len(format_number(value)) for value in q_values),
             )
             * 8.0
             * 0.62
@@ -1119,7 +1122,7 @@ class QRebinDialog(QDialog):
         q_axis = axes.secondary_xaxis("bottom")
         q_axis.set_xticks(q_values[indices])
         q_axis.set_xticklabels(
-            [f"{q_values[index]:.4g}" for index in self.visible_label_indices],
+            [format_number(q_values[index]) for index in self.visible_label_indices],
             fontsize=7,
         )
         q_axis.set_xlabel("Q (Å⁻¹)", fontsize=8)

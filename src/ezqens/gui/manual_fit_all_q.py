@@ -40,6 +40,7 @@ from ezqens.fitting import (
     ParameterMetadata,
     ParameterReference,
 )
+from ezqens.gui.display_format import format_number, format_unit
 from ezqens.gui.manual_fit import manual_tie_color, manual_tie_label
 from ezqens.workflow import (
     ActiveTransferableConstraints,
@@ -63,24 +64,20 @@ _TIE_REPLACEMENT_NOTE = (
 )
 
 
-def _display_float(value: float) -> str:
-    return f"{value:.6g}"
-
-
 def _with_unit(value: str, unit: str) -> str:
-    return f"{value} {unit}" if unit else value
+    return f"{value} {format_unit(unit)}" if unit else value
 
 
 def _bounds_text(lower: float | None, upper: float | None, unit: str) -> str:
     if lower is None and upper is None:
         return "No limit"
-    lower_text = "−∞" if lower is None else _display_float(lower)
-    upper_text = "∞" if upper is None else _display_float(upper)
+    lower_text = "−∞" if lower is None else format_number(lower)
+    upper_text = "∞" if upper is None else format_number(upper)
     return _with_unit(f"{lower_text} – {upper_text}", unit)
 
 
 def _fixed_text(value: float | None, unit: str) -> str:
-    return "Free" if value is None else _with_unit(_display_float(value), unit)
+    return "Free" if value is None else _with_unit(format_number(value), unit)
 
 
 def _component_slot(model: ManualModelState, identity: ComponentIdentity) -> str:
@@ -138,9 +135,7 @@ class TransferRowWidgets:
 
     parameter: QLabel
     bounds: QCheckBox
-    bounds_value: QLabel
     fixed: QCheckBox
-    fixed_value: QLabel
     tie: QCheckBox | None
 
 
@@ -228,33 +223,27 @@ class FitAllQTransferDialog(QDialog):
             slot = semantic_parameter_slot(self.model, reference)
             bounds_constraint = bounds[reference]
             lower, upper = bounds_constraint.lower, bounds_constraint.upper
-            bounds_checkbox = QCheckBox()
+            bounds_checkbox = QCheckBox(_bounds_text(lower, upper, unit))
             bounds_checkbox.setChecked(
                 (lower is not None or upper is not None)
                 and self.defaults.selected("bounds", slot)
             )
-            bounds_value = QLabel(_bounds_text(lower, upper, unit))
-            bounds_value.setToolTip(unit)
+            bounds_checkbox.setToolTip(format_unit(unit))
             bounds_checkbox.setAccessibleName(
-                f"{parameter.text()} Bounds: {bounds_value.text()}"
+                f"{parameter.text()} Bounds: {bounds_checkbox.text()}"
             )
-            grid.addWidget(
-                self._check_value_cell(bounds_checkbox, bounds_value), row_index, 1
-            )
+            grid.addWidget(bounds_checkbox, row_index, 1, Qt.AlignmentFlag.AlignLeft)
 
             fixed_state = fixed[reference]
-            fixed_checkbox = QCheckBox()
+            fixed_checkbox = QCheckBox(_fixed_text(fixed_state, unit))
             fixed_checkbox.setChecked(
                 fixed_state is not None and self.defaults.selected("fixed", slot)
             )
-            fixed_value = QLabel(_fixed_text(fixed_state, unit))
-            fixed_value.setToolTip(unit)
+            fixed_checkbox.setToolTip(format_unit(unit))
             fixed_checkbox.setAccessibleName(
-                f"{parameter.text()} Fixed: {fixed_value.text()}"
+                f"{parameter.text()} Fixed: {fixed_checkbox.text()}"
             )
-            grid.addWidget(
-                self._check_value_cell(fixed_checkbox, fixed_value), row_index, 2
-            )
+            grid.addWidget(fixed_checkbox, row_index, 2, Qt.AlignmentFlag.AlignLeft)
 
             tie_constraint = tie_for_member.get(reference)
             tie_checkbox: QCheckBox | None = None
@@ -288,13 +277,11 @@ class FitAllQTransferDialog(QDialog):
                 tie_checkbox.setAccessibleName(
                     f"{parameter.text()} Tie: {tie_checkbox.text()}"
                 )
-                grid.addWidget(tie_checkbox, row_index, 3)
+                grid.addWidget(tie_checkbox, row_index, 3, Qt.AlignmentFlag.AlignLeft)
             self.rows[reference] = TransferRowWidgets(
                 parameter,
                 bounds_checkbox,
-                bounds_value,
                 fixed_checkbox,
-                fixed_value,
                 tie_checkbox,
             )
         self.tie_checkboxes = {
@@ -334,17 +321,6 @@ class FitAllQTransferDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
-
-    @staticmethod
-    def _check_value_cell(checkbox: QCheckBox, value: QLabel) -> QWidget:
-        cell = QWidget()
-        layout = QHBoxLayout(cell)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
-        layout.addWidget(checkbox)
-        layout.addWidget(value)
-        layout.addStretch(1)
-        return cell
 
     def _parameter_label(self, reference: ParameterReference) -> str:
         return (
@@ -530,7 +506,7 @@ class _TransferConflictDialog(QDialog):
         for row, conflict in enumerate(conflicts, 1):
             key = conflict.key
             target_text = [
-                f"Q = {_display_float(q_values[target.group_index])}: "
+                f"Q = {format_number(q_values[target.group_index])}: "
                 f"{state_text(key, target.own_state)}"
                 for target in conflict.targets
             ]

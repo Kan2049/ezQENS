@@ -55,7 +55,13 @@ class _SvgIconEngine(QIconEngine):
         )
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
-        self._renderer.render(painter, QRectF(pixmap.rect()))
+        side = min(pixmap.width(), pixmap.height())
+        self._renderer.render(
+            painter,
+            QRectF(
+                (pixmap.width() - side) / 2, (pixmap.height() - side) / 2, side, side
+            ),
+        )
         painter.end()
         if mode is not QIcon.Mode.Normal:
             pixmap = QApplication.style().generatedIconPixmap(

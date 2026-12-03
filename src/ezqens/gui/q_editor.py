@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 
 from ezqens.domain import ImportDiagnostic, QBins, ReducedDataset, uniform_q_bins
 from ezqens.gui.dialogs import show_message_dialog
+from ezqens.gui.display_format import format_number
 from ezqens.gui.theme import DEFAULT_LAYOUT_TOKENS
 from ezqens.io import DAVEQBinsResult, parse_dave_q_bins
 
@@ -833,8 +834,11 @@ def _range_preview(label: str, values: np.ndarray) -> str:
     """Return a compact, non-tabular preview for a resolved assignment."""
 
     if values.size == 1:
-        return f"{label}: {values[0]:.6g}"
-    return f"{label}: {values[0]:.6g} … {values[-1]:.6g} ({values.size})"
+        return f"{label}: {format_number(values[0])}"
+    return (
+        f"{label}: {format_number(values[0])} … {format_number(values[-1])}"
+        f" ({values.size})"
+    )
 
 
 def _format_values(values: Iterable[float] | None) -> str:

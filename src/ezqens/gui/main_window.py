@@ -67,11 +67,13 @@ from ezqens.gui.dataset_view import FitDisplayStatus, ReducedDatasetView
 from ezqens.gui.dialogs import (
     DialogChoice,
     RunEventQueue,
+    busy_feedback,
     choose_dialog,
     choose_save_path,
     confirm_dialog,
     show_message_dialog,
 )
+from ezqens.gui.display_format import format_number
 from ezqens.gui.export_gui import (
     ExportDialog,
     ExportFile,
@@ -199,7 +201,7 @@ from ezqens.workflow import (
     update_working_draft,
 )
 
-INSPECTOR_PREFERRED_WIDTH = 280
+INSPECTOR_PREFERRED_WIDTH = 420
 INSPECTOR_BASE_MINIMUM_WIDTH = 220
 SUPPORTED_REDUCED_DATA_SUFFIXES = frozenset({".csv", ".dat", ".txt"})
 
@@ -788,6 +790,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(shell)
         self._apply_layout_defaults()
         self._sync_project_actions()
+        self._sync_header_controls()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt virtual.
         """Cancel active work and close only after its QThread has stopped."""
@@ -821,6 +824,16 @@ class MainWindow(QMainWindow):
     def set_scientific_figure_visible(self, visible: bool) -> None:
         """Reveal the white Matplotlib surface only for an actual scientific view."""
         self.scientific_canvas_container.setVisible(visible)
+
+    def _toggle_inspector(self, visible: bool) -> None:
+        if (
+            visible
+            and not self.auto_fit_button.isHidden()
+            and self.auto_fit_action.isEnabled()
+        ):
+            self.show_manual_fit()
+        else:
+            self.set_inspector_visible(visible)
 
     def set_inspector_visible(self, visible: bool) -> None:
         """Reveal Inspector outward when possible, otherwise resize internally."""
@@ -951,7 +964,7 @@ class MainWindow(QMainWindow):
         self.toggle_inspector_action = QAction("Inspector", self)
         self.toggle_inspector_action.setCheckable(True)
         self.toggle_inspector_action.setShortcut("Ctrl+Shift+I")
-        self.toggle_inspector_action.toggled.connect(self.set_inspector_visible)
+        self.toggle_inspector_action.toggled.connect(self._toggle_inspector)
 
         self.appearance_action_group = QActionGroup(self)
         self.appearance_action_group.setExclusive(True)
@@ -1061,21 +1074,16 @@ class MainWindow(QMainWindow):
         )
         central_header = QFrame()
         central_header.setObjectName("centralHeader")
-        central_header.setFixedHeight(38)
+        central_header.setMinimumHeight(38)
 
         self.project_context_label = QLabel()
         self.project_context_label.setObjectName("projectContextLabel")
         self.project_context_label.setVisible(False)
 
-        self.manual_fit_button = QToolButton()
-        self.manual_fit_button.setObjectName("centralManualFitButton")
-        self.manual_fit_button.setText("Manual Fit")
-        self.manual_fit_button.setEnabled(False)
-        self.manual_fit_button.setToolTip(
-            "Open Fitting Parameters for the current Sample"
-        )
-        self.manual_fit_button.clicked.connect(
-            lambda _checked=False: self.show_manual_fit(),
+        self.apply_resolution_button = QToolButton()
+        self.apply_resolution_button.setText("Apply Resolution…")
+        self.apply_resolution_button.clicked.connect(
+            lambda _checked=False: self.apply_resolution_for_sample(),
         )
 
         self.auto_fit_button = QToolButton()
@@ -1100,14 +1108,14 @@ class MainWindow(QMainWindow):
             Qt.ToolButtonStyle.ToolButtonTextBesideIcon,
         )
         self.inspector_button.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        self.inspector_button.toggled.connect(self.set_inspector_visible)
+        self.inspector_button.toggled.connect(self._toggle_inspector)
 
         header_layout = QHBoxLayout(central_header)
         header_layout.setContentsMargins(12, 5, 8, 5)
         header_layout.setSpacing(8)
         header_layout.addWidget(self.project_context_label)
         header_layout.addStretch(1)
-        header_layout.addWidget(self.manual_fit_button)
+        header_layout.addWidget(self.apply_resolution_button)
         header_layout.addWidget(self.auto_fit_button)
         header_layout.addWidget(self.parameter_viewer_button)
         header_layout.addWidget(self.inspector_button)
@@ -1376,9 +1384,6 @@ class MainWindow(QMainWindow):
         self.inspector_scroll_area.setObjectName("inspectorScrollArea")
         self.inspector_scroll_area.setWidgetResizable(True)
         self.inspector_scroll_area.setFrameShape(QFrame.Shape.NoFrame)
-        self.inspector_scroll_area.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff,
-        )
         self.inspector_scroll_area.viewport().setObjectName(
             "inspectorScrollViewport",
         )
@@ -1665,7 +1670,8 @@ class MainWindow(QMainWindow):
                 self.workspace.select_project(existing)
                 self._remember_project_path(path)
                 return existing
-            document = open_project(path)
+            with busy_feedback(self, "Opening Project…"):
+                document = open_project(path)
         except (ProjectFileError, OSError, RuntimeError) as error:
             if recent:
                 with suppress(Exception):
@@ -1767,8 +1773,9 @@ class MainWindow(QMainWindow):
             existing = self._project_at_path(path)
             if existing is not None and existing is not project:
                 raise ValueError(f"This file is already open as “{existing.name}”.")
-            contents = self._project_contents(project)
-            save_project(path.resolve(), contents.document())
+            with busy_feedback(self, "Saving Project…"):
+                contents = self._project_contents(project)
+                save_project(path.resolve(), contents.document())
         except (ValueError, OSError, RuntimeError) as error:
             show_message_dialog(self, "Save Project Failed", str(error))
             return False
@@ -2155,6 +2162,7 @@ class MainWindow(QMainWindow):
             self._activate_manual_session(session)
         else:
             self._refresh_result_status_projection()
+        self.dataset_view.recompute_spectrum_y_view()
         return True
 
     def _open_workspace_dataset(
@@ -2169,6 +2177,7 @@ class MainWindow(QMainWindow):
             if session is not None and session.draft_available:
                 self._default_result_view(session)
                 self._refresh_manual_fit()
+                self.dataset_view.recompute_spectrum_y_view()
 
     def show_q_rebin(
         self,
@@ -2901,36 +2910,38 @@ class MainWindow(QMainWindow):
         self.dataset_view.set_manual_fit_result(None)
         self._manual_execution_diagnostics = ()
         self._refresh_manual_fit()
-        QApplication.processEvents()
-        workflow = self._workflow_project_for(self._open_project)
-        outcome = run_and_adopt_manual_fit(
-            workflow,
-            self._manual_draft,
-            self.dataset_view.current_group_index,
-        )
-        self._manual_execution_diagnostics = outcome.diagnostics
-        if outcome.success:
-            assert outcome.adopted_draft is not None
-            assert outcome.fit_result is not None
-            assert outcome.snapshot is not None
-            self._manual_draft = outcome.adopted_draft
-            session = self._active_manual_session
-            assert session is not None
-            session.result_workspace = replace_current_q_result(
-                session.result_workspace,
-                outcome.snapshot,
-                draft=outcome.adopted_draft,
-            )
-            assert session.result_workspace.current is not None
-            self._project_current_snapshot(
-                session,
-                session.result_workspace.current,
-                outcome.diagnostics,
-                group_indices=(self.dataset_view.current_group_index,),
-            )
-        self._manual_fit_lifecycle = ManualFitLifecycle.READY
-        self.dataset_view.set_manual_fit_result(self._manual_fit_result)
-        self._refresh_manual_fit()
+        try:
+            with busy_feedback(self, "Fitting…"):
+                workflow = self._workflow_project_for(self._open_project)
+                outcome = run_and_adopt_manual_fit(
+                    workflow,
+                    self._manual_draft,
+                    self.dataset_view.current_group_index,
+                )
+                self._manual_execution_diagnostics = outcome.diagnostics
+                if outcome.success:
+                    assert outcome.adopted_draft is not None
+                    assert outcome.fit_result is not None
+                    assert outcome.snapshot is not None
+                    self._manual_draft = outcome.adopted_draft
+                    session = self._active_manual_session
+                    assert session is not None
+                    session.result_workspace = replace_current_q_result(
+                        session.result_workspace,
+                        outcome.snapshot,
+                        draft=outcome.adopted_draft,
+                    )
+                    assert session.result_workspace.current is not None
+                    self._project_current_snapshot(
+                        session,
+                        session.result_workspace.current,
+                        outcome.diagnostics,
+                        group_indices=(self.dataset_view.current_group_index,),
+                    )
+        finally:
+            self._manual_fit_lifecycle = ManualFitLifecycle.READY
+            self.dataset_view.set_manual_fit_result(self._manual_fit_result)
+            self._refresh_manual_fit()
 
     def _fit_all_q_available(self, session: ManualFitSession) -> bool:
         """Require the active authoritative Current Single-Q Result as anchor."""
@@ -3650,6 +3661,7 @@ class MainWindow(QMainWindow):
         )
         session.execution_by_group.clear()
         self._activate_manual_session(session)
+        self.dataset_view.recompute_spectrum_y_view()
 
     def _rename_saved_result(
         self, project: ProjectState, dataset: DatasetState, entry: SavedFitResult
@@ -5200,12 +5212,6 @@ class MainWindow(QMainWindow):
                 self._open_dataset,
             )
         self.manual_fit_action.setEnabled(available and not context_locked)
-        self.manual_fit_button.setEnabled(available and not context_locked)
-        self.manual_fit_button.setToolTip(
-            "Open Fitting Parameters for the current Sample"
-            if available
-            else "Open a prepared Sample to use Manual Fit"
-        )
         self.auto_fit_action.setEnabled(auto_available and not context_locked)
         self.q_rebin_action.setEnabled(
             not context_locked
@@ -5215,6 +5221,40 @@ class MainWindow(QMainWindow):
         self.auto_fit_button.setEnabled(auto_available and not context_locked)
         self.auto_fit_button.setToolTip(auto_tooltip)
         self._sync_export_actions()
+
+    def _sync_header_controls(self) -> None:
+        project, dataset = self._open_project, self._open_dataset
+        sample = (
+            dataset is not None
+            and project is not None
+            and dataset.dataset.role is SpectrumRole.SAMPLE
+        )
+        resolution_applied = False
+        has_resolution = False
+        has_result = False
+        if sample and project is not None and dataset is not None:
+            workflow = self._workflow_projects[project]
+            resolution_applied = (
+                applied_resolution(workflow, self._workflow_dataset(workflow, dataset))
+                is not None
+            )
+            has_resolution = any(
+                row.dataset.role is SpectrumRole.RESOLUTION for row in project.datasets
+            )
+            has_result = bool(self._export_result_items(project, dataset))
+
+        self.apply_resolution_button.setVisible(sample and not resolution_applied)
+        self.apply_resolution_button.setEnabled(
+            has_resolution and not self._fit_all_q_mutation_blocked()
+        )
+        self.apply_resolution_button.setToolTip(
+            "Apply Resolution to the open Sample"
+            if has_resolution
+            else "Add or mark a reduced dataset as Resolution first."
+        )
+        self.auto_fit_button.setVisible(resolution_applied)
+        self.parameter_viewer_button.setVisible(has_result)
+        self.inspector_button.setVisible(dataset is not None)
 
     def _set_mask_tool(self, tool: str, enabled: bool) -> None:
         if self._fit_all_q_mutation_blocked() or self._mask_draft is None:
@@ -5565,13 +5605,13 @@ class MainWindow(QMainWindow):
                         "Temperature",
                         None
                         if metadata.temperature_kelvin is None
-                        else f"{metadata.temperature_kelvin:g} K",
+                        else f"{format_number(metadata.temperature_kelvin)} K",
                     ),
                     (
                         "Wavelength",
                         None
                         if metadata.wavelength_angstrom is None
-                        else f"{metadata.wavelength_angstrom:g} Å",
+                        else f"{format_number(metadata.wavelength_angstrom)} Å",
                     ),
                 )
                 if value is not None
@@ -5731,6 +5771,7 @@ class MainWindow(QMainWindow):
 
     def _sync_export_actions(self) -> None:
         self._sync_project_actions()
+        self._sync_header_controls()
         self._refresh_project_modified()
         allowed = self._export_allowed()
         available = self._has_exportable_results()
@@ -6071,7 +6112,13 @@ class MainWindow(QMainWindow):
         self.mask_redo_button.setIconSize(
             QSize(tokens.control_icon_size, tokens.control_icon_size),
         )
-        self.inspector_button.setFixedHeight(tokens.control_height)
+        for button in (
+            self.apply_resolution_button,
+            self.auto_fit_button,
+            self.parameter_viewer_button,
+            self.inspector_button,
+        ):
+            button.setFixedHeight(tokens.control_height)
         self.inspector_button.setIconSize(
             QSize(tokens.control_icon_size, tokens.control_icon_size),
         )
@@ -6234,7 +6281,7 @@ class MainWindow(QMainWindow):
         """Register imported dataset identity before any later replacement."""
 
         self._workflow_project_for(project)
-        self._refresh_project_modified()
+        self._sync_export_actions()
 
     def _on_dataset_updated(
         self,

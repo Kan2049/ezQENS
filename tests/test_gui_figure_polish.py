@@ -44,6 +44,7 @@ from test_gui_unified_result import _respond
 import ezqens.gui.export_gui as exports
 import ezqens.gui.main_window as main_window
 from ezqens.gui.dataset_view import ReducedDatasetView
+from ezqens.gui.display_format import format_number
 from ezqens.gui.theme import Q_NAVIGATION_SELECTION, Appearance
 from ezqens.preprocessing import BoundarySide
 from ezqens.workflow import ResultWorkingCopy, SavedFitResult, set_best_saved_result
@@ -526,9 +527,8 @@ def _boundary_editor(case: Case, side: str) -> QLineEdit:
     )
     QTest.mouseClick(view.canvas, Qt.MouseButton.LeftButton, pos=position)
     editor = view._boundary_value_editor
-    assert editor is not None and editor.text() == view._boundary_labels[
-        side
-    ].get_text().removeprefix("◀ ").removesuffix(" ▶")
+    assert editor is not None
+    assert float(editor.text()) == view._boundary_handle_positions[side]
     return editor
 
 
@@ -557,13 +557,13 @@ def test_typed_boundary_matches_drag_and_undo_redo(case: Case) -> None:
     assert draft is not None
     initial = draft.boundary_coordinates
     view = window.dataset_view
-    assert view._boundary_labels["left"].get_text() == "-2.00"
+    assert view._boundary_labels["left"].get_text() == "-2"
     _type_boundary(case, "left", "−0.6")
     typed = draft.boundary_coordinates
     typed_mask = draft.selection.excluded_mask(0).copy()
     assert typed[0].left_energy == 0
     assert typed[1] == initial[1]
-    assert view._boundary_labels["left"].get_text() == "0.00"
+    assert view._boundary_labels["left"].get_text() == "0"
     window._undo_mask()
     assert draft.boundary_coordinates == initial and not draft.can_undo
     window._redo_mask()
@@ -589,9 +589,9 @@ def test_typed_boundary_matches_drag_and_undo_redo(case: Case) -> None:
     np.testing.assert_array_equal(draft.selection.excluded_mask(0), typed_mask)
     _type_boundary(case, "left", "-999")
     assert draft.boundary_coordinates == initial
-    assert view._boundary_labels["left"].get_text() == "-2.00"
+    assert view._boundary_labels["left"].get_text() == "-2"
     _type_boundary(case, "right", "0.6")
-    assert view._boundary_labels["right"].get_text() == "0.00"
+    assert view._boundary_labels["right"].get_text() == "0"
     _type_boundary(case, "right", "999")
     assert draft.boundary_coordinates == initial
 
@@ -715,8 +715,8 @@ def test_double_click_on_boundary_handle_or_label_does_not_reset(
 @pytest.mark.parametrize(
     ("side", "limits", "label", "typed"),
     (
-        ("left", (-1, 2.1), "◀ -2.00", "-0.6"),
-        ("right", (-2.1, 1), "2.00 ▶", "0.6"),
+        ("left", (-1, 2.1), "◀ -2", "-0.6"),
+        ("right", (-2.1, 1), "2 ▶", "0.6"),
     ),
 )
 def test_pinned_boundary_label_remains_editable(
@@ -732,13 +732,13 @@ def test_pinned_boundary_label_remains_editable(
     initial = draft.boundary_coordinates
     assert axes.get_xlim() == limits and view._boundary_labels[side].get_text() == label
     _type_boundary(case, side, typed)
-    assert view._boundary_labels[side].get_text() == "0.00"
+    assert view._boundary_labels[side].get_text() == "0"
     assert draft.boundary_coordinates[1] == initial[1] and draft.can_undo
     window._undo_mask()
     assert draft.boundary_coordinates == initial and not draft.can_undo
     assert view._boundary_labels[side].get_text() == label
     window._redo_mask()
-    assert view._boundary_labels[side].get_text() == "0.00"
+    assert view._boundary_labels[side].get_text() == "0"
 
 
 @pytest.mark.parametrize("limits", ((3, 4), (-4, -3)))
@@ -756,8 +756,8 @@ def test_same_edge_pinned_labels_do_not_overlap_and_reset_restores_them(
     assert left.xy[0] == right.xy[0] == (0 if limits[0] > 0 else 1)
     assert not left.get_window_extent().overlaps(right.get_window_extent())
     view.reset_view()
-    assert view._boundary_labels["left"].get_text() == "-2.00"
-    assert view._boundary_labels["right"].get_text() == "2.00"
+    assert view._boundary_labels["left"].get_text() == "-2"
+    assert view._boundary_labels["right"].get_text() == "2"
 
 
 @pytest.mark.parametrize("dpr", (1, 2))
@@ -1079,7 +1079,7 @@ def test_mask_boundary_drag_only_moves_artists_until_one_commit(
         np.testing.assert_array_equal(
             view._boundary_handle_artists["left"].get_xdata(), [coordinate, coordinate]
         )
-        assert view._boundary_labels["left"].get_text() == f"{coordinate:.2f}"
+        assert view._boundary_labels["left"].get_text() == format_number(coordinate)
         view.canvas.draw()  # type: ignore[no-untyped-call]
         assert axes.get_position().bounds == pytest.approx(geometry)
     for call in (draw, spectrum_clear, overview_clear, publish):
@@ -1149,7 +1149,7 @@ def test_mask_boundary_qt_release_before_repaint_uses_the_visible_geometry(
     send(QEvent.Type.MouseButtonPress, start, left, left)
     send(QEvent.Type.MouseMove, motion, none, left)
     assert view._boundary_handle_positions["left"] == 0.0
-    assert view._boundary_labels["left"].get_text() == "0.00"
+    assert view._boundary_labels["left"].get_text() == "0"
     if interruption == "wheel":
         limits = axes.get_xlim(), axes.get_ylim()
         QApplication.sendEvent(
@@ -1177,7 +1177,7 @@ def test_mask_boundary_qt_release_before_repaint_uses_the_visible_geometry(
     if interruption == "resize":
         assert not _visible_span_extents(axes)
         assert view._boundary_handle_positions["left"] == -2.0
-        assert view._boundary_labels["left"].get_text() == "-2.00"
+        assert view._boundary_labels["left"].get_text() == "-2"
         assert draft.selection is before and not draft.can_undo and not draft.can_redo
         assert not view.canvas.gesture.active
         assert not window._mask_boundary_preview_active
@@ -1327,7 +1327,7 @@ def test_mask_gesture_cancels_on_mapping_change(
         view._on_spectrum_button_release(pointer)
     assert view._boundary_drag_side is None and not window._mask_boundary_preview_active
     assert view._mask_preview_rectangle is None and view._mask_preview_line is None
-    assert view._boundary_labels["left"].get_text() == "-2.00"
+    assert view._boundary_labels["left"].get_text() == "-2"
     view._on_spectrum_button_release(event("button_release_event", 0.7, 0.8))
     requests.assert_not_called()
     assert draft.selection is before and not draft.can_undo and not draft.can_redo
@@ -1405,7 +1405,7 @@ def test_mask_boundary_rejected_release_keeps_last_shown_value(
         view._on_spectrum_mouse_motion(pointer("motion_notify_event", 1.8))
         paint.assert_not_called()
     assert _visible_span_extents(axes) == spans
-    assert view._boundary_labels["left"].get_text() == f"{shown:.2f}"
+    assert view._boundary_labels["left"].get_text() == format_number(shown)
     np.testing.assert_array_equal(
         view._boundary_handle_artists["left"].get_xdata(), [shown, shown]
     )
@@ -1416,7 +1416,7 @@ def test_mask_boundary_rejected_release_keeps_last_shown_value(
     assert not window._mask_boundary_preview_active
     assert view._boundary_drag_side is None
     assert draft.boundary_coordinates[0].left_energy == shown
-    assert view._boundary_labels["left"].get_text() == f"{shown:.2f}"
+    assert view._boundary_labels["left"].get_text() == format_number(shown)
     if valid_preview:
         assert view.spectrum_axes is not None
         assert _visible_span_extents(view.spectrum_axes) == spans
@@ -1425,7 +1425,7 @@ def test_mask_boundary_rejected_release_keeps_last_shown_value(
         assert draft.can_undo
         window._undo_mask()
         assert draft.boundary_coordinates[0].left_energy == -2.0
-        assert view._boundary_labels["left"].get_text() == "-2.00"
+        assert view._boundary_labels["left"].get_text() == "-2"
         assert draft.selection is before and not draft.can_undo and draft.can_redo
     else:
         requests.assert_not_called()
@@ -1455,7 +1455,7 @@ def test_mask_boundary_drag_discards_without_edit(case: Case, finish: str) -> No
     view._on_spectrum_button_press(pointer("button_press_event", -2.0))
     view._on_spectrum_mouse_motion(pointer("motion_notify_event", -0.6))
     assert view.spectrum_axes is axes and view.selection is before[0]
-    assert view._boundary_labels["left"].get_text() == "0.00"
+    assert view._boundary_labels["left"].get_text() == "0"
     assert _visible_span_extents(axes) == [(-2.0, -1.0)]
     requests = Mock()
     view.mask_boundary_requested.connect(requests)
@@ -1478,7 +1478,7 @@ def test_mask_boundary_drag_discards_without_edit(case: Case, finish: str) -> No
     assert view.spectrum_axes is not None
     assert _visible_span_extents(view.spectrum_axes) == original_spans
     if finish not in {"leave", "dataset"}:
-        assert view._boundary_labels["left"].get_text() == "-2.00"
+        assert view._boundary_labels["left"].get_text() == "-2"
         np.testing.assert_array_equal(
             view._boundary_handle_artists["left"].get_xdata(), [-2.0, -2.0]
         )
@@ -1930,5 +1930,5 @@ def test_mask_keeps_scroll_zoom_and_updates_labels_on_scroll_and_group_change(
     assert view._boundary_labels["right"].get_text().endswith(" ▶")
     for _ in range(6):
         scroll("down")
-    assert view._boundary_labels["left"].get_text() == "-2.00"
-    assert view._boundary_labels["right"].get_text() == "2.00"
+    assert view._boundary_labels["left"].get_text() == "-2"
+    assert view._boundary_labels["right"].get_text() == "2"

@@ -63,10 +63,14 @@ from ezqens.fitting import (
     StandardModelCandidate,
 )
 from ezqens.gui.dialogs import RunEventQueue
+from ezqens.gui.display_format import format_number, format_unit
 from ezqens.gui.scientific_canvas import (
     SCIENTIFIC_BACKGROUND,
     SCIENTIFIC_BACKGROUND_COLOR,
+    SCIENTIFIC_COMPONENT_ALPHA,
+    SCIENTIFIC_COMPONENT_LINESTYLE,
     SCIENTIFIC_ELASTIC_COLOR,
+    SCIENTIFIC_FIT_LINEWIDTH,
     SCIENTIFIC_LORENTZIAN_COLORS,
     SCIENTIFIC_MEASURED_COLOR,
     SCIENTIFIC_RESIDUAL_COLOR,
@@ -74,8 +78,11 @@ from ezqens.gui.scientific_canvas import (
     SCIENTIFIC_UNCERTAINTY_COLOR,
     ScientificCanvas,
     clamped_axes_data_point,
+    current_symlog_linthresh,
     display_q_cell_bounds,
+    draw_measured_spectrum,
     log_display_values,
+    spectrum_y_limits,
     symlog_linthresh,
     zoom_limits,
 )
@@ -772,15 +779,16 @@ class AutoFitCandidateDialog(QDialog):
             return "Statistics unavailable"
         statistics = candidate.fit.statistics
         return (
-            f"AICc {statistics.aicc:.4g}  ·  BIC {statistics.bic:.4g}  ·  "
-            f"reduced χ² {statistics.reduced_chi_square:.4g}"
+            f"AICc {format_number(statistics.aicc)}  ·  "
+            f"BIC {format_number(statistics.bic)}  ·  "
+            f"reduced χ² {format_number(statistics.reduced_chi_square)}"
         )
 
     @staticmethod
     def _candidate_reduced_chi_square_text(candidate: CandidateFitResult) -> str:
         if candidate.fit is None:
             return "χ²/ν —"
-        return f"χ²/ν {candidate.fit.statistics.reduced_chi_square:.4g}"
+        return f"χ²/ν {format_number(candidate.fit.statistics.reduced_chi_square)}"
 
     def _candidate_check_changed(self, row: int, checked: bool) -> None:
         candidate = self._candidates[row]
@@ -1026,6 +1034,8 @@ class AutoFitCandidateDialog(QDialog):
         if not from_scrub:
             self._finish_q_selection_drag()
         self._capture_view_state()
+        if not from_scrub:
+            self._y_limits = None
         self.current_group_index = group_index
         self._sync_controls()
         self._draw_comparison()
@@ -1157,13 +1167,26 @@ class AutoFitCandidateDialog(QDialog):
     ) -> None:
         self._drawing_comparison = True
         figure = self.preview_canvas.figure
+        derived_by_candidate = (
+            {
+                candidate.candidate: derived
+                for candidate, _fit, _status in compared
+                if (derived := self._derived_result(candidate.candidate)) is not None
+            }
+            if self.fwhm_visible or self.eisf_visible
+            else {}
+        )
         source = self._q_drag_source
         if source is None or (
             not (self.fwhm_visible if source[1] == "fwhm" else self.eisf_visible)
-            or source[0] not in self._executed_branches
-            or not any(candidate.candidate == source[0] for candidate, *_ in compared)
+            or source[0] not in derived_by_candidate
         ):
             self._finish_q_selection_drag()
+        held_linthresh = (
+            current_symlog_linthresh(self.spectrum_axes)
+            if self._q_drag_start_group is not None
+            else None
+        )
         self.preview_canvas.gesture.forget_paint()
         self._q_hover_marker = None
         figure.clear()
@@ -1184,7 +1207,6 @@ class AutoFitCandidateDialog(QDialog):
         self.eisf_current_markers_by_candidate.clear()
         figure.set_facecolor(SCIENTIFIC_BACKGROUND)
         if not compared:
-            self._finish_q_selection_drag()
             self._comparison_columns = 1
             self._set_comparison_canvas_minimum(1, 1, derived_row_count=0)
             axes = figure.add_subplot(111)
@@ -1206,15 +1228,6 @@ class AutoFitCandidateDialog(QDialog):
         columns = self._comparison_column_count(len(compared))
         self._comparison_columns = columns
         rows = (len(compared) + columns - 1) // columns
-        derived_by_candidate = (
-            {
-                candidate.candidate: derived
-                for candidate, _fit, _status in compared
-                if (derived := self._derived_result(candidate.candidate)) is not None
-            }
-            if self.fwhm_visible or self.eisf_visible
-            else {}
-        )
         self._set_comparison_canvas_minimum(
             columns,
             rows,
@@ -1228,9 +1241,13 @@ class AutoFitCandidateDialog(QDialog):
         energy, intensity, uncertainty = self._measurement_for_group(
             self.current_group_index
         )
+        retained = np.isfinite(energy) & np.isfinite(intensity)
+        measured_points = (
+            retained & (intensity > 0) if self.y_scale == "log" else retained
+        )
         shared_linthresh: float | None = None
         if self.y_scale == "symlog":
-            shared_linthresh = symlog_linthresh(intensity)
+            shared_linthresh = held_linthresh or symlog_linthresh(intensity)
 
         for index, (candidate, fit, status) in enumerate(compared):
             leftmost_column = index % columns == 0
@@ -1299,22 +1316,16 @@ class AutoFitCandidateDialog(QDialog):
                 fontweight="bold" if is_active else "normal",
                 fontsize=9.5,
             )
-            measured_points = np.isfinite(energy) & np.isfinite(intensity)
             if self.y_scale == "log":
                 spectrum_axes.set_yscale("log", nonpositive="mask")
-                measured_points &= intensity > 0.0
             elif self.y_scale == "symlog":
                 assert shared_linthresh is not None
                 spectrum_axes.set_yscale("symlog", linthresh=shared_linthresh)
-            spectrum_axes.errorbar(
+            draw_measured_spectrum(
+                spectrum_axes,
                 energy[measured_points],
                 intensity[measured_points],
-                yerr=uncertainty[measured_points],
-                fmt=".",
-                color=SCIENTIFIC_MEASURED_COLOR,
-                ecolor=SCIENTIFIC_UNCERTAINTY_COLOR,
-                elinewidth=0.8,
-                capsize=1.5,
+                uncertainty[measured_points],
                 label="Measured",
                 zorder=3,
             )
@@ -1327,7 +1338,7 @@ class AutoFitCandidateDialog(QDialog):
                     scalex=False,
                     scaley=False,
                     color=SCIENTIFIC_TOTAL_FIT_COLOR,
-                    linewidth=1.7,
+                    linewidth=SCIENTIFIC_FIT_LINEWIDTH,
                     label="Total fit",
                     zorder=4,
                 )
@@ -1344,9 +1355,9 @@ class AutoFitCandidateDialog(QDialog):
                         scalex=False,
                         scaley=False,
                         color=color,
-                        linewidth=0.95,
-                        linestyle="--",
-                        alpha=0.82,
+                        linewidth=SCIENTIFIC_FIT_LINEWIDTH,
+                        linestyle=SCIENTIFIC_COMPONENT_LINESTYLE,
+                        alpha=SCIENTIFIC_COMPONENT_ALPHA,
                         label=label,
                         zorder=2,
                     )
@@ -1358,8 +1369,8 @@ class AutoFitCandidateDialog(QDialog):
                         scalex=False,
                         scaley=False,
                         color=SCIENTIFIC_BACKGROUND_COLOR,
-                        linewidth=1.0,
-                        alpha=0.78,
+                        linewidth=SCIENTIFIC_FIT_LINEWIDTH,
+                        alpha=SCIENTIFIC_COMPONENT_ALPHA,
                         label="Background",
                         zorder=2,
                     )
@@ -1438,7 +1449,7 @@ class AutoFitCandidateDialog(QDialog):
                     self.current_group_index
                 ].energy_unit
             )
-            residual_axes.set_xlabel(f"Energy ({energy_unit})")
+            residual_axes.set_xlabel(f"Energy ({format_unit(energy_unit)})")
             residual_axes.set_ylabel("Std. residual" if leftmost_column else "")
             residual_axes.grid(True, color="#ededed", linewidth=0.5)
             self.spectrum_axes_by_candidate[candidate.candidate] = spectrum_axes
@@ -1462,10 +1473,17 @@ class AutoFitCandidateDialog(QDialog):
             if active_candidate is not None
             else None
         ) or next(iter(self.residual_axes_by_candidate.values()), None)
+        if self._y_limits is None and self.spectrum_axes is not None:
+            self._y_limits = spectrum_y_limits(
+                self.spectrum_axes,
+                energy[retained],
+                intensity[retained],
+                uncertainty[retained],
+                (fit.evaluation for _, fit, _ in compared if fit is not None),
+                x_limits=self._x_limits or self.spectrum_axes.get_xlim(),
+            )
         self._apply_or_establish_shared_limits()
         self._apply_or_establish_derived_limits()
-        if self._q_drag_source is not None and self._q_drag_axes() is None:
-            self._finish_q_selection_drag()
         self.preview_canvas.draw_idle()  # type: ignore[no-untyped-call]
         self._drawing_comparison = False
 
@@ -2244,6 +2262,7 @@ class AutoFitCandidateDialog(QDialog):
                 touched, self._cancel_q_selection_drag, policy="self-redrawing"
             ):
                 return
+            self._capture_view_state()
             self._q_drag_source = selector
             self._q_drag_start_group = self.current_group_index
             self._q_drag_press_x = float(event.x)
@@ -2392,15 +2411,20 @@ class AutoFitCandidateDialog(QDialog):
         ).get(candidate)
 
     def _finish_q_selection_drag(self) -> None:
-        # Release/close/supersession retain the last group, rather than rolling back.
-        self._q_drag_start_group = None
+        """Accept the projected Group and settle the shared spectrum view."""
+
+        start, self._q_drag_start_group = self._q_drag_start_group, None
         self.preview_canvas.gesture.finish()
+        if start is not None and start != self.current_group_index:
+            self._y_limits = None
+            if not self._drawing_comparison:
+                self._draw_comparison()
 
     def _cancel_q_selection_drag(self) -> None:
         start, self._q_drag_start_group = self._q_drag_start_group, None
         self._q_drag_source = None
         self._q_drag_press_x = None
-        if start is not None and self.set_current_group(start):
+        if start is not None and self._set_current_group(start, from_scrub=True):
             return
         self._style_all_q_selections("default")
         self.preview_canvas.draw_idle()  # type: ignore[no-untyped-call]

@@ -635,6 +635,7 @@ class WorkspaceSidebar(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("workspaceSidebar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setMinimumWidth(180)
         self.setMaximumWidth(420)
         self._can_close_project: Callable[[ProjectState], bool] = lambda _project: True

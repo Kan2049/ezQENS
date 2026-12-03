@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from math import isclose
@@ -14,16 +14,23 @@ from matplotlib.axes import Axes
 from matplotlib.backend_bases import DrawEvent, MouseButton, MouseEvent
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
+from matplotlib.scale import SymmetricalLogTransform
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QKeySequence, QMouseEvent, QShortcut
 from PySide6.QtWidgets import QWidget
 
 from ezqens.domain import QBins
+from ezqens.fitting import ModelEvaluation
 
 SCIENTIFIC_BACKGROUND = "#ffffff"
 SCIENTIFIC_MEASURED_COLOR = "#292928"
 SCIENTIFIC_UNCERTAINTY_COLOR = "#727272"
 SCIENTIFIC_TOTAL_FIT_COLOR = "#314b63"
+SCIENTIFIC_FIT_LINEWIDTH = 1.7
+SCIENTIFIC_COMPONENT_LINESTYLE = "--"
+SCIENTIFIC_COMPONENT_ALPHA = 0.82
+SCIENTIFIC_UNCERTAINTY_LINEWIDTH = 0.8
+SCIENTIFIC_UNCERTAINTY_CAPSIZE = 1.5
 SCIENTIFIC_ELASTIC_COLOR = "#1f77b4"
 SCIENTIFIC_LORENTZIAN_COLORS = (
     "#ff7f0e",
@@ -35,6 +42,32 @@ SCIENTIFIC_LORENTZIAN_COLORS = (
 )
 SCIENTIFIC_BACKGROUND_COLOR = "#8a7564"
 SCIENTIFIC_RESIDUAL_COLOR = "#496d91"
+
+
+def draw_measured_spectrum(
+    axes: Axes,
+    energy: np.ndarray,
+    intensity: np.ndarray,
+    uncertainty: np.ndarray,
+    *,
+    label: str | None = None,
+    zorder: int = 2,
+) -> None:
+    """Draw measured samples and their available uncertainties as discrete points."""
+
+    axes.errorbar(
+        energy,
+        intensity,
+        yerr=uncertainty if np.any(np.isfinite(uncertainty)) else None,
+        fmt=".",
+        linestyle="none",
+        color=SCIENTIFIC_MEASURED_COLOR,
+        ecolor=SCIENTIFIC_UNCERTAINTY_COLOR,
+        elinewidth=SCIENTIFIC_UNCERTAINTY_LINEWIDTH,
+        capsize=SCIENTIFIC_UNCERTAINTY_CAPSIZE,
+        label=label,
+        zorder=zorder,
+    )
 
 
 def display_q_cell_bounds(
@@ -88,6 +121,81 @@ def log_display_values(values: np.ndarray) -> np.ndarray:
     """Mask nonpositive values only in the Matplotlib Log presentation layer."""
 
     return np.ma.masked_where(~np.isfinite(values) | (values <= 0.0), values)
+
+
+def spectrum_y_limits(
+    axes: Axes,
+    energy: np.ndarray,
+    measured: np.ndarray,
+    errors: np.ndarray,
+    evaluations: Iterable[ModelEvaluation],
+    *,
+    x_limits: tuple[float, float],
+) -> tuple[float, float] | None:
+    """Frame retained measurements and fit curves within their measured support."""
+    if not energy.size:
+        return None
+    measured_left, measured_right = energy.min(), energy.max()
+    log_scale = axes.get_yscale() == "log"
+    if log_scale:
+        positive = measured > 0
+        measured, energy, errors = (
+            measured[positive],
+            energy[positive],
+            errors[positive],
+        )
+    values = [measured, measured - errors, measured + errors]
+    for evaluation in evaluations:
+        inside = (evaluation.energy >= measured_left) & (
+            evaluation.energy <= measured_right
+        )
+        values.extend(
+            curve[inside]
+            for curve in (
+                evaluation.total,
+                evaluation.background,
+                *(item.values for item in evaluation.component_curves),
+            )
+        )
+    plotted = np.concatenate(values)
+    plotted = plotted[np.isfinite(plotted)]
+    floor = None
+    if log_scale:
+        plotted = plotted[plotted > 0]
+        left, right = sorted(x_limits)
+        in_view = measured[(energy >= left) & (energy <= right)]
+        if in_view.size:
+            typical_low = np.percentile(in_view, 10)
+            floor = max(float(np.nextafter(0.0, 1.0)), float(typical_low) / 100)
+    if not plotted.size:
+        return None
+
+    low, high = axes.yaxis.get_major_locator().nonsingular(
+        max(float(plotted.min()), floor) if floor is not None else float(plotted.min()),
+        float(plotted.max()),
+    )
+    transform = axes.yaxis.get_transform()
+    bottom, top = transform.transform([low, high])
+    margins = axes.margins()
+    assert margins is not None
+    padding = margins[1] * (top - bottom)
+    lower, upper = transform.inverted().transform([bottom - padding, top + padding])
+    return (
+        float(lower)
+        if np.isfinite(lower) and (not log_scale or lower > 0)
+        else float(low),
+        float(upper) if np.isfinite(upper) else float(high),
+    )
+
+
+def current_symlog_linthresh(axes: Axes | None) -> float | None:
+    """Read the SymLog threshold from the displayed axis, if any."""
+    transform = None if axes is None else axes.yaxis.get_transform()
+    return (
+        float(transform.linthresh)
+        if isinstance(transform, SymmetricalLogTransform)
+        else None
+    )
 
 
 def symlog_linthresh(values: np.ndarray) -> float:

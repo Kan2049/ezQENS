@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import os
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -147,9 +148,40 @@ def show_message_dialog(parent: QWidget | None, title: str, message: str) -> Non
     )
 
 
+@contextmanager
+def busy_feedback(owner: QWidget, message: str) -> Iterator[None]:
+    """Paint the working state before synchronous work blocks the event loop."""
+
+    window = owner.window()
+    label = QLabel(message, window)
+    label.setObjectName("busyFeedback")
+    label.adjustSize()
+    label.move(
+        (window.width() - label.width()) // 2, window.height() - label.height() - 12
+    )
+    QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+    try:
+        label.show()
+        label.raise_()
+        label.repaint()
+        yield
+    finally:
+        QApplication.restoreOverrideCursor()
+        if isValid(label):
+            label.hide()
+            label.deleteLater()
+
+
+def filename_suffix(path: Path) -> str:
+    """Return a filename's last extension, including for names like '.png'."""
+
+    _, dot, suffix = path.name.rpartition(".")
+    return suffix.casefold() if dot else ""
+
+
 def _final_save_path(path: Path, suffix: str) -> Path:
     extension = f".{suffix}"
-    if path.name.casefold().endswith(extension.casefold()):
+    if filename_suffix(path) == suffix.casefold():
         return path
     return path.with_name(path.name + extension)
 

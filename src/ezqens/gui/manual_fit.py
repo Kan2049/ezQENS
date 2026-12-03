@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import cast
 
-from PySide6.QtCore import QLocale, QPoint, Qt, Signal
+from PySide6.QtCore import QEvent, QLocale, QPoint, QSize, Qt, Signal
 from PySide6.QtGui import QDoubleValidator, QFocusEvent, QValidator
 from PySide6.QtWidgets import (
     QFrame,
@@ -17,6 +17,8 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMenu,
     QSizePolicy,
+    QStyle,
+    QStyleOptionFrame,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -35,6 +37,7 @@ from ezqens.fitting import (
     ParameterReference,
     SpectralModelDefinition,
 )
+from ezqens.gui.display_format import format_number, format_unit
 from ezqens.gui.icons import IconName, apply_disclosure_icon, load_icon
 from ezqens.gui.result_presentation import outcome_diagnostic_text
 from ezqens.gui.scientific_canvas import SCIENTIFIC_LORENTZIAN_COLORS
@@ -117,9 +120,43 @@ class CompactNumberEdit(QLineEdit):
         validator.setLocale(QLocale.c())
         validator.setNotation(QDoubleValidator.Notation.ScientificNotation)
         self.setValidator(validator)
-        self.setText(_compact_float(self._stored_value))
-        self.setToolTip(_round_trip_float(self._stored_value))
+        self.setText(format_number(self._stored_value))
+        self.setToolTip(format_number(self._stored_value))
         self.textEdited.connect(self._mark_dirty)
+        self.textChanged.connect(self._fit_text_width)
+        self._fit_text_width()
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt virtual.
+        super().changeEvent(event)
+        if hasattr(self, "_stored_value") and event.type() in (
+            QEvent.Type.FontChange,
+            QEvent.Type.StyleChange,
+        ):
+            self._fit_text_width()
+
+    def _fit_text_width(self) -> None:
+        metrics = self.fontMetrics()
+        text_width = max(
+            metrics.horizontalAdvance(self.text()),
+            metrics.horizontalAdvance(_focused_float(self._stored_value)),
+        )
+        margins = self.textMargins()
+        option = QStyleOptionFrame()
+        self.initStyleOption(option)
+        # Match the line edit's inner cursor/text margins as well as the frame.
+        contents = QSize(
+            text_width + margins.left() + margins.right() + 4, metrics.height()
+        )
+        self.setMinimumWidth(
+            max(
+                30,
+                self.style()
+                .sizeFromContents(
+                    QStyle.ContentsType.CT_LineEdit, option, contents, self
+                )
+                .width(),
+            )
+        )
 
     @property
     def stored_value(self) -> float | None:
@@ -160,7 +197,7 @@ class CompactNumberEdit(QLineEdit):
     def focusOutEvent(self, event: QFocusEvent) -> None:  # noqa: N802 - Qt virtual.
         super().focusOutEvent(event)
         self._dirty = False
-        self.setText(_compact_float(self._stored_value))
+        self.setText(format_number(self._stored_value))
 
     def _mark_dirty(self, _text: str) -> None:
         self._dirty = True
@@ -778,14 +815,14 @@ class ManualFitEditor(QFrame):
             return
         self.result_summary_label.setText(
             f"Converged · {result.provenance.group_label} · "
-            f"Q = {_result_float(result.provenance.q_value)}"
+            f"Q = {format_number(result.provenance.q_value)}"
         )
         statistics = result.statistics
         self.result_statistics["chi_square"].setText(
-            _result_float(statistics.chi_square)
+            format_number(statistics.chi_square)
         )
         self.result_statistics["reduced_chi_square"].setText(
-            _result_float(statistics.reduced_chi_square)
+            format_number(statistics.reduced_chi_square)
         )
         self.result_statistics["nominal_degrees_of_freedom"].setText(
             str(statistics.nominal_degrees_of_freedom)
@@ -814,14 +851,14 @@ class ManualFitEditor(QFrame):
                         % len(SCIENTIFIC_LORENTZIAN_COLORS)
                     ),
                 )
-            value = QLabel(_result_float(estimate.value))
+            value = QLabel(format_number(estimate.value))
             uncertainty = QLabel(
                 "—"
                 if estimate.standard_error is None
-                else _result_float(estimate.standard_error)
+                else format_number(estimate.standard_error)
             )
             for label in (name, value, uncertainty):
-                label.setToolTip(metadata.unit)
+                label.setToolTip(format_unit(metadata.unit))
             details_parts: list[str] = []
             group_id = _result_group_id(result.configuration, reference)
             if group_id is not None:
@@ -868,7 +905,7 @@ class ManualFitEditor(QFrame):
         maximum_correlation = (
             "—"
             if diagnostics.maximum_absolute_correlation is None
-            else _result_float(diagnostics.maximum_absolute_correlation)
+            else format_number(diagnostics.maximum_absolute_correlation)
         )
         self.result_diagnostics_label.setText(
             "\n".join(
@@ -876,7 +913,7 @@ class ManualFitEditor(QFrame):
                     "Optimizer: converged",
                     f"Function evaluations: {diagnostics.function_evaluations}",
                     f"Jacobian rank: {diagnostics.jacobian_rank}",
-                    f"Condition number: {_result_float(diagnostics.condition_number)}",
+                    f"Condition number: {format_number(diagnostics.condition_number)}",
                     "Covariance: "
                     + (
                         "available"
@@ -884,9 +921,9 @@ class ManualFitEditor(QFrame):
                         else "unavailable"
                     ),
                     f"Maximum |correlation|: {maximum_correlation}",
-                    f"Residual RMS: {_result_float(diagnostics.residual.rms)}",
+                    f"Residual RMS: {format_number(diagnostics.residual.rms)}",
                     "Maximum |residual|: "
-                    f"{_result_float(diagnostics.residual.maximum_absolute)}",
+                    f"{format_number(diagnostics.residual.maximum_absolute)}",
                     f"Active-bound parameters: {len(set(active_labels))}",
                 )
             )
@@ -1150,7 +1187,7 @@ class ManualFitEditor(QFrame):
         label = QLabel(metadata.display_label)
         label.setObjectName("manualParameterHeader")
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        label.setToolTip(metadata.unit)
+        label.setToolTip(format_unit(metadata.unit))
         return label
 
     def _parameter_cell(self, reference: ParameterReference) -> QWidget:
@@ -1398,9 +1435,8 @@ def _numeric_edit(
     optional: bool = False,
 ) -> CompactNumberEdit:
     edit = CompactNumberEdit(value, optional=optional)
-    edit.setMinimumWidth(30)
     edit.setSizePolicy(
-        QSizePolicy.Policy.Ignored,
+        QSizePolicy.Policy.Expanding,
         QSizePolicy.Policy.Fixed,
     )
     return edit
@@ -1412,10 +1448,6 @@ def _numeric_value(
     required: bool = False,
 ) -> float | None:
     return edit.precise_value(required=required)
-
-
-def _compact_float(value: float | None) -> str:
-    return _display_float(value, decimal_places=2)
 
 
 def _focused_float(value: float | None) -> str:
@@ -1436,16 +1468,6 @@ def _display_float(value: float | None, *, decimal_places: int) -> str:
         mantissa = mantissa.rstrip("0").rstrip(".")
         return f"{mantissa}e{int(exponent)}"
     return decimal
-
-
-def _round_trip_float(value: float | None) -> str:
-    return "" if value is None else repr(float(value))
-
-
-def _result_float(value: float) -> str:
-    """Format a read-only result without changing its authoritative value."""
-
-    return _display_float(float(value), decimal_places=3)
 
 
 def manual_tie_color(model: ManualModelState, group_id: str) -> str:

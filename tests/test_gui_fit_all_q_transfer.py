@@ -174,8 +174,8 @@ def test_transfer_free_and_no_limit_adopt_through_real_worker(
 
     def interact(dialog: FitAllQTransferDialog) -> None:
         row = dialog.rows[_OFFSET]
-        assert row.fixed_value.text() == "Free" and not row.fixed.isChecked()
-        assert row.bounds_value.text() == "No limit" and not row.bounds.isChecked()
+        assert row.fixed.text() == "Free" and not row.fixed.isChecked()
+        assert row.bounds.text() == "No limit" and not row.bounds.isChecked()
         QTest.mouseClick(row.bounds, _LEFT)
         if transfer_free:
             QTest.mouseClick(row.fixed, _LEFT)
@@ -470,8 +470,8 @@ def test_transfer_rows_precision_and_cleared_preferences(
         defaults=TransferDefaultsStore(settings),
     )
     dialog.show()
-    assert dialog.rows[_OFFSET].bounds_value.text() == "-1.23457 – 2.34568 counts"
-    assert dialog.rows[_OFFSET].fixed_value.text() == "-0.0123457 counts"
+    assert dialog.rows[_OFFSET].bounds.text() == "-1.23 – 2.35 counts"
+    assert dialog.rows[_OFFSET].fixed.text() == "-0.01 counts"
     assert not dialog.rows[_OFFSET].fixed.isChecked()
     assert all(dialog.rows[ref].tie is None for ref in (_OFFSET, _SLOPE))
     assert sum(label.text() == "—" for label in dialog.findChildren(QLabel)) == 2

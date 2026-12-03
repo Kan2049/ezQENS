@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -26,14 +26,18 @@ from ezqens.domain import (
 )
 from ezqens.fitting import (
     BACKGROUND_COMPONENT,
+    ELASTIC_COMPONENT,
     BackgroundModel,
     CandidateFitResult,
+    ComponentCurve,
     FitResult,
+    ModelEvaluation,
     ParameterFamily,
     ParameterReference,
 )
 from ezqens.gui import MainWindow, create_application
 from ezqens.gui.auto_fit import AutoFitCandidateDialog, ResultNamesDialog
+from ezqens.gui.dataset_view import ReducedDatasetView
 from ezqens.gui.main_window import ManualFitSession
 from ezqens.gui.manual_fit import ManualFitLifecycle
 from ezqens.gui.workspace import SAVED_RESULT_ENTRY_ROLE, DatasetState, ProjectState
@@ -743,3 +747,112 @@ def test_structural_edit_hides_overlay_but_retains_result(
     assert problem.window.dataset_view._manual_fit_result is None
     assert problem.window.manual_fit_editor.result_section.isHidden()
     assert problem.session.result_workspace.current is snapshot
+
+
+@pytest.mark.parametrize(
+    ("scale", "positive_count", "tail", "log_bottom"),
+    [
+        ("linear", 12, 0.001, None),
+        ("symlog", 12, 0.001, None),
+        ("log", 12, 0.001, 0.111),
+        ("log", 5, 0.2, 0.2),
+    ],
+)
+def test_autofit_full_spectrum_view_covers_all_displayed_fits(
+    problem: LifecycleProblem,
+    monkeypatch: pytest.MonkeyPatch,
+    scale: str,
+    positive_count: int,
+    tail: float,
+    log_bottom: float | None,
+) -> None:
+    first, second = problem.candidates
+    dialog = _dialog(problem, (first,))
+    measured = np.r_[[-5.0, -2.0], np.arange(10.0, 10.0 + positive_count)]
+    energy = np.arange(measured.size, dtype=float)
+    uncertainty = np.full_like(measured, 1.0)
+    # These endpoints are inside the X margin but outside measured support.
+    fit_energy = np.r_[-0.2, energy, energy[-1] + 0.2]
+
+    def fitted(candidate: CandidateFitResult, low: float, high: float) -> FitResult:
+        assert candidate.fit is not None
+        elastic = np.full_like(fit_energy, tail)
+        elastic[0], elastic[-1] = -1e8, 1e8
+        elastic[3], elastic[4] = low, high
+        total = np.full_like(elastic, 35.0)
+        return replace(
+            candidate.fit,
+            evaluation=ModelEvaluation(
+                fit_energy,
+                total,
+                elastic,
+                (),
+                np.zeros_like(elastic),
+                (ComponentCurve(ELASTIC_COMPONENT, elastic),),
+            ),
+            standardized_residuals=np.zeros_like(elastic),
+            raw_residuals=np.zeros_like(elastic),
+        )
+
+    first_fit = fitted(first, -245, 90)
+    second_fit = fitted(second, -20, 180)
+    fits = {first.candidate: first_fit, second.candidate: second_fit}
+    dialog.outcome = replace(
+        problem.evaluation,
+        measured_energy=energy,
+        measured_intensity=measured,
+        measured_uncertainty=uncertainty,
+    )
+    entries = dialog._comparison_entries
+    monkeypatch.setattr(
+        dialog,
+        "_comparison_entries",
+        lambda: tuple(
+            (candidate, fits[candidate.candidate], status)
+            for candidate, _, status in entries()
+        ),
+    )
+    dialog.set_y_scale(scale)
+    dialog.reset_view()
+    axes = dialog.spectrum_axes_by_candidate[first.candidate]
+    single_view = axes.get_xlim(), axes.get_ylim()
+
+    second_row = problem.evaluation.recommendation.candidate_results.index(second)
+    assert dialog.set_candidate_checked(second_row, True)
+    dialog.candidate_list.setCurrentRow(second_row)
+    assert all(
+        (axes.get_xlim(), axes.get_ylim()) == single_view
+        for axes in dialog.spectrum_axes_by_candidate.values()
+    )
+
+    dialog.reset_view()
+    axes = dialog.spectrum_axes_by_candidate[first.candidate]
+    assert set(dialog.spectrum_axes_by_candidate) == set(fits)
+    assert axes.get_xlim() == single_view[0]
+    low, high = axes.get_ylim()
+    assert dialog.spectrum_axes_by_candidate[second.candidate].get_ylim() == (low, high)
+    assert 180 < high < 1e8
+    if log_bottom is None:
+        assert -1e8 < low < -245
+    else:
+        margins = axes.margins()
+        assert margins is not None
+        factor = (180 / log_bottom) ** margins[1]
+        assert (low, high) == pytest.approx((log_bottom / factor, 180 * factor))
+        if tail == log_bottom:
+            assert low < tail
+        else:
+            assert low > tail
+
+    # Both views give exactly the same range for the same retained data and fit.
+    source = problem.sample.dataset
+    spectrum = replace(
+        source.spectra[0], energy=energy, intensity=measured, uncertainty=uncertainty
+    )
+    dataset_view = ReducedDatasetView(dialog)
+    dataset_view.open_dataset(replace(source, spectra=(spectrum,), q_bins=None))
+    dataset_view.set_y_scale(scale)
+    dataset_view.set_manual_fit_result(first_fit)
+    dataset_view.reset_view()
+    assert dataset_view.spectrum_axes is not None
+    assert dataset_view.spectrum_axes.get_ylim() == single_view[1]

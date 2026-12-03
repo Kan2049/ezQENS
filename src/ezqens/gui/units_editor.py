@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from ezqens.domain import ReducedDataset
+from ezqens.gui.display_format import format_unit
 
 
 class SourceUnitsDialog(QDialog):
@@ -38,8 +39,12 @@ class SourceUnitsDialog(QDialog):
         selected = (
             current_energy if current_energy in {"µeV", "meV", "eV"} else "Not set"
         )
+        if format_unit(current_energy) != current_energy:
+            selected = format_unit(current_energy)
+            self.energy_unit_combo.addItem(selected, current_energy)
         self.energy_unit_combo.setCurrentText(selected)
-        self.intensity_unit_edit = QLineEdit(spectrum.intensity_unit)
+        self._declared_intensity_unit = spectrum.intensity_unit
+        self.intensity_unit_edit = QLineEdit(format_unit(self._declared_intensity_unit))
         self.intensity_unit_edit.setObjectName("intensityUnitEdit")
         note = QLabel(
             "This assigns source metadata only. Intensity uncertainty uses the "
@@ -71,10 +76,14 @@ class SourceUnitsDialog(QDialog):
     def apply(self) -> bool:
         """Emit nonempty source metadata and leave invalid input in place."""
 
-        energy = self.energy_unit_combo.currentText()
+        energy = (
+            self.energy_unit_combo.currentData() or self.energy_unit_combo.currentText()
+        )
         if energy == "Not set":
             energy = "unknown"
         intensity = self.intensity_unit_edit.text().strip()
+        if intensity == format_unit(self._declared_intensity_unit):
+            intensity = self._declared_intensity_unit
         if not energy or not intensity:
             return False
         if self._apply_handler is not None:

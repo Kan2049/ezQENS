@@ -218,6 +218,15 @@ def indicator_tokens_for(scheme: ColorScheme) -> SemanticIndicatorTokens:
     return DARK_INDICATORS if scheme is ColorScheme.DARK else LIGHT_INDICATORS
 
 
+def _state_layer(surface: str, ink: str, opacity: float) -> str:
+    base, overlay = QColor(surface), QColor(ink)
+    return QColor(
+        round(base.red() + (overlay.red() - base.red()) * opacity),
+        round(base.green() + (overlay.green() - base.green()) * opacity),
+        round(base.blue() + (overlay.blue() - base.blue()) * opacity),
+    ).name()
+
+
 @cache
 def _control_glyphs(color: str) -> TemporaryDirectory[str]:
     """Keep token-colored SVGs available to Qt's stylesheet URL loader."""
@@ -233,6 +242,39 @@ def application_stylesheet(tokens: DesignTokens) -> str:
     """Build the restrained stylesheet for application chrome only."""
 
     layout = DEFAULT_LAYOUT_TOKENS
+    hover = _state_layer(tokens.surface, tokens.text_primary, 0.08)
+    pressed = _state_layer(tokens.surface, tokens.text_primary, 0.14)
+    light = tokens is LIGHT_TOKENS
+    if light:
+        surface_lightness = QColor(tokens.surface).lightness()
+        ink_lightness = QColor(tokens.text_primary).lightness()
+        neutral_surface = QColor(
+            surface_lightness, surface_lightness, surface_lightness
+        )
+        neutral_ink = QColor(ink_lightness, ink_lightness, ink_lightness)
+        checked = _state_layer(neutral_surface.name(), neutral_ink.name(), 0.11)
+        checked_hover = _state_layer(neutral_surface.name(), neutral_ink.name(), 0.15)
+        checked_pressed = _state_layer(neutral_surface.name(), neutral_ink.name(), 0.19)
+    else:
+        checked = _state_layer(tokens.surface, tokens.accent, 0.22)
+        checked_hover = _state_layer(checked, tokens.text_primary, 0.05)
+        checked_pressed = pressed
+    indicator_fill = checked if light else tokens.surface_selected
+    indicator_ink = tokens.text_secondary if light else tokens.accent
+    secondary_action = checked if light else tokens.surface_selected
+    secondary_border = tokens.border_subtle if light else tokens.border_focus
+    pressed_indicators = (
+        f"""
+QCheckBox::indicator:checked:pressed, QTreeWidget::indicator:checked:pressed {{
+    background: {checked_pressed};
+}}
+QRadioButton::indicator:checked:pressed {{
+    border-color: {checked_pressed};
+}}
+"""
+        if light
+        else ""
+    )
     controls = Path(_control_glyphs(tokens.text_secondary).name).as_posix()
     indicators = indicator_tokens_for(
         ColorScheme.DARK if tokens is DARK_TOKENS else ColorScheme.LIGHT,
@@ -262,8 +304,18 @@ QMainWindow, #applicationShell, QSplitter {{
 #inspectorScrollArea {{
     border: 0;
 }}
+QDialog, QMessageBox, QInputDialog {{
+    background: {tokens.surface};
+    color: {tokens.text_primary};
+}}
 QLabel {{
     color: {tokens.text_primary};
+}}
+#busyFeedback {{
+    background: {tokens.surface};
+    border: 1px solid {tokens.border_subtle};
+    border-radius: {tokens.control_radius}px;
+    padding: 5px 10px;
 }}
 QLabel[secondary="true"] {{
     color: {tokens.text_secondary};
@@ -290,10 +342,16 @@ QPushButton, QToolButton {{
     qproperty-iconSize: {layout.control_icon_size}px;
 }}
 QPushButton:hover, QToolButton:hover {{
-    background: {tokens.surface_hover};
+    background: {hover};
+}}
+QPushButton:checked, QToolButton:checked {{
+    background: {checked};
 }}
 QPushButton:pressed, QToolButton:pressed {{
-    background: {tokens.surface_selected};
+    background: {pressed};
+}}
+QPushButton:checked:pressed, QToolButton:checked:pressed {{
+    background: {checked_pressed};
 }}
 QPushButton:focus, QToolButton:focus {{
     border-color: {tokens.border_focus};
@@ -351,7 +409,10 @@ QAbstractSpinBox::down-button {{
     subcontrol-position: bottom right;
 }}
 QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover {{
-    background: {tokens.surface_selected};
+    background: {hover};
+}}
+QAbstractSpinBox::up-button:pressed, QAbstractSpinBox::down-button:pressed {{
+    background: {pressed};
 }}
 QAbstractSpinBox::up-arrow {{
     image: url("{controls}/up.svg");
@@ -374,12 +435,12 @@ QCheckBox::indicator, QRadioButton::indicator, QTreeWidget::indicator {{
 }}
 QCheckBox::indicator:checked, QTreeWidget::indicator:checked {{
     image: url("{controls}/check.svg");
-    border-color: {tokens.accent};
-    background: {tokens.surface_selected};
+    border-color: {indicator_ink};
+    background: {indicator_fill};
 }}
 QCheckBox::indicator:indeterminate, QTreeWidget::indicator:indeterminate {{
     image: url("{controls}/mixed.svg");
-    border-color: {tokens.accent};
+    border-color: {indicator_ink};
 }}
 QRadioButton::indicator {{
     border-radius: 6px;
@@ -387,9 +448,10 @@ QRadioButton::indicator {{
 QRadioButton::indicator:checked {{
     width: 7px;
     height: 7px;
-    border: 3px solid {tokens.surface_selected};
-    background: {tokens.accent};
+    border: 3px solid {indicator_fill};
+    background: {indicator_ink};
 }}
+{pressed_indicators}
 QCheckBox::indicator:disabled, QRadioButton::indicator:disabled,
 QTreeWidget::indicator:disabled {{
     border-color: {tokens.disabled};
@@ -400,15 +462,26 @@ QTreeWidget::indicator:disabled {{
     min-height: {layout.control_height}px;
     text-align: center;
 }}
+#newProjectButton:hover, #importDataButton:hover, #exportButton:hover,
+#manualRunFitButton:hover, #autoFitUseCandidateButton:hover {{
+    background: {hover};
+}}
+#newProjectButton:pressed, #importDataButton:pressed, #exportButton:pressed,
+#manualRunFitButton:pressed, #autoFitUseCandidateButton:pressed,
+#overviewToggleButton:pressed, #maskTaskBar QToolButton:pressed,
+#manualFitEditor QToolButton[fixedControl="true"]:pressed,
+#manualFitEditor QToolButton[boundsControl="true"]:pressed {{
+    background: {pressed};
+}}
 QToolButton[controlKind="split"]::menu-button {{
     width: 22px;
     border-left: 1px solid transparent;
 }}
 QToolButton[controlKind="split"]::menu-button:hover {{
-    background: {tokens.surface_hover};
+    background: {hover};
 }}
 QToolButton[controlKind="split"]::menu-button:pressed {{
-    background: {tokens.surface_selected};
+    background: {pressed};
 }}
 QToolButton[controlKind="split"]::menu-arrow {{
     width: 7px;
@@ -426,28 +499,19 @@ QToolButton[controlKind="split"]::menu-arrow {{
     color: {tokens.text_primary};
     padding: 2px 18px 2px 4px;
 }}
-#inspectorButton {{
-    border-color: transparent;
-    border-radius: {tokens.control_radius}px;
-    padding: 3px;
-}}
-#inspectorButton:hover {{
-    border-color: {tokens.border_subtle};
+#centralHeader QToolButton {{
+    min-height: 0;
+    padding: 2px {layout.control_horizontal_padding}px;
 }}
 #inspectorButton:checked {{
-    background: {tokens.surface_selected};
-    border-color: transparent;
+    padding-left: {layout.control_horizontal_padding // 2}px;
+    padding-right: {layout.control_horizontal_padding // 2}px;
 }}
 #overviewToggleButton:checked {{
-    background: {tokens.surface_selected};
-    border-color: {tokens.border_focus};
+    background: {checked};
 }}
-#centralManualFitButton, #centralAutoFitButton {{
-    border-color: transparent;
-}}
-#centralManualFitButton:checked {{
-    background: {tokens.surface_selected};
-    border-color: {tokens.border_focus};
+#overviewToggleButton:checked:pressed {{
+    background: {checked_pressed};
 }}
 QToolButton[compactDisclosure="true"] {{
     qproperty-iconSize: 9px;
@@ -457,8 +521,10 @@ QToolButton[compactDisclosure="true"]::menu-indicator {{
     width: 0;
 }}
 #maskTaskBar QToolButton:checked {{
-    background: {tokens.surface_selected};
-    border-color: {tokens.border_focus};
+    background: {checked};
+}}
+#maskTaskBar QToolButton:checked:pressed {{
+    background: {checked_pressed};
 }}
 #maskTaskBar QToolButton {{
     min-height: {layout.control_height - 4}px;
@@ -565,12 +631,16 @@ QToolButton[compactDisclosure="true"]::menu-indicator {{
     border-color: transparent;
 }}
 #manualFitEditor QToolButton[fixedControl="true"]:checked {{
-    background: {tokens.surface_selected};
-    border-color: {tokens.border_focus};
+    background: {checked};
+}}
+#manualFitEditor QToolButton[fixedControl="true"]:checked:pressed {{
+    background: {checked_pressed};
 }}
 #manualFitEditor QToolButton[boundsControl="true"]:checked {{
-    background: {tokens.surface_selected};
-    border-color: {tokens.border_focus};
+    background: {checked};
+}}
+#manualFitEditor QToolButton[boundsControl="true"]:checked:pressed {{
+    background: {checked_pressed};
 }}
 #manualFitEditor QToolButton[chainControl="true"][tieColor="accent"] {{
     color: {indicators.accent};
@@ -711,19 +781,35 @@ QMenu::separator {{
 }}
 #autoFitDialog QToolButton[viewToggle="true"]:hover,
 #parameterViewer QToolButton[viewToggle="true"]:hover {{
-    background: {tokens.surface_hover};
+    background: {hover};
     border-color: {tokens.border_subtle};
 }}
 #autoFitDialog QToolButton[viewToggle="true"]:checked,
 #parameterViewer QToolButton[viewToggle="true"]:checked {{
-    background: {tokens.surface_selected};
-    border-color: {tokens.border_focus};
-    border-style: inset;
+    background: {checked};
     font-weight: 600;
 }}
+#autoFitDialog QToolButton[viewToggle="true"]:pressed,
+#parameterViewer QToolButton[viewToggle="true"]:pressed {{
+    background: {pressed};
+}}
+#autoFitDialog QToolButton[viewToggle="true"]:checked:pressed,
+#parameterViewer QToolButton[viewToggle="true"]:checked:pressed {{
+    background: {checked_pressed};
+}}
+QPushButton:checked:hover:enabled:!pressed,
+QToolButton:checked:hover:enabled:!pressed,
+#overviewToggleButton:checked:hover:enabled:!pressed,
+#maskTaskBar QToolButton:checked:hover:enabled:!pressed,
+#manualFitEditor QToolButton[fixedControl="true"]:checked:hover:enabled:!pressed,
+#manualFitEditor QToolButton[boundsControl="true"]:checked:hover:enabled:!pressed,
+#autoFitDialog QToolButton[viewToggle="true"]:checked:hover:enabled:!pressed,
+#parameterViewer QToolButton[viewToggle="true"]:checked:hover:enabled:!pressed {{
+    background: {checked_hover};
+}}
 #autoFitUseCandidateButton {{
-    background: {tokens.surface_selected};
-    border-color: {tokens.border_focus};
+    background: {secondary_action};
+    border-color: {secondary_border};
     font-weight: 600;
 }}
 #ezqensDialogMessage {{
@@ -794,10 +880,11 @@ class AppearanceController(QObject):
         self.application = application
         self._appearance = Appearance.SYSTEM
         self._current_scheme = ColorScheme.LIGHT
+        self._setting_color_scheme = False
         application.styleHints().colorSchemeChanged.connect(
             self.on_system_color_scheme_changed,
         )
-        self._apply()
+        self.set_appearance(Appearance.SYSTEM)
 
     @property
     def appearance(self) -> Appearance:
@@ -812,11 +899,21 @@ class AppearanceController(QObject):
     def set_appearance(self, appearance: Appearance) -> None:
         """Select System, Light, or Dark application chrome."""
         self._appearance = appearance
+        requested = {
+            Appearance.SYSTEM: Qt.ColorScheme.Unknown,
+            Appearance.LIGHT: Qt.ColorScheme.Light,
+            Appearance.DARK: Qt.ColorScheme.Dark,
+        }[appearance]
+        self._setting_color_scheme = True
+        try:
+            self.application.styleHints().setColorScheme(requested)
+        finally:
+            self._setting_color_scheme = False
         self._apply()
 
     def on_system_color_scheme_changed(self, scheme: Qt.ColorScheme) -> None:
         """Reapply System appearance when Qt reports an OS theme change."""
-        if self._appearance is Appearance.SYSTEM:
+        if self._appearance is Appearance.SYSTEM and not self._setting_color_scheme:
             self._apply(_color_scheme_from_qt(scheme, self.application))
 
     def _apply(self, system_scheme: ColorScheme | None = None) -> None:

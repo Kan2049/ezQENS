@@ -19,7 +19,6 @@ from matplotlib.text import Text
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QApplication,
     QCheckBox,
     QDialog,
     QFileDialog,
@@ -34,7 +33,13 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
-from ezqens.gui.dialogs import choose_save_path, confirm_dialog, show_message_dialog
+from ezqens.gui.dialogs import (
+    busy_feedback,
+    choose_save_path,
+    confirm_dialog,
+    filename_suffix,
+    show_message_dialog,
+)
 from ezqens.gui.scientific_canvas import (
     SCIENTIFIC_BACKGROUND,
     SCIENTIFIC_MEASURED_COLOR,
@@ -345,28 +350,31 @@ def save_figure(
         return
     temporary = path.with_name(f".ezqens-figure-{uuid4().hex}")
     try:
-        # Exclusive create with the ordinary process umask, like data export.
-        stream = temporary.open("xb")
-        installed = False
-        try:
-            with stream, rc_context({"savefig.bbox": None}), ExitStack() as restore:
-                # Export the current geometry, not a new layout at the output DPI.
-                restore.callback(figure.set_layout_engine, figure.get_layout_engine())
-                figure.set_layout_engine("none")
-                if overview_chrome is not None:
-                    _prepare_white_overview(figure, overview_chrome(), restore)
-                figure.savefig(
-                    stream,
-                    format=path.suffix[1:].casefold(),
-                    dpi=300,
-                    facecolor=SCIENTIFIC_BACKGROUND,
-                    transparent=False,
-                )
-            os.replace(temporary, path)
-            installed = True
-        finally:
-            if not installed:
-                temporary.unlink(missing_ok=True)
+        with busy_feedback(dialog_parent(), "Saving Figure…"):
+            # Exclusive create with the ordinary process umask, like data export.
+            stream = temporary.open("xb")
+            installed = False
+            try:
+                with stream, rc_context({"savefig.bbox": None}), ExitStack() as restore:
+                    # Export the current geometry, not a new layout at the output DPI.
+                    restore.callback(
+                        figure.set_layout_engine, figure.get_layout_engine()
+                    )
+                    figure.set_layout_engine("none")
+                    if overview_chrome is not None:
+                        _prepare_white_overview(figure, overview_chrome(), restore)
+                    figure.savefig(
+                        stream,
+                        format=filename_suffix(path),
+                        dpi=300,
+                        facecolor=SCIENTIFIC_BACKGROUND,
+                        transparent=False,
+                    )
+                os.replace(temporary, path)
+                installed = True
+            finally:
+                if not installed:
+                    temporary.unlink(missing_ok=True)
     except Exception as error:
         message = (
             "The figure was not saved. Any existing file at this location is "
@@ -443,15 +451,12 @@ def write_exports(
     write: Callable[[ExportFile, Path], None],
 ) -> None:
     failures: list[tuple[Path, OSError]] = []
-    QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-    try:
+    with busy_feedback(parent, "Exporting…"):
         for file, path in zip(files, paths, strict=True):
             try:
                 write(file, path)
             except OSError as error:
                 failures.append((path, error))
-    finally:
-        QApplication.restoreOverrideCursor()
     if not failures:
         return
     if len(files) == 1:

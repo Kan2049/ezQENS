@@ -545,8 +545,29 @@ AutoFit previews, open Mask drafts, pending Manual interactions, execution
 indicators and application preferences stay outside the file.
 
 
-The Parameter Viewer action beside Manual Fit / AutoFit opens or raises one
-owned, non-modal `Parameter Viewer — <Dataset> · <Result | Untitled>` window.
+With no dataset open the view header has no analysis controls. An open Sample
+without an applied Resolution offers Apply Resolution and the Inspector toggle.
+Apply Resolution is unavailable if the Project has no Resolution. Once a
+Resolution is applied, AutoFit replaces Apply Resolution. Opening the Inspector
+on a fit-ready Sample opens Fitting Parameters. The Analysis menu also offers
+Fitting Parameters.
+
+Measured spectra use discrete markers and available error bars. Measured
+coordinates define the automatic energy range. When the Sample view computes
+its intensity range, it includes the current fitted total and components within
+measured energy support. In Log the range starts at the lowest positive
+plotted value, clamped to at least one hundredth of the 10th percentile of
+visible positive measurements, using linear interpolation. The usual axis
+margin is then applied. Linear and SymLog
+include signed values. AutoFit uses the same rule across all displayed candidates
+when computing one shared intensity range. Live previews and fit completion
+keep the current view. The Y limits and scale transform stay fixed during a
+scrub. Accepting a scrub on a new Group or changing Groups with a discrete
+action recomputes the Y range and transform, unless Lock Y is enabled in the
+Dataset View.
+
+The Parameter Viewer action appears once the open Sample has a fit Result and
+opens or raises one owned, non-modal `Parameter Viewer — <Dataset> · <Result | Untitled>` window.
 FWHM, τ and EISF are three independently checkable, visibly toggled panels,
 all initially shown. All may be off (`No panel selected`). The + menu lists
 active-Result fitted parameters per function (δ, per-Q Lorentzian numbers and

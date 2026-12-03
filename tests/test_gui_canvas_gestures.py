@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from threading import Event
 from unittest.mock import Mock
 
@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import MouseButton, MouseEvent
+from matplotlib.scale import SymmetricalLogTransform
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
 from PySide6.QtGui import (
     QContextMenuEvent,
@@ -346,9 +347,15 @@ def test_autofit_scrub_uses_only_painted_panels(
 
     _start_q_band_drag(dialog, source)
     original_spectrum = dialog.spectrum_axes
+    assert original_spectrum is not None
+    spectrum_view = original_spectrum.get_xlim(), original_spectrum.get_ylim()
     _move(canvas, _q_band_pointer(dialog, source, 2))
     assert dialog.current_group_index == 2 and canvas.pointer_capture_active
     assert dialog.spectrum_axes is not original_spectrum
+    assert all(
+        (axes.get_xlim(), axes.get_ylim()) == spectrum_view
+        for axes in dialog.spectrum_axes_by_candidate.values()
+    )
     assert (
         dialog.fwhm_current_markers_by_candidate[source.candidate].get_linewidth()
         == Q_NAVIGATION_SELECTION.drag_linewidth
@@ -1006,3 +1013,166 @@ def test_mask_replacement_span_failure_keeps_original_exception(
     assert all(span.get_visible() for span in view._mask_inspection_spans)
     assert not window._mask_boundary_preview_active
     assert window.close_mask_task("discard")
+
+
+def _symlog_y_view(axes: Axes | None) -> tuple[tuple[float, float], float]:
+    assert axes is not None
+    transform = axes.yaxis.get_transform()
+    assert isinstance(transform, SymmetricalLogTransform)
+    return axes.get_ylim(), float(transform.linthresh)
+
+
+@pytest.mark.parametrize(
+    "target",
+    (
+        "rail",
+        "heatmap",
+        "click",
+        "next",
+        "typed",
+        "space",
+        "disable",
+        "replace",
+        "cancel",
+    ),
+)
+@pytest.mark.parametrize("locked", (False, True))
+def test_dataset_group_view_updates_at_end_of_navigation(
+    case: Case, target: str, locked: bool, qt_slot_errors: list[BaseException]
+) -> None:
+    view = case.window.dataset_view
+    source = case.sample.dataset
+    first, second = source.spectra
+    second = replace(second, intensity=second.intensity * 30)
+    state = case.window.workspace.add_dataset(
+        case.project, replace(source, spectra=(first, second))
+    )
+    assert case.window.open_dataset(case.project, state)
+    if target not in {"next", "typed"}:
+        view.set_overview_visible(target in {"heatmap", "space"})
+    view.set_y_scale("symlog")
+    if target == "cancel":
+        assert view.spectrum_axes is not None
+        view.spectrum_axes.set_ylim(-0.2, 1.5)
+    view.set_y_range_locked(locked)
+    start = _symlog_y_view(view.spectrum_axes)
+
+    if target == "next":
+        QTest.mouseClick(view.next_button, _LEFT)
+    elif target == "typed":
+        view.group_spinbox.selectAll()
+        QTest.keyClicks(view.group_spinbox, "2")
+        QTest.keyClick(view.group_spinbox, Qt.Key.Key_Return)
+    else:
+        if target == "space":
+            view.overview_toggle_button.setFocus()
+        canvas = view.overview_canvas
+        _paint(canvas)
+        axes = view.overview_axes if view.overview_visible else view.navigator_axes
+        assert axes is not None
+        end = _position(canvas, axes, 0.9, 0.5)
+        if target == "click":
+            _press(canvas, end)
+        else:
+            _press(canvas, _position(canvas, axes, 0.1, 0.5))
+            _move(canvas, end)
+        assert view.current_group_index == 1 and canvas.pointer_capture_active
+        assert _symlog_y_view(view.spectrum_axes) == start
+        if target == "space":
+            QTest.keyClick(view.overview_toggle_button, Qt.Key.Key_Space)
+            assert not view.overview_visible
+        elif target == "disable":
+            view.set_q_navigation_enabled(False)
+        elif target == "replace":
+            view.replace_dataset(replace(state.dataset))
+        elif target == "cancel":
+            QTest.keyClick(canvas, Qt.Key.Key_Escape)
+        if target in {"space", "disable", "replace", "cancel"}:
+            assert not canvas.pointer_capture_active
+        _release(canvas, end)
+        assert not canvas.pointer_capture_active
+
+    assert view.current_group_index == (0 if target == "cancel" else 1)
+    assert not qt_slot_errors
+    final = _symlog_y_view(view.spectrum_axes)
+    if locked or target == "cancel":
+        assert final == start
+    else:
+        assert final[0][1] > start[0][1] and final[1] > start[1]
+        view.reset_view()
+        assert _symlog_y_view(view.spectrum_axes) == final
+
+
+@pytest.mark.parametrize("scrub", (False, True), ids=("next", "scrub"))
+def test_autofit_group_view_updates_at_end_of_navigation(
+    autofit_scrub: tuple[
+        AutoFitCandidateDialog, CandidateFitResult, CandidateFitResult
+    ],
+    scrub: bool,
+    qt_slot_errors: list[BaseException],
+) -> None:
+    dialog, source, _ = autofit_scrub
+    dialog.set_y_scale("symlog")
+    start = _symlog_y_view(dialog.spectrum_axes)
+    if scrub:
+        _start_q_band_drag(dialog, source)
+        end = _q_band_pointer(dialog, source, 2)
+        _move(dialog.preview_canvas, end)
+        assert dialog.current_group_index == 2
+        assert all(
+            _symlog_y_view(axes) == start
+            for axes in dialog.spectrum_axes_by_candidate.values()
+        )
+        _release(dialog.preview_canvas, end)
+    else:
+        dialog._sync_controls()
+        assert dialog.next_group_button.isEnabled()
+        QTest.mouseClick(dialog.next_group_button, _LEFT)
+        assert dialog.current_group_index == 1
+    final = _symlog_y_view(dialog.spectrum_axes)
+    assert final[0] != start[0] and final[1] != start[1]
+    assert all(
+        _symlog_y_view(axes) == final
+        for axes in dialog.spectrum_axes_by_candidate.values()
+    )
+    dialog.reset_view()
+    assert _symlog_y_view(dialog.spectrum_axes) == final
+    assert not qt_slot_errors
+
+
+def test_autofit_accepts_scrub_when_fwhm_panel_is_hidden(
+    autofit_scrub: tuple[
+        AutoFitCandidateDialog, CandidateFitResult, CandidateFitResult
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+    qt_slot_errors: list[BaseException],
+) -> None:
+    dialog, source, _ = autofit_scrub
+    dialog.set_y_scale("symlog")
+    button = dialog.fwhm_view_button
+    assert button.isChecked()
+    button.setFocus()
+    start = _symlog_y_view(dialog.spectrum_axes)
+    canvas = dialog.preview_canvas
+    _start_q_band_drag(dialog, source)
+    end = _q_band_pointer(dialog, source, 2)
+    _move(canvas, end)
+    assert dialog.current_group_index == 2 and canvas.pointer_capture_active
+    assert _symlog_y_view(dialog.spectrum_axes) == start
+
+    draw = Mock(wraps=dialog._draw_comparison)
+    with monkeypatch.context() as patch:
+        patch.setattr(dialog, "_draw_comparison", draw)
+        QTest.keyClick(button, Qt.Key.Key_Space)
+    draw.assert_called_once_with()
+    assert not dialog.fwhm_axes_by_candidate and not canvas.pointer_capture_active
+    final = _symlog_y_view(dialog.spectrum_axes)
+    assert final[0] != start[0] and final[1] != start[1]
+    assert all(
+        _symlog_y_view(axes) == final
+        for axes in dialog.spectrum_axes_by_candidate.values()
+    )
+    _release(canvas, end)
+    assert dialog.current_group_index == 2 and not qt_slot_errors
+    dialog.reset_view()
+    assert _symlog_y_view(dialog.spectrum_axes) == final

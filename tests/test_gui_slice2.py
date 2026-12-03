@@ -271,11 +271,11 @@ def test_imported_dave_metadata_populates_the_existing_gui_workflow(
     view = window.dataset_view
     assert view.overview_q_axis is not None
     assert view.spectrum_axes is not None
-    assert view.spectrum_axes.get_title(loc="left").startswith("Q = 0.575")
+    assert view.spectrum_axes.get_title(loc="left").startswith("Q = 0.57 ")
     assert "Instrument: SYNTHETIC-SPECTROMETER" in (
         window.inspector_source_metadata_label.text()
     )
-    assert "Temperature: 301.193 K" in window.inspector_source_metadata_label.text()
+    assert "Temperature: 301.19 K" in window.inspector_source_metadata_label.text()
     assert (
         "first repeated-key value" not in window.inspector_source_metadata_label.text()
     )
@@ -437,7 +437,7 @@ def test_energy_axis_double_clicks_request_the_shared_units_editor(
     )
     event = cast(
         MouseEvent,
-        SimpleNamespace(dblclick=True, button=MouseButton.LEFT),
+        SimpleNamespace(dblclick=True, button=MouseButton.LEFT, x=0, y=0),
     )
 
     view._on_spectrum_units_press(event)

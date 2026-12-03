@@ -27,6 +27,7 @@ from ezqens.fitting import (
     ParameterFamily,
     ParameterMetadata,
 )
+from ezqens.gui.display_format import format_number, format_unit
 from ezqens.gui.result_presentation import outcome_diagnostic_text, series_color
 from ezqens.gui.scientific_canvas import (
     SCIENTIFIC_BACKGROUND_COLOR,
@@ -293,10 +294,10 @@ class ParameterViewer(QDialog):
                 next(iter(self._parameter_items[panel])) if metadata is not None else 0
             )
             axes.set_ylabel(
-                f"{panel} ({metadata.unit})"
+                f"{panel} ({format_unit(metadata.unit)})"
                 if metadata is not None
                 else {
-                    "fwhm": f"FWHM ({self.energy_unit})",
+                    "fwhm": f"FWHM ({format_unit(self.energy_unit)})",
                     "tau": "τ (ps)",
                     "eisf": "EISF",
                 }[panel]
@@ -429,15 +430,15 @@ class ParameterViewer(QDialog):
                     if NumberingMark.POSITION_SWAP in marks:
                         marker = "^"
                         explanations["Position swap"] = marker
-                    text = f"{label}: {value:.6g}" + (
-                        f" ± {error:.6g}"
+                    text = f"{label}: {format_number(value)}" + (
+                        f" ± {format_number(error)}"
                         if error is not None
                         else "\nUncertainty unavailable: " + uncertainty
                     )
                     if parameter is not None:
-                        text += f"\n{parameter.unit}"
+                        text += f"\n{format_unit(parameter.unit)}"
                     text += notes
-                    text += f"\nQ = {point.q_value:.6g} · {status}"
+                    text += f"\nQ = {format_number(point.q_value)} · {status}"
                     text += "".join(
                         f"\n{mark.value.replace('_', ' ')}" for mark in marks
                     )

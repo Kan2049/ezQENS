@@ -65,6 +65,7 @@ from ezqens.fitting import (
 from ezqens.gui import MainWindow, create_application
 from ezqens.gui.auto_fit import AutoFitCandidateDialog
 from ezqens.gui.dataset_view import _overview_x_cell_bounds
+from ezqens.gui.display_format import format_number
 from ezqens.gui.main_window import ManualFitSession
 from ezqens.gui.scientific_canvas import (
     SCIENTIFIC_BACKGROUND_COLOR,
@@ -390,7 +391,7 @@ def test_candidate_checks_are_eligible_ordered_and_independent_from_focus(
     )
     assert fallback.fit is not None
     assert fallback_widget.reduced_chi_square_label.text() == (
-        f"χ²/ν {fallback.fit.statistics.reduced_chi_square:.4g}"
+        f"χ²/ν {format_number(fallback.fit.statistics.reduced_chi_square)}"
     )
     assert "χ²r" not in fallback_widget.reduced_chi_square_label.text()
     row_layout = fallback_widget.layout()
@@ -1350,7 +1351,7 @@ def test_autofit_comparison_rendered_y_decorations_fit_supported_panel_width(
 
 
 @pytest.mark.parametrize("source_plot", ["fwhm", "eisf"])
-def test_amber_q_selector_drag_snaps_groups_without_changing_views(
+def test_amber_q_selector_drag_snaps_groups_and_updates_spectrum_on_release(
     source_plot: str,
     auto_fit_gui_problem: AutoFitGuiProblem,
 ) -> None:
@@ -1429,14 +1430,18 @@ def test_amber_q_selector_drag_snaps_groups_without_changing_views(
     assert float(np.asarray(marker.get_facecolor())[3]) == (
         Q_NAVIGATION_SELECTION.hover_fill_alpha
     )
-    view_before = (
-        dialog.spectrum_axes_by_candidate[evidence.candidate].get_xlim(),
-        dialog.spectrum_axes_by_candidate[evidence.candidate].get_ylim(),
-        dialog.residual_axes_by_candidate[evidence.candidate].get_ylim(),
-        dialog.fwhm_axes_by_candidate[evidence.candidate].get_xlim(),
-        dialog.fwhm_axes_by_candidate[evidence.candidate].get_ylim(),
-        dialog.eisf_axes_by_candidate[evidence.candidate].get_ylim(),
-    )
+
+    def view_limits() -> tuple[tuple[float, float], ...]:
+        return (
+            dialog.spectrum_axes_by_candidate[evidence.candidate].get_xlim(),
+            dialog.spectrum_axes_by_candidate[evidence.candidate].get_ylim(),
+            dialog.residual_axes_by_candidate[evidence.candidate].get_ylim(),
+            dialog.fwhm_axes_by_candidate[evidence.candidate].get_xlim(),
+            dialog.fwhm_axes_by_candidate[evidence.candidate].get_ylim(),
+            dialog.eisf_axes_by_candidate[evidence.candidate].get_ylim(),
+        )
+
+    view_before = view_limits()
     original_spectrum = dialog.spectrum_axes_by_candidate[evidence.candidate]
     dialog._on_button_press(inside)
     assert dialog._q_drag_source == (evidence.candidate, source_plot)
@@ -1492,6 +1497,7 @@ def test_amber_q_selector_drag_snaps_groups_without_changing_views(
     assert dialog.current_group_index == 9
     dialog.preview_canvas.draw()  # type: ignore[no-untyped-call]
     dialog.preview_canvas.draw()  # type: ignore[no-untyped-call]
+    assert view_limits() == view_before
     dialog._on_button_release(pointer(float((edges[9] + edges[10]) / 2.0)))
     assert dialog._q_drag_source is None
     assert not dialog.preview_canvas.pointer_capture_active
@@ -1499,16 +1505,9 @@ def test_amber_q_selector_drag_snaps_groups_without_changing_views(
     assert dialog.fwhm_current_markers_by_candidate[
         evidence.candidate
     ].get_linewidth() == (Q_NAVIGATION_SELECTION.default_linewidth)
-    view_after = (
-        dialog.spectrum_axes_by_candidate[evidence.candidate].get_xlim(),
-        dialog.spectrum_axes_by_candidate[evidence.candidate].get_ylim(),
-        dialog.residual_axes_by_candidate[evidence.candidate].get_ylim(),
-        dialog.fwhm_axes_by_candidate[evidence.candidate].get_xlim(),
-        dialog.fwhm_axes_by_candidate[evidence.candidate].get_ylim(),
-        dialog.eisf_axes_by_candidate[evidence.candidate].get_ylim(),
-    )
-    for after_limits, before_limits in zip(view_after, view_before, strict=True):
-        assert after_limits == pytest.approx(before_limits)
+    view_after = view_limits()
+    assert view_after[1] != view_before[1]
+    assert (view_after[0], *view_after[2:]) == (view_before[0], *view_before[2:])
     np.testing.assert_array_equal(edged_q_bins.q_values, source_q_bins.q_values)
     np.testing.assert_array_equal(edged_q_bins.edges, edges)
     dialog.close()

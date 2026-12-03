@@ -144,10 +144,8 @@ def test_more_info_is_one_responsive_sidebar_control(
     assert not button.icon().isNull()
     assert button.toolTip() == "Show more info"
     assert button.width() > DEFAULT_LAYOUT_TOKENS.control_height
-    manual_fit_buttons = window.findChildren(type(button), "centralManualFitButton")
-    assert manual_fit_buttons == [window.manual_fit_button]
-    assert window.manual_fit_button.text() == "Manual Fit"
-    assert not window.manual_fit_button.isEnabled()
+    assert button.isHidden()
+    assert not window.findChildren(type(button), "centralManualFitButton")
     closed_width = button.width()
 
     button.click()
@@ -537,7 +535,12 @@ def test_system_appearance_change_reapplies_theme(
 @pytest.mark.parametrize(
     ("window_geometry", "available_geometry", "maximized", "expected"),
     [
-        (QRect(100, 100, 800, 600), QRect(0, 0, 1920, 1080), False, 280),
+        (
+            QRect(100, 100, 800, 600),
+            QRect(0, 0, 1920, 1080),
+            False,
+            INSPECTOR_PREFERRED_WIDTH,
+        ),
         (QRect(900, 100, 800, 600), QRect(0, 0, 1920, 1080), False, 0),
         (QRect(100, 100, 800, 600), QRect(0, 0, 1920, 1080), True, 0),
         (QRect(100, 100, 1800, 600), QRect(0, 0, 1920, 1080), False, 0),

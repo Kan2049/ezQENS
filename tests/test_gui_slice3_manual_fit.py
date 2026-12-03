@@ -63,6 +63,7 @@ from ezqens.fitting import (
 )
 from ezqens.gui import MainWindow, create_application
 from ezqens.gui.dataset_view import OVERVIEW_ACTIVE_ALPHA, OVERVIEW_ACTIVE_COLOR
+from ezqens.gui.display_format import format_number
 from ezqens.gui.manual_fit import (
     CompactNumberEdit,
     ManualFitLifecycle,
@@ -1716,7 +1717,7 @@ def test_compact_numeric_text_preserves_exact_unrelated_values(
     controls = window.manual_fit_editor.parameter_controls
     assert controls[area].current.text() == "0.12"
     assert controls[area].current.stored_value == exact_area
-    assert controls[area].current.toolTip() == repr(exact_area)
+    assert controls[area].current.toolTip() == "0.12"
 
     edited_center = "0.12567891234"
     controls[center].current.setText(edited_center)
@@ -3251,8 +3252,8 @@ def test_current_fit_result_uses_public_arrays_identities_and_evidence(
     assert set(rows) == set(before.parameter_references())
     for reference, row in rows.items():
         estimate = presented.parameter_by_reference(reference)
-        assert float(row.value.text()) == pytest.approx(estimate.value, rel=5e-4)
-    assert rows[offset].uncertainty.text() == "0.012"
+        assert row.value.text() == format_number(estimate.value)
+    assert rows[offset].uncertainty.text() == "0.01"
     assert rows[slope].uncertainty.text() == "—"
     assert "lower bound" in rows[offset].details.text()
     assert "Covariance unavailable" in (
@@ -3261,12 +3262,9 @@ def test_current_fit_result_uses_public_arrays_identities_and_evidence(
     assert "structured result warning" in (
         window.manual_fit_editor.result_important_label.text()
     )
-    assert float(
-        window.manual_fit_editor.result_statistics["chi_square"].text()
-    ) == pytest.approx(
-        presented.statistics.chi_square,
-        rel=5e-4,
-    )
+    assert window.manual_fit_editor.result_statistics[
+        "chi_square"
+    ].text() == format_number(presented.statistics.chi_square)
     assert window.manual_fit_editor.result_statistics[
         "nominal_degrees_of_freedom"
     ].text() == str(presented.statistics.nominal_degrees_of_freedom)
@@ -4482,14 +4480,13 @@ def test_log_masks_nonpositive_manual_curves_without_scientific_mutation(
     window.close()
 
 
-def test_manual_fit_has_direct_main_workspace_entry(
+def test_manual_fit_keeps_analysis_menu_entry(
     application: QApplication,
 ) -> None:
     window, _project, _sample_state = _window_with_sample(application)
 
-    assert window.manual_fit_button.text() == "Manual Fit"
-    assert window.manual_fit_button.isEnabled()
-    window.manual_fit_button.click()
+    assert window.manual_fit_action.isEnabled()
+    window.manual_fit_action.trigger()
     application.processEvents()
 
     assert not window.manual_fit_editor.isHidden()
@@ -4567,26 +4564,26 @@ def test_fit_all_q_transfer_dialog_uses_active_metadata_and_atomic_ties(
     elastic_area = ParameterReference(ELASTIC_COMPONENT, ParameterFamily.AREA)
     offset = ParameterReference(BACKGROUND_COMPONENT, ParameterFamily.OFFSET)
     assert dialog.rows[elastic_area].bounds is not None
-    assert dialog.rows[elastic_area].bounds_value.text() == "0 – 2 counts·meV"
+    assert dialog.rows[elastic_area].bounds.text() == "0 – 2 counts·meV"
     assert dialog.rows[offset].fixed is not None
-    assert dialog.rows[offset].fixed_value.text() == "-0.02 counts"
+    assert dialog.rows[offset].fixed.text() == "-0.02 counts"
     fwhm = next(
         reference
         for reference in model.parameter_references()
         if reference.family is ParameterFamily.FWHM
     )
     assert dialog.rows[fwhm].parameter.text().endswith(" FWHM")
-    assert dialog.rows[elastic_area].bounds_value.toolTip() == "counts·meV"
-    assert dialog.rows[offset].fixed_value.toolTip() == "counts"
+    assert dialog.rows[elastic_area].bounds.toolTip() == "counts·meV"
+    assert dialog.rows[offset].fixed.toolTip() == "counts"
     assert dialog.rows[elastic_area].bounds.isChecked()
     assert dialog.rows[offset].fixed.isChecked()
     assert dialog.rows[offset].tie is None
     for reference, row in dialog.rows.items():
         if reference != elastic_area:
-            assert row.bounds_value.text() == "No limit"
+            assert row.bounds.text() == "No limit"
             assert not row.bounds.isChecked()
         if reference != offset:
-            assert row.fixed_value.text() == "Free"
+            assert row.fixed.text() == "Free"
             assert not row.fixed.isChecked()
 
     tie_checks = next(iter(dialog.tie_checkboxes.values()))
