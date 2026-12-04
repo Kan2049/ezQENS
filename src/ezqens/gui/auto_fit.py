@@ -64,6 +64,7 @@ from ezqens.fitting import (
 )
 from ezqens.gui.dialogs import RunEventQueue
 from ezqens.gui.display_format import format_number, format_unit
+from ezqens.gui.result_presentation import fit_lorentzian_slots, series_color
 from ezqens.gui.scientific_canvas import (
     SCIENTIFIC_BACKGROUND,
     SCIENTIFIC_BACKGROUND_COLOR,
@@ -94,7 +95,6 @@ from ezqens.workflow import (
     SelectedAutoFitProgressEvent,
     SingleQAutoFitOutcome,
     WorkflowProject,
-    adopt_single_q_auto_fit_candidate,
     continue_selected_auto_fit_candidates,
 )
 
@@ -1332,6 +1332,7 @@ class AutoFitCandidateDialog(QDialog):
             spectrum_axes.autoscale_view()
             spectrum_axes.set_autoscale_on(False)
             if fit is not None:
+                fit_slots = fit_lorentzian_slots(fit)
                 spectrum_axes.plot(
                     fit.evaluation.energy,
                     self._spectrum_display_values(fit.evaluation.total),
@@ -1348,6 +1349,7 @@ class AutoFitCandidateDialog(QDialog):
                     label, color = self._component_style(
                         candidate.candidate,
                         curve.component,
+                        fit_slots=fit_slots,
                     )
                     spectrum_axes.plot(
                         fit.evaluation.energy,
@@ -1776,35 +1778,34 @@ class AutoFitCandidateDialog(QDialog):
         self,
         candidate: CandidateFitResult,
     ) -> dict[ComponentIdentity, tuple[str, str]]:
-        if not candidate.success or self._project is None or self._draft is None:
-            return {}
-        # Projection only: ask workflow adoption for its ordered working state;
-        # do not number the optimizer's FWHM-canonicalized component list.
-        adoption = adopt_single_q_auto_fit_candidate(
-            self._project, self._draft, self.outcome, candidate
-        )
-        if not adoption.success or adoption.adopted_draft is None:
-            return {}
-        model = adoption.adopted_draft.setup(self.outcome.group_index).model
-        assert model is not None
-        return {
-            identity: (
-                f"L{number}",
-                SCIENTIFIC_LORENTZIAN_COLORS[
-                    (number - 1) % len(SCIENTIFIC_LORENTZIAN_COLORS)
-                ],
+        fit = candidate.fit
+        if (
+            not candidate.success
+            or fit is None
+            or not any(
+                item is candidate
+                for item in self.outcome.recommendation.candidate_results
             )
-            for identity, number in model.lorentzian_numbers
+        ):
+            return {}
+        return {
+            identity: (f"L{slot + 1}", series_color(slot))
+            for identity, slot in fit_lorentzian_slots(fit).items()
         }
 
     def _component_style(
         self,
         candidate: StandardModelCandidate,
         identity: ComponentIdentity,
+        *,
+        fit_slots: dict[ComponentIdentity, int] | None = None,
     ) -> tuple[str, str]:
         if identity.family is ComponentFamily.ELASTIC:
             return "Elastic", SCIENTIFIC_ELASTIC_COLOR
         if identity.family is ComponentFamily.LORENTZIAN:
+            if fit_slots is not None:
+                slot = fit_slots[identity]
+                return f"L{slot + 1}", series_color(slot)
             return self._lorentzian_styles_by_candidate.get(candidate, {}).get(
                 identity,
                 ("Lorentzian", SCIENTIFIC_LORENTZIAN_COLORS[0]),

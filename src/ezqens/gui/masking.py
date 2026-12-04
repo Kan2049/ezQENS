@@ -8,7 +8,8 @@ import numpy as np
 import numpy.typing as npt
 from matplotlib.path import Path as MatplotlibPath
 
-from ezqens.domain import ReducedDataset
+from ezqens.domain import ReducedDataset, Spectrum
+from ezqens.gui.display_format import format_group_context
 from ezqens.preprocessing import (
     BoundarySide,
     EdgePaddingDetectionResult,
@@ -37,10 +38,51 @@ class _MaskDraftState:
     boundary_coordinates: tuple[BoundaryCoordinates, ...]
 
 
+def _group_without_finite_energy(dataset: ReducedDataset) -> Spectrum | None:
+    return next(
+        (
+            spectrum
+            for spectrum in dataset.spectra
+            if spectrum.invalid_energy_mask.all()
+        ),
+        None,
+    )
+
+
+def _nonfinite_energy_reason(dataset: ReducedDataset, group: Spectrum) -> str:
+    detail = next(
+        (
+            item.message
+            for item in dataset.diagnostics
+            if item.group == group.group_label and item.code == "invalid_energy_values"
+        ),
+        "No finite energies",
+    )
+    return f"No usable measured points. {detail}"
+
+
+def auto_mask_diagnostic(state: AutoMaskState, dataset: ReducedDataset) -> str | None:
+    """Present the unavailable AutoMask with the current navigation coordinates."""
+
+    if state.diagnostic and state.selection is None:
+        group = _group_without_finite_energy(dataset)
+        if group is not None:
+            context = format_group_context(group.group_index, dataset.q_bins)
+            return f"{context} · {_nonfinite_energy_reason(dataset, group)}"
+    return state.diagnostic
+
+
 def create_auto_mask_state(dataset: ReducedDataset) -> AutoMaskState:
     """Run the core detector and create its full-data selection when possible."""
 
     padding = detect_edge_padding(dataset)
+    group = _group_without_finite_energy(dataset)
+    if group is not None:
+        return AutoMaskState(
+            padding=padding,
+            selection=None,
+            diagnostic=_nonfinite_energy_reason(dataset, group),
+        )
     try:
         ranges = tuple(
             _full_energy_range(spectrum.energy) for spectrum in dataset.spectra
@@ -75,15 +117,7 @@ def rebind_auto_mask_state(
     """Attach unchanged selection masks to metadata-only dataset replacement."""
 
     if state.selection is None:
-        return AutoMaskState(
-            padding=state.padding,
-            selection=None,
-            diagnostic=state.diagnostic,
-            manual_boundary_groups=state.manual_boundary_groups,
-            boundary_exclusion_masks=state.boundary_exclusion_masks,
-            boundary_coordinates=state.boundary_coordinates,
-            auto_baseline_absent=state.auto_baseline_absent,
-        )
+        return state
     if not measured_point_correspondence_exactly_unchanged(
         state.selection.dataset,
         dataset,
@@ -498,7 +532,13 @@ class MaskTaskDraft:
         )
         spectrum = selection.dataset.spectra[group_index]
         result = self._padding.spectra[group_index]
-        side_auto = _boundary_auto_mask(result.auto_mask, result, side)
+        finite_energy = spectrum.energy[np.isfinite(spectrum.energy)]
+        index_side = side
+        if finite_energy[0] > finite_energy[-1]:
+            index_side = (
+                BoundarySide.RIGHT if side is BoundarySide.LEFT else BoundarySide.LEFT
+            )
+        side_auto = _boundary_auto_mask(result.auto_mask, result, index_side)
         boundary = (
             spectrum.energy < canonical
             if side is BoundarySide.LEFT

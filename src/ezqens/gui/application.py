@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication
 
 from ezqens.gui.main_window import MainWindow
 from ezqens.gui.theme import application_appearance_controller
+from ezqens.gui.unexpected_error import install_unexpected_error_reporter
 
 
 def create_application(argv: Sequence[str] | None = None) -> QApplication:
@@ -23,6 +24,7 @@ def create_application(argv: Sequence[str] | None = None) -> QApplication:
             )
             raise RuntimeError(message)
         application_appearance_controller(existing)
+        install_unexpected_error_reporter(existing)
         return existing
 
     QCoreApplication.setOrganizationName("ezQENS")
@@ -30,6 +32,7 @@ def create_application(argv: Sequence[str] | None = None) -> QApplication:
     application = QApplication(list(argv) if argv is not None else sys.argv)
     application.setApplicationDisplayName("ezQENS")
     application_appearance_controller(application)
+    install_unexpected_error_reporter(application)
     return application
 
 

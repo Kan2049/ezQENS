@@ -54,6 +54,10 @@ def test_gui_package_and_application_imports(application: QApplication) -> None:
     assert create_application(["already-running"]) is application
 
 
+def test_gui_application_uses_qt_notify(application: QApplication) -> None:
+    assert type(application) is QApplication
+
+
 @pytest.mark.parametrize(
     ("button_text", "expected"),
     (("Cancel", "cancel"), ("Continue", "accept")),

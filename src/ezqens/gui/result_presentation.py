@@ -1,9 +1,21 @@
 """GUI-only names and colors for typed Result component identities."""
 
 from ezqens.domain import DiagnosticSeverity
-from ezqens.fitting import ComponentIdentity
+from ezqens.fitting import ComponentIdentity, FitResult
 from ezqens.gui.scientific_canvas import SCIENTIFIC_LORENTZIAN_COLORS
-from ezqens.workflow import ManualModelState, UnifiedResult
+from ezqens.workflow import ManualModelState, QResult, UnifiedResult
+
+
+def fit_lorentzian_slots(
+    fit: FitResult, point: QResult | None = None
+) -> dict[ComponentIdentity, int]:
+    """Number a displayed fit, respecting any position swap stored on its Result."""
+    if point is not None and point.fit_result is fit and point.numbering_marks:
+        return {identity: number - 1 for identity, number in point.lorentzian_numbers}
+    return {
+        component.identity: slot
+        for slot, component in enumerate(fit.configuration.lorentzians)
+    }
 
 
 def lorentzian_slots(

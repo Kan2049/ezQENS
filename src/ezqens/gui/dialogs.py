@@ -9,14 +9,18 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
+    QInputDialog,
     QLabel,
     QPushButton,
+    QStyle,
+    QStyleOptionComboBox,
     QVBoxLayout,
     QWidget,
 )
@@ -32,6 +36,48 @@ class DialogChoice:
     destructive: bool = False
     default: bool = False
     role: QDialogButtonBox.ButtonRole | None = None
+
+
+def choose_resolution(parent: QWidget, names: tuple[str, ...]) -> int | None:
+    """Choose a Resolution using full names and a screen-bounded combo box."""
+
+    dialog = QInputDialog(parent)
+    dialog.setWindowTitle("Apply Resolution")
+    dialog.setWindowModality(Qt.WindowModality.WindowModal)
+    dialog.setLabelText("Resolution:")
+    dialog.setComboBoxItems(names)
+    try:
+        combo = dialog.findChild(QComboBox)
+        assert combo is not None
+        dialog.ensurePolished()
+        combo.ensurePolished()
+        for index, name in enumerate(names):
+            combo.setItemData(index, name, Qt.ItemDataRole.ToolTipRole)
+        combo.setToolTip(combo.currentText())
+        combo.currentTextChanged.connect(lambda text: combo.setToolTip(text))
+        view = combo.view()
+        view.setTextElideMode(Qt.TextElideMode.ElideNone)
+        view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+
+        font = combo.fontMetrics()
+        longest = max(font.horizontalAdvance(name) for name in names)
+        option = QStyleOptionComboBox()
+        combo.initStyleOption(option)
+        preferred = combo.style().sizeFromContents(
+            QStyle.ContentsType.CT_ComboBox,
+            option,
+            QSize(longest, font.height()),
+            combo,
+        )
+        maximum = min(720, parent.screen().availableGeometry().width() * 3 // 4)
+        width = min(preferred.width(), maximum)
+        combo.setFixedWidth(width)
+        view.setMaximumWidth(width)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            return combo.currentIndex()
+        return None
+    finally:
+        dialog.deleteLater()
 
 
 def choose_dialog(

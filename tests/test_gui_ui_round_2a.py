@@ -13,6 +13,7 @@ from PySide6.QtCore import QEvent, QPoint, QRect, QSettings, QSize, Qt
 from PySide6.QtGui import QColor, QHelpEvent, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QApplication,
     QLabel,
     QStyle,
@@ -650,12 +651,23 @@ def test_inspector_disclosure_uses_only_a_pill_on_hover_or_press(
         controller.set_appearance(Appearance.SYSTEM)
 
 
-def test_inspector_resolution_filename_moves_below_at_narrow_width(
-    case: Case, tmp_path: Path
+@pytest.mark.parametrize(
+    ("filename", "display_name"),
+    [
+        ("Beam line resolution reference run 0042.dat",) * 2,
+        ("Beam_line_resolution_reference_run_0042.dat",) * 2,
+        (
+            "Beam\tline\r\nresolution\nreference run 0042.dat",
+            "Beam line resolution reference run 0042.dat",
+        ),
+    ],
+    ids=("spaces", "underscores", "line-breaks-and-tabs"),
+)
+def test_inspector_resolution_filename_elides_in_the_real_layout(
+    case: Case, tmp_path: Path, filename: str, display_name: str
 ) -> None:
     window = case.window
     window.resize(1440, 900)
-    filename = "Instrument resolution run 0042.dat"
     resolution = window.workspace.add_dataset(
         case.project, case.resolution.dataset, source_path=tmp_path / filename
     )
@@ -666,25 +678,113 @@ def test_inspector_resolution_filename_moves_below_at_narrow_width(
     heading = window.inspector_resolution_title
     name = window.inspector_resolution_label
     button = window.inspector_resolution_button
-    assert name.text() == filename
-    for width in (550, 260, 550):
-        window.inspector.setFixedWidth(width)
+    for width in (550, 335, 550):
+        sizes = window.splitter.sizes()
+        window.splitter.setSizes([sizes[0], sum(sizes[1:]) - width, width])
         QApplication.processEvents()
         assert name.isVisible()
         assert (
             abs(heading.geometry().center().y() - button.geometry().center().y()) <= 1
         )
-        if width == 550:
-            assert (
-                abs(name.geometry().center().y() - heading.geometry().center().y()) <= 1
-            )
-            assert heading.geometry().right() < name.x() < button.x()
+        assert abs(name.geometry().center().y() - heading.geometry().center().y()) <= 1
+        assert heading.geometry().right() < name.x() < button.x()
+        assert name.height() == name.fontMetrics().height()
+        expected = name.fontMetrics().elidedText(
+            display_name, Qt.TextElideMode.ElideMiddle, name.contentsRect().width()
+        )
+        assert name.text() == expected
+        if width == 335:
+            prefix, suffix = name.text().split("…")
+            assert prefix and display_name.startswith(prefix)
+            assert suffix and display_name.endswith(suffix)
         else:
-            assert name.y() > button.geometry().bottom()
-            assert name.x() == heading.x()
+            assert name.text() == display_name
+        assert name.toolTip() == name.accessibleName() == filename
         parent = button.parentWidget()
         assert parent is not None
         assert button.geometry().right() == parent.rect().right()
+
+
+def test_open_inspector_keeps_resolution_name_and_button_at_splitter_minimum(
+    case: Case, tmp_path: Path
+) -> None:
+    window = case.window
+    window.resize(1440, 900)
+    filename = "sample_resolution_reference_measurement_run_0042.dat"
+    resolution = window.workspace.add_dataset(
+        case.project, case.resolution.dataset, source_path=tmp_path / filename
+    )
+    sample = window.workspace.add_dataset(case.project, case.sample.dataset)
+    assert window.open_dataset(case.project, sample)
+    window.inspector_button.setChecked(True)
+    QApplication.processEvents()
+    assert window.inspector_resolution_button.text() == "Apply Resolution…"
+    assert window.inspector_resolution_label.isVisible()
+    assert window.apply_resolution_for_sample(case.project, sample, resolution)
+    QApplication.processEvents()
+
+    _drag_inspector_to_minimum(window)
+
+    name = window.inspector_resolution_label
+    button = window.inspector_resolution_button
+    assert button.text() == "Replace Resolution…"
+    viewport = window.inspector_scroll_area.viewport()
+    for widget in (name, button):
+        assert viewport.rect().contains(
+            QRect(widget.mapTo(viewport, QPoint()), widget.size())
+        )
+    assert len(name.text().replace("…", "")) >= 3 and "…" in name.text()
+    assert name.toolTip() == filename
+
+
+def _drag_inspector_to_minimum(window: MainWindow) -> None:
+    handle = window.splitter.handle(2)
+    assert handle is not None
+    end = handle.mapFrom(window, QPoint(window.width() - 1, window.height() // 2))
+    QTest.mousePress(handle, Qt.MouseButton.LeftButton, pos=handle.rect().center())
+    QTest.mouseMove(handle, end)
+    QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, pos=handle.rect().center())
+    QApplication.processEvents()
+
+    assert window.inspector.width() == window.inspector.minimumWidth()
+
+
+@pytest.mark.parametrize("with_resolution", [False, True])
+def test_manual_fit_inspector_fits_its_viewport_at_splitter_minimum(
+    case: Case, with_resolution: bool
+) -> None:
+    window = case.window
+    window.resize(1440, 900)
+    sample = window.workspace.add_dataset(case.project, case.sample.dataset)
+    assert window.open_dataset(case.project, sample)
+    if with_resolution:
+        assert window.apply_resolution_for_sample(case.project, sample, case.resolution)
+    window.show_manual_fit(case.project, sample)
+    QApplication.processEvents()
+
+    _drag_inspector_to_minimum(window)
+
+    editor = window.manual_fit_editor
+    scroll = window.inspector_scroll_area
+    viewport = scroll.viewport()
+    resolution_button = window.inspector_resolution_button
+    expected = "Replace Resolution…" if with_resolution else "Apply Resolution…"
+    assert resolution_button.text() == expected
+    assert editor.apply_resolution_button.isVisible() is not with_resolution
+    assert scroll.horizontalScrollBar().maximum() == 0
+    assert not scroll.horizontalScrollBar().isVisible()
+    assert editor.width() <= viewport.width()
+    for widget in (
+        resolution_button,
+        *(
+            button
+            for button in editor.findChildren(QAbstractButton)
+            if button.isVisible()
+        ),
+    ):
+        assert viewport.rect().contains(
+            QRect(widget.mapTo(viewport, QPoint()), widget.size())
+        ), widget.objectName()
 
 
 @pytest.mark.parametrize("appearance", (Appearance.LIGHT, Appearance.DARK))

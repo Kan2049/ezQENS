@@ -6,6 +6,8 @@ import re
 from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from math import isfinite
 
+from ezqens.domain import QBins
+
 _ARBITRARY_UNITS = re.compile(r"\b(?:arbitrary units?|arb\. units?)\b", re.IGNORECASE)
 
 
@@ -30,3 +32,12 @@ def format_number(value: float | None) -> str:
             mantissa, exponent = format(Decimal(str(numeric)), ".2e").split("e")
         return f"{mantissa.rstrip('0').rstrip('.')}e{int(exponent)}"
     return decimal.rstrip("0").rstrip(".")
+
+
+def format_group_context(index: int, q_bins: QBins | None) -> str:
+    """Use the navigation group number and include Q when assigned."""
+
+    group = f"Group {index + 1}"
+    if q_bins is not None and 0 <= index < q_bins.group_count:
+        group += f" · Q = {format_number(q_bins.q_values[index])}"
+    return group

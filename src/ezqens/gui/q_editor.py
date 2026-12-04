@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QSignalBlocker, Signal
@@ -21,7 +22,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ezqens.domain import ImportDiagnostic, QBins, ReducedDataset, uniform_q_bins
+from ezqens.domain import (
+    ImportDiagnostic,
+    ImportValidationError,
+    QBins,
+    ReducedDataset,
+    uniform_q_bins,
+)
 from ezqens.gui.dialogs import show_message_dialog
 from ezqens.gui.display_format import format_number
 from ezqens.gui.theme import DEFAULT_LAYOUT_TOKENS
@@ -344,6 +351,7 @@ class QAssignmentEditor(QFrame):
         if len(self._q_center_slots) != self._group_count():
             self._q_center_slots = [None] * self._group_count()
         self._q_center_slots[group_index] = value
+        self._edges = None
         self._draft_dirty = True
         self._edited_representation = Q_CENTER
         if all(slot is not None for slot in self._q_center_slots):
@@ -442,8 +450,14 @@ class QAssignmentEditor(QFrame):
         """Keep copied values as the deliberate advanced Q-assignment path."""
 
         dataset = self._require_dataset()
-        representation = self.representation_combo.currentText()
+        representation = (
+            self._edited_representation or self.representation_combo.currentText()
+        )
         stored_values = self._q_values if representation == Q_CENTER else self._edges
+        if representation != self.representation_combo.currentText() and (
+            self._text_edited_representation == representation or stored_values is None
+        ):
+            raise ValueError(f"Complete the {representation} values before applying")
         values = (
             parse_q_values(self.values_edit.toPlainText())
             if self._text_edited_representation == representation
@@ -573,7 +587,8 @@ class QAssignmentEditor(QFrame):
         stored_values = (
             self._q_values if self._visible_representation == Q_CENTER else self._edges
         )
-        if self._text_edited_representation == self._visible_representation:
+        edited = self._text_edited_representation == self._visible_representation
+        if edited:
             try:
                 draft_values = parse_q_values(self.values_edit.toPlainText())
             except ValueError:
@@ -584,10 +599,20 @@ class QAssignmentEditor(QFrame):
             return
         if self._visible_representation == Q_CENTER:
             self._q_values = draft_values
+            if edited:
+                self._edges = None
             if draft_values.size == self._group_count():
                 self._q_center_slots = [float(value) for value in draft_values]
         else:
             self._edges = draft_values
+            if edited:
+                try:
+                    self._q_values = QBins.from_edges(draft_values).q_values
+                except ValueError:
+                    self._q_values = None
+                else:
+                    if self._q_values.size == self._group_count():
+                        self._q_center_slots = self._q_values.tolist()
         self._text_edited_representation = None
 
     def _mark_edited(self) -> None:
@@ -724,6 +749,15 @@ class QAssignmentEditor(QFrame):
             return
         try:
             result = self.import_dave_file(path)
+        except ImportValidationError as error:
+            lines = (
+                f"The file could not be read.\n{Path(path).name}"
+                if item.code == "source_read_failed"
+                else item.message
+                for item in error.diagnostics
+            )
+            show_message_dialog(self, "DAVE Q-bin Parameters", "\n".join(lines))
+            return
         except ValueError as error:
             show_message_dialog(self, "DAVE Q-bin Parameters", str(error))
             return

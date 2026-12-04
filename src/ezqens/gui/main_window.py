@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from collections.abc import Callable, Iterable
 from contextlib import suppress
@@ -16,6 +17,8 @@ import numpy as np
 from matplotlib.figure import Figure
 from PySide6.QtCore import (
     QByteArray,
+    QEvent,
+    QObject,
     QRect,
     QSettings,
     QSignalBlocker,
@@ -31,14 +34,12 @@ from PySide6.QtGui import (
     QKeySequence,
     QPainter,
     QPaintEvent,
-    QResizeEvent,
 )
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QFileDialog,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -87,6 +88,7 @@ from ezqens.gui.dialogs import (
     RunEventQueue,
     busy_feedback,
     choose_dialog,
+    choose_resolution,
     choose_save_path,
     confirm_dialog,
     show_message_dialog,
@@ -586,50 +588,64 @@ class _DatasetTitleLabel(QLabel):
 
 
 class _InspectorResolutionRow(QWidget):
-    """Keep the replacement action on the heading row as the filename wraps."""
+    """Keep the filename and replacement action on one line."""
 
     def __init__(self, title: QLabel, name: QLabel, button: QToolButton) -> None:
         super().__init__()
         self._title = title
         self._name = name
         self._button = button
-        self._inline = True
-        self._grid = QGridLayout(self)
-        self._grid.setContentsMargins(0, 0, 0, 0)
-        self._grid.setHorizontalSpacing(DEFAULT_LAYOUT_TOKENS.row_spacing)
-        self._grid.setVerticalSpacing(DEFAULT_LAYOUT_TOKENS.row_spacing)
-        self._grid.setColumnStretch(1, 1)
-        self._grid.addWidget(title, 0, 0)
-        self._grid.addWidget(name, 0, 1)
-        self._grid.addWidget(button, 0, 2, Qt.AlignmentFlag.AlignRight)
-        name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._display_name = ""
+        name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        name.setTextFormat(Qt.TextFormat.PlainText)
+        name.installEventFilter(self)
+        self._row_layout = QHBoxLayout(self)
+        self._row_layout.setContentsMargins(0, 0, 0, 0)
+        self._row_layout.setSpacing(DEFAULT_LAYOUT_TOKENS.row_spacing)
+        self._row_layout.addWidget(title)
+        self._row_layout.addWidget(name, 1)
+        self._row_layout.addWidget(button)
 
     def set_name(self, text: str) -> None:
-        self._name.setText(text)
         self._name.setToolTip(text)
-        self._place_name()
+        self._name.setAccessibleName(text)
+        self._display_name = re.sub(r"\r\n|[\r\n\t\v\f\x85\u2028\u2029]", " ", text)
+        self._elide_name()
 
-    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt virtual.
-        super().resizeEvent(event)
-        self._place_name()
-
-    def _place_name(self) -> None:
-        needed = (
-            self._title.sizeHint().width()
-            + self._name.fontMetrics().horizontalAdvance(self._name.text())
-            + self._button.sizeHint().width()
-            + 2 * self._grid.horizontalSpacing()
+    def content_minimum_width(self) -> int:
+        font = self._name.fontMetrics()
+        name = self._display_name
+        short_name = f"{name[:2]}…{name[-2:]}"
+        name_width = min(
+            font.horizontalAdvance(name), font.horizontalAdvance(short_name)
         )
-        inline = self.width() >= needed
-        if inline == self._inline:
-            return
-        self._inline = inline
-        self._grid.removeWidget(self._name)
-        if inline:
-            self._grid.addWidget(self._name, 0, 1)
-        else:
-            self._grid.addWidget(self._name, 1, 0, 1, 3)
-        self._grid.activate()
+        margins = self._row_layout.contentsMargins()
+        return (
+            self._title.sizeHint().width()
+            + name_width
+            + self._button.sizeHint().width()
+            + 2 * self._row_layout.spacing()
+            + margins.left()
+            + margins.right()
+        )
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        if watched is self._name and event.type() in (
+            QEvent.Type.Resize,
+            QEvent.Type.FontChange,
+        ):
+            self._elide_name()
+        return super().eventFilter(watched, event)
+
+    def _elide_name(self) -> None:
+        label = self._name
+        label.setText(
+            label.fontMetrics().elidedText(
+                self._display_name,
+                Qt.TextElideMode.ElideMiddle,
+                label.contentsRect().width(),
+            )
+        )
 
 
 class MainWindow(QMainWindow):
@@ -747,6 +763,7 @@ class MainWindow(QMainWindow):
         self._fit_all_q_session: ManualFitSession | None = None
         self._fit_all_q_run_context: FitAllQRunContext | None = None
         self._fit_all_q_live_statuses: list[FitDisplayStatus] | None = None
+        self._fit_all_q_display_outcome: MultiQFitOutcome | None = None
         self._fit_all_q_close_pending = False
         self.workspace.set_scientific_replacement_resolver(
             self._resolve_scientific_dataset_replacement,
@@ -891,6 +908,7 @@ class MainWindow(QMainWindow):
             self._active_fit_all_q_generation = None
             self._fit_all_q_run_context = None
             self._fit_all_q_live_statuses = None
+            self._fit_all_q_display_outcome = None
             self.setEnabled(False)
             if self._fit_all_q_cancel_event is not None:
                 self._fit_all_q_cancel_event.set()
@@ -1480,8 +1498,6 @@ class MainWindow(QMainWindow):
         self.inspector_resolution_label = QLabel()
         self.inspector_resolution_label.setObjectName("inspectorResolution")
         self.inspector_resolution_label.setProperty("secondary", True)
-        self.inspector_resolution_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.inspector_resolution_label.setWordWrap(True)
         self.inspector_resolution_button = QToolButton()
         self.inspector_resolution_button.setObjectName("inspectorResolutionButton")
         self.inspector_resolution_button.setFixedHeight(
@@ -1638,8 +1654,9 @@ class MainWindow(QMainWindow):
         )
 
     def _sync_inspector_context_visibility(self) -> None:
-        """Respect Manual-task disclosure without changing stored context text."""
+        """Update Inspector disclosures and the width required by its context."""
 
+        self._sync_inspector_minimum_width()
         active = self._manual_draft is not None
         self.inspector_dataset_toggle.setVisible(active)
         self.inspector_source_toggle.setVisible(active)
@@ -2824,9 +2841,6 @@ class MainWindow(QMainWindow):
         if hasattr(self, "manual_fit_editor"):
             self.manual_fit_editor.hide()
             self._manual_inspector_minimum_width = INSPECTOR_BASE_MINIMUM_WIDTH
-            self.inspector.setMinimumWidth(INSPECTOR_BASE_MINIMUM_WIDTH)
-            if not self.inspector.isHidden():
-                self._enforce_inspector_minimum_width()
             self._set_manual_inspector_mode(False)
             self._sync_manual_fit_entry()
             self._refresh_inspector_context()
@@ -2872,16 +2886,10 @@ class MainWindow(QMainWindow):
                 )
                 return False
             names = tuple(item.name for item in candidates)
-            choice, accepted = QInputDialog.getItem(
-                self,
-                "Apply Resolution",
-                "Resolution:",
-                names,
-                editable=False,
-            )
-            if not accepted:
+            choice = choose_resolution(self, names)
+            if choice is None:
                 return False
-            candidate = candidates[names.index(choice)]
+            candidate = candidates[choice]
         if candidate not in candidates:
             return False
         workflow = self._workflow_project_for(target_project)
@@ -3049,42 +3057,41 @@ class MainWindow(QMainWindow):
         ):
             return
         self._discard_pending_manual_interaction()
-        self._manual_fit_lifecycle = ManualFitLifecycle.FITTING
-        self.dataset_view.set_manual_fit_result(None)
-        self._manual_execution_diagnostics = ()
-        self._refresh_manual_fit()
-        try:
-            with busy_feedback(self, "Fitting…"):
-                workflow = self._workflow_project_for(self._open_project)
-                outcome = run_and_adopt_manual_fit(
-                    workflow,
-                    self._manual_draft,
-                    self.dataset_view.current_group_index,
-                )
-                self._manual_execution_diagnostics = outcome.diagnostics
-                if outcome.success:
-                    assert outcome.adopted_draft is not None
-                    assert outcome.fit_result is not None
-                    assert outcome.snapshot is not None
-                    self._manual_draft = outcome.adopted_draft
-                    session = self._active_manual_session
-                    assert session is not None
-                    session.result_workspace = replace_current_q_result(
-                        session.result_workspace,
-                        outcome.snapshot,
-                        draft=outcome.adopted_draft,
+        with self.manual_fit_editor.batch_refresh():
+            self._manual_fit_lifecycle = ManualFitLifecycle.FITTING
+            self._manual_execution_diagnostics = ()
+            self.manual_fit_editor.show_fitting()
+            try:
+                with busy_feedback(self, "Fitting…"):
+                    workflow = self._workflow_project_for(self._open_project)
+                    outcome = run_and_adopt_manual_fit(
+                        workflow,
+                        self._manual_draft,
+                        self.dataset_view.current_group_index,
                     )
-                    assert session.result_workspace.current is not None
-                    self._project_current_snapshot(
-                        session,
-                        session.result_workspace.current,
-                        outcome.diagnostics,
-                        group_indices=(self.dataset_view.current_group_index,),
-                    )
-        finally:
-            self._manual_fit_lifecycle = ManualFitLifecycle.READY
-            self.dataset_view.set_manual_fit_result(self._manual_fit_result)
-            self._refresh_manual_fit()
+                    self._manual_execution_diagnostics = outcome.diagnostics
+                    if outcome.success:
+                        assert outcome.adopted_draft is not None
+                        assert outcome.fit_result is not None
+                        assert outcome.snapshot is not None
+                        self._manual_draft = outcome.adopted_draft
+                        session = self._active_manual_session
+                        assert session is not None
+                        session.result_workspace = replace_current_q_result(
+                            session.result_workspace,
+                            outcome.snapshot,
+                            draft=outcome.adopted_draft,
+                        )
+                        assert session.result_workspace.current is not None
+                        self._project_current_snapshot(
+                            session,
+                            session.result_workspace.current,
+                            outcome.diagnostics,
+                            group_indices=(self.dataset_view.current_group_index,),
+                        )
+            finally:
+                self._manual_fit_lifecycle = ManualFitLifecycle.READY
+                self._refresh_manual_fit()
 
     def _fit_all_q_available(self, session: ManualFitSession) -> bool:
         """Require the active authoritative Current Single-Q Result as anchor."""
@@ -3366,7 +3373,6 @@ class MainWindow(QMainWindow):
                 tuple(statuses),
                 processing_group_index=group_index,
             )
-            self.dataset_view.set_current_group(group_index)
 
     def _on_fit_all_q_progress(
         self,
@@ -3384,7 +3390,9 @@ class MainWindow(QMainWindow):
             return
         statuses[outcome.group_index] = outcome.status
         if self._active_manual_session is self._fit_all_q_session:
+            self._fit_all_q_display_outcome = outcome
             self.dataset_view.set_fit_statuses(tuple(statuses))
+            self.dataset_view.set_current_group(outcome.group_index)
 
     def _on_fit_all_q_completed(
         self,
@@ -3445,6 +3453,7 @@ class MainWindow(QMainWindow):
         self._fit_all_q_session = None
         self._fit_all_q_run_context = None
         self._fit_all_q_live_statuses = None
+        self._fit_all_q_display_outcome = None
         self._set_fit_all_q_context_locked(False)
         self.dataset_view.set_q_navigation_enabled(True)
         if (
@@ -4345,6 +4354,21 @@ class MainWindow(QMainWindow):
             self._manual_draft,
             group_index,
         )
+        auto_mask = self._open_dataset.auto_mask
+        if auto_mask is not None and (
+            diagnostic := masking.auto_mask_diagnostic(
+                auto_mask, self._open_dataset.dataset
+            )
+        ):
+            readiness = replace(
+                readiness,
+                workflow_diagnostics=tuple(
+                    replace(item, message=diagnostic)
+                    if item.code is WorkflowDiagnosticCode.FITTING_SELECTION_UNAVAILABLE
+                    else item
+                    for item in readiness.workflow_diagnostics
+                ),
+            )
         current_result = session.result_workspace.current_result
         model = self._manual_draft.setup(group_index).model
         slots = lorentzian_slots(current_result, model, group_index=group_index)
@@ -4361,6 +4385,21 @@ class MainWindow(QMainWindow):
             and display_fit is None
         ):
             result_outcome = None
+        live_outcome = self._fit_all_q_display_outcome
+        if (
+            self._fit_all_q_session is session
+            and live_outcome is not None
+            and live_outcome.group_index == group_index
+        ):
+            result_outcome = live_outcome
+            display_fit = (
+                live_outcome.fit_result
+                if live_outcome.status is MultiQFitStatus.SUCCESS
+                else None
+            )
+        else:
+            live_outcome = None
+        result_point = current_point if live_outcome is None else None
         model = self._manual_draft.setup(group_index).model
         spectrum = self._open_dataset.dataset.spectra[group_index]
         metadata: tuple[ParameterMetadata, ...] = ()
@@ -4398,6 +4437,8 @@ class MainWindow(QMainWindow):
             result_outcome=result_outcome,
             result_metadata=result_metadata,
             series_slots=slots,
+            diagnostic_q_bins=self._open_dataset.dataset.q_bins,
+            result_point=result_point,
             swap_enabled=display_fit is not None
             and current_point is not None
             and current_point.working_state is model
@@ -4416,11 +4457,15 @@ class MainWindow(QMainWindow):
         if self._active_fit_all_q_generation is None:
             self._refresh_result_status_projection()
         self._update_manual_inspector_minimum_width()
-        QTimer.singleShot(0, self._update_manual_inspector_minimum_width)
+        QTimer.singleShot(
+            0, self.manual_fit_editor, self._update_manual_inspector_minimum_width
+        )
         try:
             preview = (
                 None
-                if readiness.context is None or model is None
+                if live_outcome is not None
+                or readiness.context is None
+                or model is None
                 else preview_manual_fit(
                     workflow,
                     self._manual_draft,
@@ -4434,6 +4479,7 @@ class MainWindow(QMainWindow):
         self.dataset_view.set_manual_display_state(
             preview,
             display_fit,
+            result_point=result_point,
         )
         self.workspace.refresh_dataset_analysis(self._open_project)
 
@@ -4617,19 +4663,39 @@ class MainWindow(QMainWindow):
         self._refresh_manual_fit()
 
     def _update_manual_inspector_minimum_width(self) -> None:
-        """Stop the Inspector before its populated three-slot grid can clip."""
+        """Reserve room for the editor header, actions and populated grids."""
 
-        parameter_width = self.manual_fit_editor.populated_parameter_minimum_width()
-        if not parameter_width:
+        editor = self.manual_fit_editor
+        if not isValid(editor) or editor.isHidden():
             return
-        margins = self._inspector_layout.contentsMargins()
-        scroll_width = self.inspector_scroll_area.verticalScrollBar().sizeHint().width()
-        required = parameter_width + margins.left() + margins.right() + scroll_width
+        content_width = max(
+            editor.minimumSizeHint().width(),
+            editor.populated_parameter_minimum_width(),
+        )
         self._manual_inspector_minimum_width = max(
             self._manual_inspector_minimum_width,
-            required,
+            self._inspector_minimum_for_contents(content_width),
         )
-        self.inspector.setMinimumWidth(self._manual_inspector_minimum_width)
+        self._sync_inspector_minimum_width()
+
+    def _inspector_minimum_for_contents(self, content_width: int) -> int:
+        margins = self._inspector_layout.contentsMargins()
+        scroll_width = self.inspector_scroll_area.verticalScrollBar().sizeHint().width()
+        return content_width + margins.left() + margins.right() + scroll_width
+
+    def _sync_inspector_minimum_width(self) -> None:
+        required = self._manual_inspector_minimum_width
+        row = self._inspector_resolution_row
+        if not isValid(row):
+            return
+        if not row.isHidden():
+            required = max(
+                required,
+                self._inspector_minimum_for_contents(row.content_minimum_width()),
+            )
+        if required == self.inspector.minimumWidth():
+            return
+        self.inspector.setMinimumWidth(required)
         if not self.inspector.isHidden():
             self._enforce_inspector_minimum_width()
 

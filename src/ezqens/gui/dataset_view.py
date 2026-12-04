@@ -56,9 +56,9 @@ from ezqens.fitting import (
     ManualModelPreview,
     ModelEvaluation,
 )
-from ezqens.gui.display_format import format_number, format_unit
+from ezqens.gui.display_format import format_group_context, format_number, format_unit
 from ezqens.gui.q_editor import QAssignmentEditor
-from ezqens.gui.result_presentation import series_color
+from ezqens.gui.result_presentation import fit_lorentzian_slots, series_color
 from ezqens.gui.scientific_canvas import (
     SCIENTIFIC_BACKGROUND,
     SCIENTIFIC_BACKGROUND_COLOR,
@@ -87,6 +87,7 @@ from ezqens.preprocessing import FittingSelection
 from ezqens.workflow import (
     BoundaryCoordinates,
     ManualComponentKind,
+    QResult,
     ResultDisplayStatus,
 )
 
@@ -238,6 +239,7 @@ class ReducedDatasetView(QWidget):
         self._manual_painted_since_press = False
         self._manual_preview: ManualModelPreview | None = None
         self._manual_fit_result: FitResult | None = None
+        self._manual_result_slots: dict[ComponentIdentity, int] = {}
         self._manual_pending_evaluation: ModelEvaluation | None = None
         self._manual_emphasized_components: frozenset[ComponentIdentity] = frozenset()
         self.current_group_index = 0
@@ -709,6 +711,9 @@ class ReducedDatasetView(QWidget):
         """Show only the current workflow/core FitResult evaluation."""
 
         self._manual_fit_result = result
+        self._manual_result_slots = (
+            fit_lorentzian_slots(result) if result is not None else {}
+        )
         self._manual_pending_evaluation = None
         self._redraw_manual_spectrum()
 
@@ -716,11 +721,16 @@ class ReducedDatasetView(QWidget):
         self,
         preview: ManualModelPreview | None,
         result: FitResult | None,
+        *,
+        result_point: QResult | None = None,
     ) -> None:
         """Redraw once from one coherent authoritative Manual display state."""
 
         self._manual_preview = preview
         self._manual_fit_result = result
+        self._manual_result_slots = (
+            fit_lorentzian_slots(result, result_point) if result is not None else {}
+        )
         self._manual_pending_evaluation = None
         self._manual_emphasized_components = frozenset()
         self._redraw_manual_spectrum()
@@ -1325,6 +1335,12 @@ class ReducedDatasetView(QWidget):
         evaluation = self._manual_display_evaluation()
         if evaluation is None:
             return
+        slots = (
+            self._manual_result_slots
+            if self._manual_fit_result is not None
+            and evaluation is self._manual_fit_result.evaluation
+            else self.series_slots
+        )
         axes.plot(
             evaluation.energy,
             self._log_display_values(evaluation.total),
@@ -1336,7 +1352,7 @@ class ReducedDatasetView(QWidget):
         )
         for curve in evaluation.component_curves:
             emphasized = curve.component in self._manual_emphasized_components
-            slot = self.series_slots.get(curve.component)
+            slot = slots.get(curve.component)
             axes.plot(
                 evaluation.energy,
                 self._log_display_values(curve.values),
@@ -2152,12 +2168,24 @@ class ReducedDatasetView(QWidget):
             suffix = "warning" if warning_count == 1 else "warnings"
             statuses.append(f"{warning_count} {suffix}")
         self.metadata_status_label.setText(" · ".join(statuses))
-        self.metadata_status_label.setToolTip(
-            "\n".join(
-                f"{diagnostic.severity.value.title()}: {diagnostic.message}"
-                for diagnostic in dataset.diagnostics
+        group_indices: dict[str, int | None] = {}
+        for spectrum in dataset.spectra:
+            label = spectrum.group_label
+            group_indices[label] = (
+                None if label in group_indices else spectrum.group_index
             )
-        )
+        messages = []
+        for diagnostic in dataset.diagnostics:
+            group = diagnostic.group
+            if group:
+                index = group_indices.get(group)
+                if index is not None:
+                    group = format_group_context(index, dataset.q_bins)
+            prefix = f"{group} · " if group else ""
+            messages.append(
+                f"{diagnostic.severity.value.title()}: {prefix}{diagnostic.message}"
+            )
+        self.metadata_status_label.setToolTip("\n".join(messages))
 
     def _group_description(self, dataset: ReducedDataset) -> str:
         description = f"Group {self.current_group_index + 1}"

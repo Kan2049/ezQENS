@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import cast
@@ -10,12 +11,14 @@ from typing import cast
 from PySide6.QtCore import QEvent, QLocale, QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QDoubleValidator, QFocusEvent, QResizeEvent, QValidator
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMenu,
+    QScrollArea,
     QSizePolicy,
     QStyle,
     QStyleOptionFrame,
@@ -24,8 +27,10 @@ from PySide6.QtWidgets import (
     QWidget,
     QWidgetItem,
 )
+from shiboken6 import isValid
 
 from ezqens.batch import MultiQFitOutcome
+from ezqens.domain import QBins
 from ezqens.fitting import (
     BACKGROUND_COMPONENT,
     ELASTIC_COMPONENT,
@@ -38,9 +43,9 @@ from ezqens.fitting import (
     ParameterReference,
     SpectralModelDefinition,
 )
-from ezqens.gui.display_format import format_number, format_unit
+from ezqens.gui.display_format import format_group_context, format_number, format_unit
 from ezqens.gui.icons import IconName, apply_disclosure_icon, load_icon
-from ezqens.gui.result_presentation import outcome_diagnostic_text
+from ezqens.gui.result_presentation import fit_lorentzian_slots, outcome_diagnostic_text
 from ezqens.gui.scientific_canvas import SCIENTIFIC_LORENTZIAN_COLORS
 from ezqens.gui.theme import DEFAULT_LAYOUT_TOKENS
 from ezqens.workflow import (
@@ -48,6 +53,7 @@ from ezqens.workflow import (
     ManualModelState,
     ManualParameterEdit,
     ManualWorkflowReadiness,
+    QResult,
     WorkflowDiagnostic,
     WorkflowDiagnosticCode,
 )
@@ -282,6 +288,9 @@ class ManualFitEditor(QFrame):
         self._metadata: dict[ParameterReference, ParameterMetadata] = {}
         self._result_metadata: dict[ParameterReference, ParameterMetadata] = {}
         self._controls: dict[ParameterReference, _ParameterControls] = {}
+        self._component_buttons: dict[
+            ComponentIdentity | ManualComponentKind, QToolButton
+        ] = {}
         self._result_rows: dict[ParameterReference, _ResultParameterWidgets] = {}
         self._current_readiness: ManualWorkflowReadiness | None = None
         self._context_locked = False
@@ -634,6 +643,73 @@ class ManualFitEditor(QFrame):
             )
             controls.chain.setIcon(load_icon(IconName.CHAIN, self._icon_colors[color]))
 
+    @contextmanager
+    def batch_refresh(self) -> Iterator[None]:
+        """Paint only the completed Inspector rebuild, including nested refreshes."""
+
+        if not self.updatesEnabled():
+            yield
+            return
+        focus = QApplication.focusWidget()
+        if focus is not None and not self.isAncestorOf(focus):
+            focus = None
+        focus_key = next(
+            (
+                (reference, name)
+                for reference, controls in self._controls.items()
+                for name in (
+                    "current",
+                    "lower",
+                    "upper",
+                    "fixed",
+                    "bounds_enabled",
+                    "chain",
+                )
+                if focus is not None and getattr(controls, name) is focus
+            ),
+            None,
+        )
+        component_key = next(
+            (key for key, button in self._component_buttons.items() if button is focus),
+            None,
+        )
+        scroll = self.parentWidget()
+        while scroll is not None and not isinstance(scroll, QScrollArea):
+            scroll = scroll.parentWidget()
+        bar = scroll.verticalScrollBar() if isinstance(scroll, QScrollArea) else None
+        position = bar.value() if bar is not None else 0
+
+        paint_root = scroll if isinstance(scroll, QScrollArea) else self
+        paint_root.setUpdatesEnabled(False)
+        try:
+            yield
+        finally:
+            try:
+                layout = self.layout()
+                if layout is not None:
+                    layout.activate()
+                if isinstance(scroll, QScrollArea):
+                    content = scroll.widget()
+                    if content is not None and (layout := content.layout()) is not None:
+                        layout.activate()
+                if focus_key is not None:
+                    reference, name = focus_key
+                    controls = self._controls.get(reference)
+                    focus = getattr(controls, name) if controls is not None else None
+                elif component_key is not None:
+                    focus = self._component_buttons.get(component_key)
+                if (
+                    focus is not None
+                    and isValid(focus)
+                    and focus.isVisible()
+                    and focus.isEnabled()
+                ):
+                    focus.setFocus(Qt.FocusReason.OtherFocusReason)
+                if bar is not None:
+                    bar.setValue(position)
+            finally:
+                paint_root.setUpdatesEnabled(True)
+
     def set_state(
         self,
         model: ManualModelState | None,
@@ -648,57 +724,70 @@ class ManualFitEditor(QFrame):
         series_slots: dict[ComponentIdentity, int] | None = None,
         swap_enabled: bool = False,
         swap_block_reason: str = "",
+        diagnostic_q_bins: QBins | None = None,
+        result_point: QResult | None = None,
     ) -> None:
         """Render immutable workflow state without deriving scientific values."""
 
-        self._model = model
-        self._series_slots = (
-            {identity: number - 1 for identity, number in model.lorentzian_numbers}
-            if model is not None
-            else dict(series_slots or {})
-        )
-        self._swap_enabled = swap_enabled
-        self._swap_block_reason = swap_block_reason
-        self._metadata = {item.reference: item for item in metadata}
-        self._result_metadata = {
-            item.reference: item for item in (result_metadata or metadata)
-        }
-        self._current_readiness = readiness
-        self._controls = {}
-        self._clear_sections()
-        self.model_label.setText(self._composition_summary(model))
-        self.clear_model_button.setEnabled(model is not None)
-        # Editable readiness/lifecycle does not replace immutable Result truth.
-        rendered_fit = fit_result
-        self._render_status(
-            readiness,
-            lifecycle,
-            execution_diagnostics,
-        )
-        self._render_fit_result(
-            rendered_fit,
-            execution_diagnostics,
-            result_outcome,
-            saved_result_name,
-        )
-        self._add_fixed_section(
-            "δ",
-            ELASTIC_COMPONENT,
-            (ParameterFamily.AREA, ParameterFamily.CENTER),
-        )
-        self._add_lorentzian_section()
-        self._add_fixed_section(
-            "Background",
-            BACKGROUND_COMPONENT,
-            (ParameterFamily.OFFSET, ParameterFamily.SLOPE),
-        )
-        self._apply_context_lock()
+        with self.batch_refresh():
+            self._model = model
+            self._series_slots = (
+                {identity: number - 1 for identity, number in model.lorentzian_numbers}
+                if model is not None
+                else dict(series_slots or {})
+            )
+            self._swap_enabled = swap_enabled
+            self._swap_block_reason = swap_block_reason
+            self._metadata = {item.reference: item for item in metadata}
+            self._result_metadata = {
+                item.reference: item for item in (result_metadata or metadata)
+            }
+            self._current_readiness = readiness
+            self._controls = {}
+            self._component_buttons = {}
+            self._clear_sections()
+            self.model_label.setText(self._composition_summary(model))
+            self.clear_model_button.setEnabled(model is not None)
+            # Editable readiness/lifecycle does not replace immutable Result truth.
+            rendered_fit = fit_result
+            self._render_status(
+                readiness,
+                lifecycle,
+                execution_diagnostics,
+                diagnostic_q_bins,
+            )
+            self._render_fit_result(
+                rendered_fit,
+                execution_diagnostics,
+                result_outcome,
+                saved_result_name,
+                result_point,
+            )
+            self._add_fixed_section(
+                "δ",
+                ELASTIC_COMPONENT,
+                (ParameterFamily.AREA, ParameterFamily.CENTER),
+            )
+            self._add_lorentzian_section()
+            self._add_fixed_section(
+                "Background",
+                BACKGROUND_COMPONENT,
+                (ParameterFamily.OFFSET, ParameterFamily.SLOPE),
+            )
+            self._apply_context_lock()
 
     def set_context_locked(self, locked: bool) -> None:
         """Prevent edits that would supersede an active Multi-Q run context."""
 
         self._context_locked = locked
         self._apply_context_lock()
+
+    def show_fitting(self) -> None:
+        """Update the two busy controls in place before synchronous fitting."""
+
+        self.status_label.setText("Fitting…")
+        self.run_button.setText("Fitting…")
+        self.run_button.setEnabled(False)
 
     def set_run_primary(self, primary: bool) -> None:
         """Give the active task the primary action when Mask is open."""
@@ -844,6 +933,7 @@ class ManualFitEditor(QFrame):
         readiness: ManualWorkflowReadiness,
         lifecycle: ManualFitLifecycle,
         execution_diagnostics: tuple[WorkflowDiagnostic, ...],
+        diagnostic_q_bins: QBins | None,
     ) -> None:
         scientific_diagnostics = (
             ()
@@ -871,9 +961,17 @@ class ManualFitEditor(QFrame):
         else:
             status = "Not fitted"
         self.status_label.setText(status)
-        messages = [item.message for item in readiness.workflow_diagnostics]
+        messages = []
+        for item in (*readiness.workflow_diagnostics, *execution_diagnostics):
+            messages.append(item.message)
+            for detail in item.resolution_diagnostics:
+                index = detail.group_index
+                if index is None:
+                    messages.append(detail.message)
+                    continue
+                group = format_group_context(index, diagnostic_q_bins)
+                messages.append(f"{group} · {detail.message}")
         messages.extend(item.message for item in scientific_diagnostics)
-        messages.extend(item.message for item in execution_diagnostics)
         self.status_label.setToolTip("\n".join(messages))
         self.diagnostics_label.setText("\n".join(messages) or "No diagnostics")
         fitting = lifecycle is ManualFitLifecycle.FITTING
@@ -887,6 +985,7 @@ class ManualFitEditor(QFrame):
         execution_diagnostics: tuple[WorkflowDiagnostic, ...],
         outcome: MultiQFitOutcome | None,
         saved_result_name: str | None,
+        result_point: QResult | None = None,
     ) -> None:
         """Render one current public FitResult without deriving scientific values."""
 
@@ -938,23 +1037,22 @@ class ManualFitEditor(QFrame):
             header.setProperty("secondary", True)
             self._result_parameters_layout.addWidget(header, 0, column)
         active_labels: list[str] = []
+        result_slots = fit_lorentzian_slots(result, result_point)
         for row_index, reference in enumerate(
             result.configuration.parameter_references(),
             start=1,
         ):
             estimate = result.parameter_by_reference(reference)
-            name_text = self._result_reference_label(result, reference)
+            slot = result_slots.get(reference.component)
+            name_text = self._result_reference_label(reference, slot)
             metadata = self._result_metadata.get(
                 reference, _fallback_metadata(reference)
             )
             name = QLabel(name_text)
-            if reference.component in self._series_slots:
+            if slot is not None:
                 name.setProperty(
                     "lorentzianSeries",
-                    str(
-                        self._series_slots[reference.component]
-                        % len(SCIENTIFIC_LORENTZIAN_COLORS)
-                    ),
+                    str(slot % len(SCIENTIFIC_LORENTZIAN_COLORS)),
                 )
             value = QLabel(format_number(estimate.value))
             uncertainty = QLabel(
@@ -1048,14 +1146,15 @@ class ManualFitEditor(QFrame):
                 widget.deleteLater()
 
     def _result_reference_label(
-        self, result: FitResult, reference: ParameterReference
+        self, reference: ParameterReference, slot: int | None
     ) -> str:
         if reference.component == ELASTIC_COMPONENT:
             component = "δ"
         elif reference.component == BACKGROUND_COMPONENT:
             component = "Background"
         else:
-            component = f"L{self._series_slots[reference.component] + 1}"
+            assert slot is not None
+            component = f"L{slot + 1}"
         metadata = self._result_metadata.get(reference, _fallback_metadata(reference))
         return f"{component} {metadata.display_label}"
 
@@ -1163,12 +1262,14 @@ class ManualFitEditor(QFrame):
         field_height = DEFAULT_LAYOUT_TOKENS.parameter_field_height
         action_button.setProperty("componentSlot", True)
         action_button.setFixedSize(field_height, field_height)
+        self._component_buttons[identity] = action_button
         header_layout.addWidget(action_button)
         layout.addWidget(header, 0, 0, 1, 4)
         layout.setColumnMinimumWidth(0, 32)
         for column in range(1, 4):
             layout.setColumnStretch(column, 1)
         self._sections_layout.addWidget(section)
+        section.show()
 
     def _add_lorentzian_section(self) -> None:
         section = QFrame(self.sections)
@@ -1193,6 +1294,9 @@ class ManualFitEditor(QFrame):
         field_height = DEFAULT_LAYOUT_TOKENS.parameter_field_height
         self.lorentzian_add_button.setProperty("componentSlot", True)
         self.lorentzian_add_button.setFixedSize(field_height, field_height)
+        self._component_buttons[ManualComponentKind.LORENTZIAN] = (
+            self.lorentzian_add_button
+        )
         self.lorentzian_add_button.clicked.connect(
             self._component_emitter(ManualComponentKind.LORENTZIAN),
         )
@@ -1209,13 +1313,11 @@ class ManualFitEditor(QFrame):
                 reference = self._reference(identities[0], family)
                 layout.addWidget(self._parameter_header(reference), 1, column)
         for row, identity in enumerate(identities, start=2):
-            layout.addWidget(
-                self._component_menu_button(
-                    identity, f"L{self._series_slots[identity] + 1}"
-                ),
-                row,
-                0,
+            button = self._component_menu_button(
+                identity, f"L{self._series_slots[identity] + 1}"
             )
+            self._component_buttons[identity] = button
+            layout.addWidget(button, row, 0)
             for column, family in enumerate(families, start=1):
                 layout.addWidget(
                     self._parameter_cell(self._reference(identity, family)),
@@ -1226,6 +1328,7 @@ class ManualFitEditor(QFrame):
         for column in range(1, 4):
             layout.setColumnStretch(column, 1)
         self._sections_layout.addWidget(section)
+        section.show()
 
     def _kind_for_section(
         self,

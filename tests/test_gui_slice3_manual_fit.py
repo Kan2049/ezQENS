@@ -74,6 +74,7 @@ from ezqens.gui.manual_fit_all_q import (
     TransferDefaultsStore,
     semantic_parameter_slot,
 )
+from ezqens.gui.result_presentation import series_color
 from ezqens.gui.theme import indicator_tokens_for, tokens_for
 from ezqens.gui.workspace import (
     DatasetAnalysisState,
@@ -483,11 +484,7 @@ def test_inspector_resolution_button_absorbs_checked_and_uses_open_sample(
 ) -> None:
     window, project, sample = _window_with_sample(application)
     resolution = window.workspace.add_dataset(project, _resolution(sample.dataset))
-    monkeypatch.setattr(
-        QInputDialog,
-        "getItem",
-        lambda *_args, **_kwargs: (resolution.name, True),
-    )
+    monkeypatch.setattr(main_window_module, "choose_resolution", lambda *_args: 0)
     button = window.inspector_resolution_button
     button.setCheckable(True)
     window.show()
@@ -3070,12 +3067,35 @@ def test_two_groups_retain_results_and_invalidate_only_edited_group(
     window.close()
 
 
+@pytest.mark.parametrize("with_lorentzians", (False, True))
 def test_fit_all_q_async_navigation_status_and_result_save_lifecycle(
     application: QApplication,
     monkeypatch: pytest.MonkeyPatch,
+    qt_slot_errors: list[BaseException],
+    with_lorentzians: bool,
 ) -> None:
     window, project, sample_state = _window_with_manual_resolution(application)
     _set_runnable_background(window)
+    if with_lorentzians:
+        draft = window._manual_draft
+        assert draft is not None
+        model = draft.setup(0).model
+        assert model is not None and draft.setup(1).model is None
+        window._manual_draft = draft.with_model(
+            0,
+            replace(
+                model,
+                lorentzians=tuple(
+                    ManualLorentzianState(
+                        area=ManualParameterIntent(0.15, free=False),
+                        center=ManualParameterIntent(center, free=False),
+                        fwhm=ManualParameterIntent(width, free=False),
+                    )
+                    for center, width in ((-0.15, 0.4), (0.15, 0.6))
+                ),
+            ),
+        )
+        window._refresh_manual_fit()
     window._run_manual_fit()
     session = window._active_manual_session
     assert session is not None
@@ -3085,9 +3105,16 @@ def test_fit_all_q_async_navigation_status_and_result_save_lifecycle(
     assert window.manual_fit_editor.fit_all_q_button.isEnabled()
     model = session.draft.setup(0).model
     assert model is not None
-    policy = MultiQConstraintTransferPolicy(model)
+    fixed = active_transferable_constraints(model).fixed
+    policy = MultiQConstraintTransferPolicy(
+        model,
+        fixed=frozenset(item.reference for item in fixed if item.value is not None)
+        if with_lorentzians
+        else frozenset(),
+    )
     started = Event()
     release = Event()
+    adopt = Event()
     actual = fit_all_q_from_current_with_adoption(
         window._workflow_project_for(project),
         session.draft,
@@ -3096,6 +3123,33 @@ def test_fit_all_q_async_navigation_status_and_result_save_lifecycle(
         transfer_policy=policy,
     )
     branch = actual.branch_result
+    assert all(item.status is MultiQFitStatus.SUCCESS for item in branch.outcomes), (
+        branch.outcomes
+    )
+
+    def assert_displayed_fit(group_index: int) -> None:
+        assert not qt_slot_errors
+        fit = branch.outcomes[group_index].fit_result
+        view = window.dataset_view
+        assert fit is not None and view._manual_fit_result is fit
+        assert view.spectrum_axes is not None
+        rows = window.manual_fit_editor.result_parameter_rows
+        for slot, component in enumerate(fit.configuration.lorentzians):
+            name = f"L{slot + 1}"
+            line = next(
+                item for item in view.spectrum_axes.lines if item.get_label() == name
+            )
+            area = ParameterReference(component.identity, ParameterFamily.AREA)
+            label = rows[area].name
+            label.ensurePolished()
+            assert label.text().startswith(f"{name} ")
+            assert label.palette().color(label.foregroundRole()) == QColor(
+                series_color(slot)
+            )
+            assert line.get_color() == series_color(slot)
+            np.testing.assert_array_equal(
+                line.get_ydata(), fit.evaluation.component_curve(component.identity)
+            )
 
     def fake_fit_all_q(
         *_args: object, **kwargs: object
@@ -3109,6 +3163,7 @@ def test_fit_all_q_async_navigation_status_and_result_save_lifecycle(
         started.set()
         assert release.wait(timeout=2.0)
         progress(branch.outcomes[1])
+        assert adopt.wait(timeout=2.0)
         return actual
 
     monkeypatch.setattr(
@@ -3117,18 +3172,32 @@ def test_fit_all_q_async_navigation_status_and_result_save_lifecycle(
         fake_fit_all_q,
     )
     window._start_fit_all_q(session, current, policy)
-    deadline = time.monotonic() + 2.0
-    while (not started.is_set() or window.dataset_view.current_group_index != 1) and (
-        time.monotonic() < deadline
-    ):
-        application.processEvents()
-        time.sleep(0.005)
-    assert started.is_set()
-    assert window.dataset_view.current_group_index == 1
-    assert not window.dataset_view.group_spinbox.isEnabled()
-    assert window.dataset_view.fit_status_descriptions == ("Success", "Processing")
-
-    release.set()
+    try:
+        deadline = time.monotonic() + 2.0
+        while window.dataset_view.fit_status_descriptions[1] != "Processing" and (
+            time.monotonic() < deadline
+        ):
+            application.processEvents()
+            time.sleep(0.005)
+        assert started.is_set()
+        assert window.dataset_view.current_group_index == 0
+        assert not window.dataset_view.group_spinbox.isEnabled()
+        assert window.dataset_view.fit_status_descriptions == ("Success", "Processing")
+        assert_displayed_fit(0)
+        release.set()
+        deadline = time.monotonic() + 2.0
+        while (
+            window.dataset_view.current_group_index != 1 and time.monotonic() < deadline
+        ):
+            application.processEvents()
+            time.sleep(0.005)
+        assert window.dataset_view.current_group_index == 1
+        assert_displayed_fit(1)
+        assert not window.dataset_view.group_spinbox.isEnabled()
+        assert _current_fit(session) is current
+    finally:
+        release.set()
+        adopt.set()
     deadline = time.monotonic() + 2.0
     while (
         window._active_fit_all_q_generation is not None and time.monotonic() < deadline
@@ -3143,6 +3212,10 @@ def test_fit_all_q_async_navigation_status_and_result_save_lifecycle(
     assert session.result_workspace.saved_results == ()
     assert _dataset_tree_item(window, project, sample_state).childCount() == 0
     assert window.dataset_view.fit_status_descriptions == ("Success", "Success")
+    assert_displayed_fit(0)
+    window.dataset_view.set_current_group(1)
+    assert_displayed_fit(1)
+    window.dataset_view.set_current_group(0)
     assert not window.manual_fit_editor.save_result_button.isEnabled()
     assert window.manual_fit_editor.save_result_as_button.isEnabled()
 

@@ -211,7 +211,7 @@ def isolate_default_window_settings(
     """Give each test window its own default settings store."""
     from PySide6.QtCore import QSettings
 
-    from ezqens.gui import main_window
+    from ezqens.gui import application, main_window, manual_fit_all_q
 
     directory = tmp_path_factory.mktemp("window-settings")
     sequence = count()
@@ -222,5 +222,9 @@ def isolate_default_window_settings(
         )
 
     with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            application, "install_unexpected_error_reporter", lambda _app: None
+        )
         patch.setattr(main_window, "QSettings", settings)
+        patch.setattr(manual_fit_all_q, "QSettings", settings)
         yield
