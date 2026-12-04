@@ -27,6 +27,7 @@ from PySide6.QtGui import (
     QDragMoveEvent,
     QDropEvent,
     QFont,
+    QHelpEvent,
     QIcon,
     QKeyEvent,
     QMouseEvent,
@@ -51,6 +52,7 @@ from PySide6.QtWidgets import (
     QStyleOptionToolButton,
     QStyleOptionViewItem,
     QToolButton,
+    QToolTip,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -71,7 +73,7 @@ from ezqens.gui.masking import (
     mask_task_available,
     rebind_auto_mask_state,
 )
-from ezqens.gui.theme import DEFAULT_LAYOUT_TOKENS
+from ezqens.gui.theme import DEFAULT_LAYOUT_TOKENS, LIGHT_TOKENS
 from ezqens.workflow import AutoMaskState, ResultSnapshot, SavedFitResult
 
 PROJECT_INDEX_ROLE = Qt.ItemDataRole.UserRole
@@ -91,7 +93,7 @@ class DatasetAnalysisState(Enum):
     READY = "yellow"
     PARTIALLY_FIT = "blue"
     FULLY_FIT = "green"
-    COMPLETE = "neutral"
+    COMPLETE = "complete"
 
 
 _STATE_ICON_SIZE = 12
@@ -114,7 +116,7 @@ def _paint_centered_action_content(
     icon_inset = DEFAULT_LAYOUT_TOKENS.control_icon_left_inset
     icon_rect = QRect(
         text_rect.left() + icon_inset,
-        text_rect.center().y() - icon_size.height() // 2,
+        text_rect.top() + (text_rect.height() - icon_size.height()) // 2,
         icon_size.width(),
         icon_size.height(),
     )
@@ -192,11 +194,10 @@ class SplitDataButton(QToolButton):
         )
 
     def paintEvent(self, _event: QPaintEvent) -> None:  # noqa: N802 - Qt virtual method.
-        """Keep the label centered in the main action region, apart from its icon."""
+        """Use the same icon and label placement as the Project button."""
 
         option = QStyleOptionToolButton()
         self.initStyleOption(option)
-        main_rect, _menu_rect = self._action_rects(option)
         icon = self.icon()
         text = self.text()
         option.icon = QIcon()
@@ -212,7 +213,7 @@ class SplitDataButton(QToolButton):
         _paint_centered_action_content(
             self,
             painter,
-            main_rect,
+            self.contentsRect(),
             icon=icon,
             text=text,
             palette=option.palette,
@@ -263,6 +264,26 @@ class WorkspaceTree(QTreeWidget):
         super().__init__(parent)
         self._selection_anchor = QPersistentModelIndex()
         self._handled_selection_press = False
+        self.active_background = QColor(LIGHT_TOKENS.surface_selected)
+        self.selection_background = QColor(LIGHT_TOKENS.workspace_selection)
+
+    def drawRow(  # noqa: N802 - Qt virtual.
+        self,
+        painter: QPainter,
+        option: QStyleOptionViewItem,
+        index: QModelIndex | QPersistentModelIndex,
+    ) -> None:
+        selected = self.selectionModel().isSelected(index)
+        active = bool(index.data(ACTIVE_DATASET_ROLE))
+        if active or selected:
+            color = self.active_background if active else self.selection_background
+            painter.save()
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(color)
+            radius = DEFAULT_LAYOUT_TOKENS.control_radius
+            painter.drawRoundedRect(option.rect.adjusted(1, 1, -1, -1), radius, radius)
+            painter.restore()
+        super().drawRow(painter, option, index)
 
     def drawBranches(  # noqa: N802 - Qt virtual.
         self, painter: QPainter, rect: QRect, index: QModelIndex | QPersistentModelIndex
@@ -273,6 +294,20 @@ class WorkspaceTree(QTreeWidget):
         item = self.itemFromIndex(index)
         if item is None:
             return
+        branch = QRect(0, 0, self.indentation(), rect.height())
+        rtl = self.layoutDirection() is Qt.LayoutDirection.RightToLeft
+        if rtl:
+            branch.moveTopLeft(rect.topLeft())
+        else:
+            branch.moveTopRight(rect.topRight())
+        entry = index.data(SAVED_RESULT_ENTRY_ROLE)
+        if isinstance(entry, SavedFitResult) and entry.best:
+            painter.save()
+            painter.setFont(self.font())
+            painter.setPen(self.palette().color(QPalette.ColorRole.Text))
+            painter.drawText(branch, Qt.AlignmentFlag.AlignCenter, "★")
+            painter.restore()
+            return
         policy = item.childIndicatorPolicy()
         if policy is QTreeWidgetItem.ChildIndicatorPolicy.DontShowIndicator or (
             policy
@@ -281,12 +316,6 @@ class WorkspaceTree(QTreeWidget):
         ):
             return
 
-        branch = QRect(0, 0, self.indentation(), rect.height())
-        rtl = self.layoutDirection() is Qt.LayoutDirection.RightToLeft
-        if rtl:
-            branch.moveTopLeft(rect.topLeft())
-        else:
-            branch.moveTopRight(rect.topRight())
         indicator = QRect(0, 0, 10, 10)
         indicator.moveCenter(branch.center())
         expanded = item.isExpanded()
@@ -497,62 +526,45 @@ class WorkspaceTree(QTreeWidget):
 class WorkspaceItemDelegate(QStyledItemDelegate):
     """Draw active/open and selected tree rows as distinct visual states."""
 
-    def __init__(self, parent: QWidget) -> None:
-        super().__init__(parent)
-        self._active_background = "#e6edf5"
-        self._selection_background = "#ececea"
-
-    def set_colors(
-        self,
-        *,
-        active_background: str,
-        selection_background: str,
-    ) -> None:
-        """Set theme colors without spreading per-widget stylesheets."""
-
-        self._active_background = active_background
-        self._selection_background = selection_background
-
     def paint(
         self,
         painter: QPainter,
         option: QStyleOptionViewItem,
         index: QModelIndex | QPersistentModelIndex,
     ) -> None:
-        """Keep focus subtle while preserving the open dataset's active state."""
-
         styled_option = QStyleOptionViewItem(option)
-        is_active_dataset = bool(index.data(ACTIVE_DATASET_ROLE))
-        is_selected = bool(styled_option.state & QStyle.StateFlag.State_Selected)
-        if is_active_dataset:
-            self._paint_row_background(
-                painter,
-                styled_option,
-                self._active_background,
-            )
-        elif is_selected:
-            self._paint_row_background(
-                painter,
-                styled_option,
-                self._selection_background,
-            )
+        if index.data(ACTIVE_DATASET_ROLE) or (
+            styled_option.state & QStyle.StateFlag.State_Selected
+        ):
+            styled_option.state &= ~QStyle.StateFlag.State_MouseOver
         styled_option.state &= ~QStyle.StateFlag.State_Selected
         styled_option.state &= ~QStyle.StateFlag.State_HasFocus
-        if is_active_dataset:
-            styled_option.state &= ~QStyle.StateFlag.State_MouseOver
         super().paint(painter, styled_option, index)
 
-    @staticmethod
-    def _paint_row_background(
-        painter: QPainter,
+    def helpEvent(  # noqa: N802 - Qt virtual.
+        self,
+        event: QHelpEvent,
+        view: QAbstractItemView,
         option: QStyleOptionViewItem,
-        color: str,
-    ) -> None:
-        painter.save()
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(color))
-        painter.drawRoundedRect(option.rect.adjusted(2, 1, -2, -1), 4, 4)
-        painter.restore()
+        index: QModelIndex | QPersistentModelIndex,
+    ) -> bool:
+        if index.column() == 0:
+            styled_option = QStyleOptionViewItem(option)
+            self.initStyleOption(styled_option, index)
+            text_rect = view.style().subElementRect(
+                QStyle.SubElement.SE_ItemViewItemText, styled_option, view
+            )
+            name = styled_option.text
+            if styled_option.fontMetrics.horizontalAdvance(name) > text_rect.width():
+                details = index.data(Qt.ItemDataRole.ToolTipRole)
+                tooltip = name
+                if isinstance(details, str) and details:
+                    tooltip = (
+                        details if details.startswith(name) else f"{name}\n{details}"
+                    )
+                QToolTip.showText(event.globalPos(), tooltip, view.viewport())
+                return True
+        return super().helpEvent(event, view, option, index)
 
 
 @dataclass(frozen=True, eq=False)
@@ -643,13 +655,12 @@ class WorkspaceSidebar(QWidget):
         self._project_items: list[QTreeWidgetItem] = []
         self._data_items: list[QTreeWidgetItem] = []
         self._methods_items: list[QTreeWidgetItem] = []
-        self._resolution_icon_color: str | None = None
         self._analysis_state_colors = {
             DatasetAnalysisState.REQUIRED: "#a54a4a",
             DatasetAnalysisState.READY: "#47785a",
             DatasetAnalysisState.PARTIALLY_FIT: "#496d91",
             DatasetAnalysisState.FULLY_FIT: "#47785a",
-            DatasetAnalysisState.COMPLETE: "#676764",
+            DatasetAnalysisState.COMPLETE: "#47785a",
         }
         self._result_partial_color = "#a56c1d"
         self._active_project: ProjectState | None = None
@@ -735,9 +746,10 @@ class WorkspaceSidebar(QWidget):
             1,
             QHeaderView.ResizeMode.ResizeToContents,
         )
+        self.tree.header().setResizeContentsPrecision(-1)
         self.tree.setIconSize(QSize(14, 14))
         self.tree.setUniformRowHeights(True)
-        self.tree.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.tree.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.tree.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff,
         )
@@ -747,6 +759,9 @@ class WorkspaceSidebar(QWidget):
         self.tree.setAcceptDrops(True)
         self.tree.setDropIndicatorShown(True)
         self.tree.setDefaultDropAction(Qt.DropAction.CopyAction)
+        self._edited_color = QColor(
+            self.palette().color(QPalette.ColorRole.PlaceholderText)
+        )
         self.item_delegate = WorkspaceItemDelegate(self.tree)
         self.tree.setItemDelegate(self.item_delegate)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -758,19 +773,26 @@ class WorkspaceSidebar(QWidget):
         self.tree.removal_requested.connect(self._request_item_removal)
         self.tree.result_removal_requested.connect(self._request_result_removal)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setContentsMargins(0, 12, 0, 12)
         layout.setSpacing(8)
-        layout.addWidget(title)
-        layout.addLayout(command_row)
+        commands = QVBoxLayout()
+        commands.setContentsMargins(12, 0, 12, 0)
+        commands.setSpacing(DEFAULT_LAYOUT_TOKENS.section_spacing)
+        commands.addWidget(title)
+        commands.addLayout(command_row)
+        layout.addLayout(commands)
         layout.addWidget(self.tree, 1)
-        layout.addWidget(self.export_button)
+        footer = QHBoxLayout()
+        footer.setContentsMargins(12, 0, 12, 0)
+        footer.addWidget(self.export_button)
+        layout.addLayout(footer)
         self._layout = layout
         for control in (
             self.new_project_button,
             self.import_data_button,
             self.export_button,
         ):
-            control.setMinimumHeight(DEFAULT_LAYOUT_TOKENS.control_height)
+            control.setFixedHeight(DEFAULT_LAYOUT_TOKENS.workspace_action_height)
             control.setIconSize(
                 QSize(
                     DEFAULT_LAYOUT_TOKENS.control_icon_size,
@@ -847,7 +869,8 @@ class WorkspaceSidebar(QWidget):
         self, project: ProjectState, path: Path | None, modified: bool
     ) -> None:
         item = self._project_items[self._project_index(project)]
-        item.setText(1, "●" if modified else "")
+        item.setText(1, "Edited" if modified else "")
+        item.setForeground(1, self._edited_color)
         item.setToolTip(0, "Not saved" if path is None else str(path))
         item.setToolTip(1, "Unsaved changes" if modified else "")
 
@@ -1260,13 +1283,6 @@ class WorkspaceSidebar(QWidget):
         self.dataset_role_changed.emit(project, dataset, re_roled)
         return re_roled
 
-    def set_resolution_icon_color(self, color: str) -> None:
-        """Refresh the restrained Resolution icon when application theme changes."""
-
-        self._resolution_icon_color = color
-        for project_index in range(len(self._projects)):
-            self._rebuild_dataset_items(project_index)
-
     def set_control_icon_color(self, color: str) -> None:
         """Refresh the few text-supporting workspace action icons."""
 
@@ -1278,13 +1294,15 @@ class WorkspaceSidebar(QWidget):
         *,
         active_background: str,
         selection_background: str,
+        edited_color: str,
     ) -> None:
         """Apply centralized active and neutral-selection visual tokens."""
 
-        self.item_delegate.set_colors(
-            active_background=active_background,
-            selection_background=selection_background,
-        )
+        self.tree.active_background = QColor(active_background)
+        self.tree.selection_background = QColor(selection_background)
+        self._edited_color = QColor(edited_color)
+        for item in self._project_items:
+            item.setForeground(1, self._edited_color)
         self.tree.viewport().update()
 
     def set_dataset_state_colors(
@@ -1294,7 +1312,6 @@ class WorkspaceSidebar(QWidget):
         ready: str,
         partially_fit: str,
         fully_fit: str,
-        complete: str | None = None,
     ) -> None:
         """Apply the semantic dataset-state colors from the shared tokens."""
 
@@ -1303,7 +1320,7 @@ class WorkspaceSidebar(QWidget):
             DatasetAnalysisState.READY: fully_fit,
             DatasetAnalysisState.PARTIALLY_FIT: partially_fit,
             DatasetAnalysisState.FULLY_FIT: fully_fit,
-            DatasetAnalysisState.COMPLETE: complete or ready,
+            DatasetAnalysisState.COMPLETE: fully_fit,
         }
         self._result_partial_color = ready
         for project_index in range(len(self._projects)):
@@ -1921,10 +1938,8 @@ class WorkspaceSidebar(QWidget):
         dataset_index: int,
         dataset: DatasetState,
     ) -> QTreeWidgetItem:
-        role_label = (
-            "Resolution" if dataset.dataset.role is SpectrumRole.RESOLUTION else ""
-        )
-        item = QTreeWidgetItem([dataset.name, role_label])
+        is_resolution = dataset.dataset.role is SpectrumRole.RESOLUTION
+        item = QTreeWidgetItem([dataset.name, "Resolution" if is_resolution else ""])
         item.setData(0, PROJECT_INDEX_ROLE, project_index)
         item.setData(0, ITEM_KIND_ROLE, "dataset")
         item.setData(0, DATASET_INDEX_ROLE, dataset_index)
@@ -1944,25 +1959,21 @@ class WorkspaceSidebar(QWidget):
             self._projects[project_index],
             dataset,
         )
-        item.setIcon(
-            1,
-            _analysis_state_icon(self._analysis_state_colors[analysis_state]),
+        color = self._analysis_state_colors[analysis_state]
+        marker = (
+            load_icon(IconName.RESOLUTION, color)
+            if is_resolution
+            else _analysis_state_icon(color)
         )
+        item.setIcon(1, marker)
         item.setToolTip(
             1,
             _dataset_state_tooltip(analysis_state, dataset.dataset),
         )
-        if (
-            dataset.dataset.role is SpectrumRole.RESOLUTION
-            and self._resolution_icon_color is not None
-        ):
+        if is_resolution:
             font = QFont(item.font(0))
             font.setWeight(QFont.Weight.DemiBold)
             item.setFont(0, font)
-            item.setIcon(
-                0,
-                load_icon(IconName.RESOLUTION, self._resolution_icon_color),
-            )
         if self._saved_results_resolver is not None:
             entries = self._saved_results_resolver(
                 self._projects[project_index], dataset
@@ -1995,8 +2006,9 @@ class WorkspaceSidebar(QWidget):
                 )
                 if summary.total_count != len(dataset.dataset.spectra):
                     breakdown += "\nDifferent Q-group count; cannot load."
-                child.setToolTip(0, breakdown)
-                child.setToolTip(1, breakdown)
+                details = f"Best\n{breakdown}" if entry.best else breakdown
+                child.setToolTip(0, f"{child.text(0)}\n{details}")
+                child.setToolTip(1, details)
                 child.setData(
                     0, ACTIVE_DATASET_ROLE, is_active and active_entry is entry
                 )
@@ -2014,11 +2026,7 @@ class WorkspaceSidebar(QWidget):
 
 
 def saved_result_label(entry: SavedFitResult) -> str:
-    return (
-        ("★ " if entry.best else "")
-        + entry.name
-        + (" *" if entry.modified_copy is not None else "")
-    )
+    return entry.name + (" *" if entry.modified_copy is not None else "")
 
 
 def result_coverage(snapshot: ResultSnapshot) -> tuple[int, int]:
@@ -2041,10 +2049,10 @@ def dataset_analysis_state(
 ) -> DatasetAnalysisState:
     """Show data readiness only, independently of Result coverage."""
 
-    if dataset.role is SpectrumRole.RESOLUTION:
-        return DatasetAnalysisState.COMPLETE
     if _dataset_information_is_incomplete(dataset):
         return DatasetAnalysisState.REQUIRED
+    if dataset.role is SpectrumRole.RESOLUTION:
+        return DatasetAnalysisState.COMPLETE
     if fitted_group_count is not None:
         if not 0 <= fitted_group_count <= len(dataset.spectra):
             raise ValueError("fitted group count is outside the dataset")

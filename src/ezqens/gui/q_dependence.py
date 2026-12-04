@@ -7,6 +7,7 @@ from matplotlib.axes import Axes
 from matplotlib.backend_bases import MouseButton, MouseEvent
 from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
+from matplotlib.ticker import LogFormatterSciNotation, LogLocator
 from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QActionGroup
 from PySide6.QtWidgets import (
@@ -40,6 +41,28 @@ from ezqens.gui.scientific_canvas import (
     zoom_limits,
 )
 from ezqens.workflow import NumberingMark, ResultDisplayStatus
+
+
+class _ParameterLogFormatter(LogFormatterSciNotation):
+    """Use the GUI's plain number format for ordinary Log tick values."""
+
+    def __call__(self, value: float, pos: int | None = None) -> str:
+        label = super().__call__(value, pos)
+        if label:
+            number = format_number(value)
+            if "e" not in number:
+                return number
+        return label
+
+
+def _set_parameter_scale(axes: Axes, scale: str) -> None:
+    axes.set_yscale(scale)
+    if scale == "log":
+        axes.yaxis.set_major_formatter(_ParameterLogFormatter())
+        axes.yaxis.set_minor_locator(LogLocator(subs=(2, 4, 6, 8)))
+        axes.yaxis.set_minor_formatter(
+            _ParameterLogFormatter(labelOnlyBase=False, minor_thresholds=(1, 1))
+        )
 
 
 class ParameterViewer(QDialog):
@@ -306,7 +329,7 @@ class ParameterViewer(QDialog):
                 axes.yaxis.label.set_color(
                     self._parameter_color(metadata, parameter_group)
                 )
-            axes.set_yscale(self.scales[panel])
+            _set_parameter_scale(axes, self.scales[panel])
             if index + columns >= len(panels):
                 axes.set_xlabel("Q (Å⁻¹)")
             else:
@@ -744,7 +767,7 @@ class ParameterViewer(QDialog):
         self.scales[panel] = scale
         if panel in self.axes:
             axes = self.axes[panel]
-            axes.set_yscale(scale)
+            _set_parameter_scale(axes, scale)
             limits = self._y_limits.get(panel)
             if limits is not None and self._valid_limits(limits, scale):
                 axes.set_ylim(limits)

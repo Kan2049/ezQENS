@@ -14,13 +14,31 @@ from uuid import uuid4
 
 import numpy as np
 from matplotlib.figure import Figure
-from PySide6.QtCore import QRect, QSettings, QSignalBlocker, QSize, Qt, QThread, QTimer
-from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QKeySequence
+from PySide6.QtCore import (
+    QByteArray,
+    QRect,
+    QSettings,
+    QSignalBlocker,
+    QSize,
+    Qt,
+    QThread,
+    QTimer,
+)
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QCloseEvent,
+    QKeySequence,
+    QPainter,
+    QPaintEvent,
+    QResizeEvent,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QFileDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -87,7 +105,12 @@ from ezqens.gui.export_gui import (
     write_exports,
 )
 from ezqens.gui.icons import IconName, apply_disclosure_icon, load_icon
-from ezqens.gui.manual_fit import ManualFitEditor, ManualFitLifecycle
+from ezqens.gui.manual_fit import (
+    ManualFitEditor,
+    ManualFitLifecycle,
+    add_inspector_disclosure,
+    add_inspector_section,
+)
 from ezqens.gui.manual_fit_all_q import (
     FitAllQTransferDialog,
     FitAllQWorker,
@@ -201,6 +224,7 @@ from ezqens.workflow import (
     update_working_draft,
 )
 
+WORKSPACE_PREFERRED_WIDTH = 260
 INSPECTOR_PREFERRED_WIDTH = 420
 INSPECTOR_BASE_MINIMUM_WIDTH = 220
 SUPPORTED_REDUCED_DATA_SUFFIXES = frozenset({".csv", ".dat", ".txt"})
@@ -540,6 +564,74 @@ def inspector_outward_expansion_width(
     return requested_width if right_space >= requested_width else 0
 
 
+class _DatasetTitleLabel(QLabel):
+    """Keep the full Dataset title while drawing it in the header's available space."""
+
+    def display_text(self) -> str:
+        return self.fontMetrics().elidedText(
+            self.text(), Qt.TextElideMode.ElideRight, self.contentsRect().width()
+        )
+
+    def paintEvent(self, _event: QPaintEvent) -> None:  # noqa: N802 - Qt virtual.
+        with QPainter(self) as painter:
+            self.style().drawItemText(
+                painter,
+                self.contentsRect(),
+                self.alignment(),
+                self.palette(),
+                self.isEnabled(),
+                self.display_text(),
+                self.foregroundRole(),
+            )
+
+
+class _InspectorResolutionRow(QWidget):
+    """Keep the replacement action on the heading row as the filename wraps."""
+
+    def __init__(self, title: QLabel, name: QLabel, button: QToolButton) -> None:
+        super().__init__()
+        self._title = title
+        self._name = name
+        self._button = button
+        self._inline = True
+        self._grid = QGridLayout(self)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setHorizontalSpacing(DEFAULT_LAYOUT_TOKENS.row_spacing)
+        self._grid.setVerticalSpacing(DEFAULT_LAYOUT_TOKENS.row_spacing)
+        self._grid.setColumnStretch(1, 1)
+        self._grid.addWidget(title, 0, 0)
+        self._grid.addWidget(name, 0, 1)
+        self._grid.addWidget(button, 0, 2, Qt.AlignmentFlag.AlignRight)
+        name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def set_name(self, text: str) -> None:
+        self._name.setText(text)
+        self._name.setToolTip(text)
+        self._place_name()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt virtual.
+        super().resizeEvent(event)
+        self._place_name()
+
+    def _place_name(self) -> None:
+        needed = (
+            self._title.sizeHint().width()
+            + self._name.fontMetrics().horizontalAdvance(self._name.text())
+            + self._button.sizeHint().width()
+            + 2 * self._grid.horizontalSpacing()
+        )
+        inline = self.width() >= needed
+        if inline == self._inline:
+            return
+        self._inline = inline
+        self._grid.removeWidget(self._name)
+        if inline:
+            self._grid.addWidget(self._name, 0, 1)
+        else:
+            self._grid.addWidget(self._name, 1, 0, 1, 3)
+        self._grid.activate()
+
+
 class MainWindow(QMainWindow):
     """Responsive application shell with workspace, canvas, and inspector."""
 
@@ -623,9 +715,6 @@ class MainWindow(QMainWindow):
         self._manual_inspector_minimum_width = INSPECTOR_BASE_MINIMUM_WIDTH
 
         self.workspace = WorkspaceSidebar()
-        self.workspace.set_resolution_icon_color(
-            tokens_for(self._appearance_controller.current_scheme).accent,
-        )
         self._apply_workspace_state_colors()
         self.dataset_view = ReducedDatasetView()
         self._apply_dataset_view_theme()
@@ -685,7 +774,6 @@ class MainWindow(QMainWindow):
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setStretchFactor(2, 0)
-        self.splitter.setSizes([230, 760, INSPECTOR_PREFERRED_WIDTH])
         self.splitter.splitterMoved.connect(self._remember_inspector_width)
         self.inspector.hide()
 
@@ -791,6 +879,7 @@ class MainWindow(QMainWindow):
         self._apply_layout_defaults()
         self._sync_project_actions()
         self._sync_header_controls()
+        self._restore_window_layout()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt virtual.
         """Cancel active work and close only after its QThread has stopped."""
@@ -820,6 +909,52 @@ class MainWindow(QMainWindow):
         if self.parameter_viewer is not None:
             self.parameter_viewer.close()
         super().closeEvent(event)
+        if event.isAccepted():
+            self._save_window_layout()
+
+    def _restore_window_layout(self) -> None:
+        settings = self._export_settings
+        geometry = settings.value("window/geometry")
+        if isinstance(geometry, QByteArray) and self.restoreGeometry(geometry):
+            screen = self.screen()
+            if screen is not None and not (self.isMaximized() or self.isFullScreen()):
+                available = screen.availableGeometry()
+                handle = self.windowHandle()
+                if handle is not None:
+                    available = available.marginsRemoved(handle.frameMargins())
+                width = min(self.width(), available.width())
+                height = min(self.height(), available.height())
+                x = max(available.left(), min(self.x(), available.right() + 1 - width))
+                y = max(available.top(), min(self.y(), available.bottom() + 1 - height))
+                if self.geometry() != QRect(x, y, width, height):
+                    self.setGeometry(x, y, width, height)
+        self.splitter.setSizes(
+            [
+                WORKSPACE_PREFERRED_WIDTH,
+                self.width() - WORKSPACE_PREFERRED_WIDTH - self.splitter.handleWidth(),
+                0,
+            ]
+        )
+        splitter_state = settings.value("window/splitter")
+        if isinstance(splitter_state, QByteArray):
+            self.splitter.restoreState(splitter_state)
+        inspector_width = settings.value(
+            "window/inspectorWidth", INSPECTOR_PREFERRED_WIDTH, type=int
+        )
+        if (
+            isinstance(inspector_width, int)
+            and inspector_width >= INSPECTOR_BASE_MINIMUM_WIDTH
+        ):
+            self._last_inspector_width = inspector_width
+
+    def _save_window_layout(self) -> None:
+        if not self.isVisible():
+            return
+        self._remember_inspector_width(0, 0)
+        settings = self._export_settings
+        settings.setValue("window/geometry", self.saveGeometry())
+        settings.setValue("window/splitter", self.splitter.saveState())
+        settings.setValue("window/inspectorWidth", self._last_inspector_width)
 
     def set_scientific_figure_visible(self, visible: bool) -> None:
         """Reveal the white Matplotlib surface only for an actual scientific view."""
@@ -844,7 +979,7 @@ class MainWindow(QMainWindow):
         if visible:
             self._inspector_preopen_width = self.width()
             self._inspector_preopen_minimum_width = self.minimumWidth()
-            canvas_width = self.scientific_canvas.width()
+            workspace_width = self.workspace.width()
             desired_width = max(
                 self.inspector.minimumWidth(),
                 self._last_inspector_width,
@@ -854,8 +989,14 @@ class MainWindow(QMainWindow):
             self._enforce_inspector_minimum_width()
             self.splitter.setSizes(
                 [
-                    max(self.workspace.width(), 200),
-                    max(canvas_width, 320),
+                    workspace_width,
+                    max(
+                        self.central_workspace.minimumWidth(),
+                        self.width()
+                        - workspace_width
+                        - desired_width
+                        - 2 * self.splitter.handleWidth(),
+                    ),
                     desired_width,
                 ],
             )
@@ -1076,7 +1217,11 @@ class MainWindow(QMainWindow):
         central_header.setObjectName("centralHeader")
         central_header.setMinimumHeight(38)
 
-        self.project_context_label = QLabel()
+        self.project_context_label = _DatasetTitleLabel()
+        self.project_context_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.project_context_label.setTextFormat(Qt.TextFormat.PlainText)
         self.project_context_label.setObjectName("projectContextLabel")
         self.project_context_label.setVisible(False)
 
@@ -1113,8 +1258,7 @@ class MainWindow(QMainWindow):
         header_layout = QHBoxLayout(central_header)
         header_layout.setContentsMargins(12, 5, 8, 5)
         header_layout.setSpacing(8)
-        header_layout.addWidget(self.project_context_label)
-        header_layout.addStretch(1)
+        header_layout.addWidget(self.project_context_label, 1)
         header_layout.addWidget(self.apply_resolution_button)
         header_layout.addWidget(self.auto_fit_button)
         header_layout.addWidget(self.parameter_viewer_button)
@@ -1233,6 +1377,7 @@ class MainWindow(QMainWindow):
         # Keep task actions on one native control family so their text baselines
         # and compact heights remain consistent across themes.
         self.mask_save_button = QToolButton()
+        self.mask_save_button.setProperty("primary", True)
         self.mask_save_button.setText("Save")
         self.mask_save_button.setToolTip("Save Mask changes")
         self.mask_save_button.clicked.connect(self.save_mask_task)
@@ -1307,6 +1452,7 @@ class MainWindow(QMainWindow):
         self.inspector_dataset_toggle.hide()
         self.inspector_source_title = QLabel("Source")
         self.inspector_source_title.setObjectName("inspectorSourceTitle")
+        self.inspector_source_title.setProperty("inspectorHeading", True)
         self.inspector_source_title.hide()
         self.inspector_source_metadata_label = QLabel()
         self.inspector_source_metadata_label.setObjectName("inspectorSourceMetadata")
@@ -1330,18 +1476,20 @@ class MainWindow(QMainWindow):
         self._inspector_source_details_available = False
         self.inspector_resolution_title = QLabel("Resolution")
         self.inspector_resolution_title.setObjectName("inspectorResolutionTitle")
-        self.inspector_resolution_title.hide()
+        self.inspector_resolution_title.setProperty("inspectorHeading", True)
         self.inspector_resolution_label = QLabel()
         self.inspector_resolution_label.setObjectName("inspectorResolution")
         self.inspector_resolution_label.setProperty("secondary", True)
+        self.inspector_resolution_label.setTextFormat(Qt.TextFormat.PlainText)
         self.inspector_resolution_label.setWordWrap(True)
-        self.inspector_resolution_label.hide()
         self.inspector_resolution_button = QToolButton()
         self.inspector_resolution_button.setObjectName("inspectorResolutionButton")
+        self.inspector_resolution_button.setFixedHeight(
+            DEFAULT_LAYOUT_TOKENS.control_height
+        )
         self.inspector_resolution_button.clicked.connect(
             lambda _checked=False: self.apply_resolution_for_sample(),
         )
-        self.inspector_resolution_button.hide()
         self.manual_fit_editor = ManualFitEditor()
         self.manual_fit_editor.hide()
         self.manual_fit_editor.component_interaction_requested.connect(
@@ -1397,22 +1545,17 @@ class MainWindow(QMainWindow):
         layout.setSizeConstraint(QLayout.SizeConstraint.SetMinAndMaxSize)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(5)
-        layout.addWidget(self.manual_fit_editor)
-        layout.addWidget(self.inspector_resolution_title)
-        layout.addWidget(self.inspector_resolution_label)
-        layout.addWidget(
+        add_inspector_section(layout, self.manual_fit_editor)
+        self._inspector_resolution_row = _InspectorResolutionRow(
+            self.inspector_resolution_title,
+            self.inspector_resolution_label,
             self.inspector_resolution_button,
-            alignment=Qt.AlignmentFlag.AlignLeft,
         )
-        layout.addWidget(
-            self.inspector_dataset_toggle,
-            alignment=Qt.AlignmentFlag.AlignLeft,
-        )
+        self._inspector_resolution_row.hide()
+        layout.addWidget(self._inspector_resolution_row)
+        add_inspector_disclosure(layout, self.inspector_dataset_toggle)
         layout.addWidget(self.inspector_context_label)
-        layout.addWidget(
-            self.inspector_source_toggle,
-            alignment=Qt.AlignmentFlag.AlignLeft,
-        )
+        add_inspector_disclosure(layout, self.inspector_source_toggle)
         layout.addWidget(self.inspector_source_title)
         layout.addWidget(self.inspector_source_metadata_label)
         layout.addStretch(1)
@@ -3069,7 +3212,7 @@ class MainWindow(QMainWindow):
                 group_index,
             )
         except WorkflowError as error:
-            self._show_workflow_error("Fit to all Q", error)
+            self._show_workflow_error("Fit to All Q", error)
             return
         spectrum = dataset.spectra[group_index]
 
@@ -3085,9 +3228,9 @@ class MainWindow(QMainWindow):
                     fit_excluded_groups=fit_excluded_groups,
                 )
             except WorkflowError as error:
-                self._show_workflow_error("Fit to all Q", error)
+                self._show_workflow_error("Fit to All Q", error)
             except ValueError as error:
-                show_message_dialog(dialog, "Fit to all Q", str(error))
+                show_message_dialog(dialog, "Fit to All Q", str(error))
             return None
 
         dialog = FitAllQTransferDialog(
@@ -3287,7 +3430,7 @@ class MainWindow(QMainWindow):
         current = context is not None and self._fit_all_q_context_is_current(context)
         self._finish_fit_all_q_run(generation)
         if current and not self._fit_all_q_close_pending:
-            show_message_dialog(self, "Fit to all Q", str(error))
+            show_message_dialog(self, "Fit to All Q", str(error))
 
     def _finish_fit_all_q_run(self, generation: int) -> None:
         """Restore the anchor and discard only this run's presentation state."""
@@ -4990,6 +5133,7 @@ class MainWindow(QMainWindow):
         self._set_mask_tool("boundary", True)
         self._set_mask_operation("exclude", True)
         self.mask_task_bar.show()
+        self.manual_fit_editor.set_run_primary(False)
         self._sync_mask_controls()
         self._sync_export_actions()
 
@@ -5087,6 +5231,7 @@ class MainWindow(QMainWindow):
         self._mask_draft = None
         self._mask_draft_owner = None
         self.mask_task_bar.hide()
+        self.manual_fit_editor.set_run_primary(True)
         self._sync_mask_controls()
         self._refresh_manual_result_actions()
         self._sync_export_actions()
@@ -5557,6 +5702,7 @@ class MainWindow(QMainWindow):
             self.project_context_label.hide()
             return
         self.project_context_label.setText(text)
+        self.project_context_label.setToolTip(text)
         self.project_context_label.setVisible(True)
 
     def _refresh_inspector_context(self, _group_index: int | None = None) -> None:
@@ -5565,9 +5711,7 @@ class MainWindow(QMainWindow):
             self._inspector_source_details_available = False
             self.inspector_source_title.hide()
             self.inspector_source_metadata_label.hide()
-            self.inspector_resolution_title.hide()
-            self.inspector_resolution_label.hide()
-            self.inspector_resolution_button.hide()
+            self._inspector_resolution_row.hide()
             self._sync_inspector_context_visibility()
             return
         role = (
@@ -5626,9 +5770,7 @@ class MainWindow(QMainWindow):
             self.inspector_source_title.hide()
             self.inspector_source_metadata_label.hide()
         if self._open_dataset.dataset.role is not SpectrumRole.SAMPLE:
-            self.inspector_resolution_title.hide()
-            self.inspector_resolution_label.hide()
-            self.inspector_resolution_button.hide()
+            self._inspector_resolution_row.hide()
             self._sync_inspector_context_visibility()
             return
         workflow = self._workflow_project_for(self._open_project)
@@ -5641,23 +5783,33 @@ class MainWindow(QMainWindow):
             ),
             None,
         )
-        self.inspector_resolution_title.show()
-        self.inspector_resolution_label.show()
-        self.inspector_resolution_button.show()
+        self._inspector_resolution_row.show()
         self.inspector_resolution_button.setEnabled(
             not self._fit_all_q_mutation_blocked()
         )
         if association is None:
-            self.inspector_resolution_label.setText("No Resolution applied")
             self.inspector_resolution_button.setText("Apply Resolution…")
+            self._inspector_resolution_row.set_name("No Resolution applied")
         else:
-            self.inspector_resolution_label.setText(
-                self._dataset_name_for_workflow_id(
-                    self._open_project,
-                    association.resolution_id,
-                ),
-            )
             self.inspector_resolution_button.setText("Replace Resolution…")
+            resolution = next(
+                (
+                    item
+                    for item in self._open_project.datasets
+                    if item.workflow_dataset_id == association.resolution_id
+                ),
+                None,
+            )
+            filename = "Resolution"
+            if resolution is not None:
+                metadata = resolution.dataset.source_metadata
+                filename = (
+                    resolution.source_path.name
+                    if resolution.source_path is not None
+                    else (metadata.source_filename if metadata is not None else None)
+                    or resolution.name
+                )
+            self._inspector_resolution_row.set_name(filename)
         self._sync_inspector_context_visibility()
 
     def _displayed_figure(self, role: str) -> _FigureView | None:
@@ -6080,9 +6232,6 @@ class MainWindow(QMainWindow):
         self._apply_workspace_state_colors()
         self._apply_dataset_view_theme()
         self._apply_control_icons()
-        self.workspace.set_resolution_icon_color(
-            tokens_for(self._appearance_controller.current_scheme).accent,
-        )
         self._sync_inspector_controls(self.toggle_inspector_action.isChecked())
 
     def _apply_layout_defaults(self) -> None:
@@ -6141,14 +6290,14 @@ class MainWindow(QMainWindow):
         )
         self.workspace.set_tree_state_colors(
             active_background=tokens.surface_selected,
-            selection_background=tokens.surface_hover,
+            selection_background=tokens.workspace_selection,
+            edited_color=tokens.text_secondary,
         )
         self.workspace.set_dataset_state_colors(
             required=indicators.error,
             ready=indicators.warning,
             partially_fit=indicators.accent,
             fully_fit=indicators.success,
-            complete=tokens.text_secondary,
         )
 
     def _apply_dataset_view_theme(self) -> None:

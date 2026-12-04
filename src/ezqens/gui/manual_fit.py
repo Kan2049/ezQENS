@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import cast
 
-from PySide6.QtCore import QEvent, QLocale, QPoint, QSize, Qt, Signal
-from PySide6.QtGui import QDoubleValidator, QFocusEvent, QValidator
+from PySide6.QtCore import QEvent, QLocale, QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QDoubleValidator, QFocusEvent, QResizeEvent, QValidator
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QToolButton,
     QVBoxLayout,
     QWidget,
+    QWidgetItem,
 )
 
 from ezqens.batch import MultiQFitOutcome
@@ -41,6 +42,7 @@ from ezqens.gui.display_format import format_number, format_unit
 from ezqens.gui.icons import IconName, apply_disclosure_icon, load_icon
 from ezqens.gui.result_presentation import outcome_diagnostic_text
 from ezqens.gui.scientific_canvas import SCIENTIFIC_LORENTZIAN_COLORS
+from ezqens.gui.theme import DEFAULT_LAYOUT_TOKENS
 from ezqens.workflow import (
     ManualComponentKind,
     ManualModelState,
@@ -49,6 +51,56 @@ from ezqens.workflow import (
     WorkflowDiagnostic,
     WorkflowDiagnosticCode,
 )
+
+
+class _DisclosureInsetItem(QWidgetItem):
+    """Reserve room for the hover pill to the left of the text alignment."""
+
+    def setGeometry(self, rect: QRect) -> None:  # noqa: N802 - Qt virtual.
+        inset = DEFAULT_LAYOUT_TOKENS.inspector_disclosure_inset
+        inset_rect = (
+            rect.translated(-inset, 0)
+            if self.alignment()
+            else rect.adjusted(-inset, 0, 0, 0)
+        )
+        super().setGeometry(inset_rect)
+
+
+def add_inspector_disclosure(
+    layout: QVBoxLayout, button: QToolButton, *, bold: bool = True
+) -> None:
+    button.setProperty("inspectorDisclosure", "text")
+    button.setProperty("inspectorHeading", bold)
+    add_inspector_section(layout, button, align_left=True)
+
+
+def add_inspector_section(
+    layout: QVBoxLayout, widget: QWidget, *, align_left: bool = False
+) -> None:
+    """Extend disclosure backgrounds without moving the content's left edge."""
+
+    widget.setParent(layout.parentWidget())
+    item = _DisclosureInsetItem(widget)
+    if align_left:
+        item.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignAbsolute)
+    layout.addItem(item)
+
+
+class _ComponentActionSlot(QWidget):
+    """Split the former Add slot into two symmetric hit targets."""
+
+    def __init__(self, add: QToolButton, remove: QToolButton) -> None:
+        super().__init__()
+        self._row = QHBoxLayout(self)
+        self._row.setContentsMargins(0, 0, 0, 0)
+        for button in (add, remove):
+            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            self._row.addWidget(button, 1)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt virtual.
+        super().resizeEvent(event)
+        gap = DEFAULT_LAYOUT_TOKENS.toolbar_spacing
+        self._row.setSpacing(gap + (event.size().width() - gap) % 2)
 
 
 @dataclass(frozen=True)
@@ -240,25 +292,24 @@ class ManualFitEditor(QFrame):
             "violet": "#8d819d",
         }
 
-        self.title = QLabel("Fitting Parameters")
-        self.title.setObjectName("manualFitTitle")
-        self.model_label = QLabel("Model    N/A")
+        self.model_label = QLabel("N/A")
         self.model_label.setObjectName("manualModelSummary")
-        self.add_button = QToolButton()
+        self.add_button = self._component_icon_button(
+            IconName.PROJECT, "Add a fitting function"
+        )
         self.add_button.setObjectName("manualModelAddButton")
-        self.add_button.setText("+")
-        self.add_button.setToolTip("Add a fitting function")
-        self.add_button.setToolButtonStyle(
-            Qt.ToolButtonStyle.ToolButtonTextBesideIcon,
-        )
-        self.add_button.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        apply_disclosure_icon(
-            self.add_button,
-            expanded=True,
-            color=self._icon_colors["neutral"],
-        )
         self.add_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.add_button.setMenu(self._component_menu())
+        self.remove_button = self._component_icon_button(
+            IconName.REMOVE, "Remove a fitting function"
+        )
+        self.remove_button.setObjectName("manualModelRemoveButton")
+        self.remove_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        remove_menu = QMenu(self.remove_button)
+        remove_menu.aboutToShow.connect(self._populate_removal_menu)
+        self.remove_button.setMenu(remove_menu)
+        self.remove_button.setEnabled(False)
+        self.remove_button.setToolTip("No fitting functions to remove")
         self.clear_model_button = QToolButton()
         self.clear_model_button.setObjectName("manualModelClearButton")
         self.clear_model_button.setText("Clear")
@@ -267,15 +318,15 @@ class ManualFitEditor(QFrame):
         self.clear_model_button.clicked.connect(self.clear_model_requested)
         self.status_label = QLabel()
         self.status_label.setObjectName("manualFitReadiness")
-        self.status_label.setProperty("secondary", True)
         self.status_label.setWordWrap(True)
         self.run_button = QToolButton()
         self.run_button.setObjectName("manualRunFitButton")
+        self.run_button.setProperty("primary", True)
         self.run_button.setText("Run Fit")
         self.run_button.clicked.connect(self.run_requested)
         self.fit_all_q_button = QToolButton()
         self.fit_all_q_button.setObjectName("manualFitAllQButton")
-        self.fit_all_q_button.setText("Fit to all Q")
+        self.fit_all_q_button.setText("Fit to All Q…")
         self.fit_all_q_button.setEnabled(False)
         self.fit_all_q_button.setToolTip(
             "Requires a successful Current Single-Q Result for this Group"
@@ -286,9 +337,8 @@ class ManualFitEditor(QFrame):
         self.cancel_fit_all_q_button.setText("Cancel")
         self.cancel_fit_all_q_button.clicked.connect(self.cancel_fit_all_q_requested)
         self.cancel_fit_all_q_button.hide()
-        self.result_state_label = QLabel("No Current Result")
+        self.result_state_label = QLabel("No result")
         self.result_state_label.setObjectName("manualCurrentResultState")
-        self.result_state_label.setProperty("secondary", True)
         self.save_result_button = QToolButton()
         self.save_result_button.setObjectName("manualSaveResultButton")
         self.save_result_button.setText("Save")
@@ -325,8 +375,9 @@ class ManualFitEditor(QFrame):
         self.apply_resolution_button.hide()
         self.result_section = QFrame(self)
         self.result_section.setObjectName("manualFitResultSection")
+        inset = DEFAULT_LAYOUT_TOKENS.inspector_disclosure_inset
         result_layout = QVBoxLayout(self.result_section)
-        result_layout.setContentsMargins(0, 7, 0, 0)
+        result_layout.setContentsMargins(inset, 7, 0, 0)
         result_layout.setSpacing(4)
         self.result_toggle_button = QToolButton(self.result_section)
         self.result_toggle_button.setObjectName("manualFitResultToggle")
@@ -351,7 +402,7 @@ class ManualFitEditor(QFrame):
         self.result_outcome_message_label.hide()
         self.result_content = QWidget(self.result_section)
         result_content_layout = QVBoxLayout(self.result_content)
-        result_content_layout.setContentsMargins(0, 0, 0, 0)
+        result_content_layout.setContentsMargins(inset, 0, 0, 0)
         result_content_layout.setSpacing(4)
         self.result_summary_label = QLabel()
         self.result_summary_label.setObjectName("manualFitResultSummary")
@@ -413,21 +464,22 @@ class ManualFitEditor(QFrame):
         result_content_layout.addWidget(self.result_statistics_widget)
         result_content_layout.addWidget(self.result_parameters)
         result_content_layout.addWidget(self.result_important_label)
-        result_content_layout.addWidget(
-            self.result_diagnostics_button,
-            alignment=Qt.AlignmentFlag.AlignLeft,
+        add_inspector_disclosure(
+            result_content_layout, self.result_diagnostics_button, bold=False
         )
         result_content_layout.addWidget(self.result_diagnostics_label)
-        result_layout.addWidget(
-            self.result_toggle_button,
-            alignment=Qt.AlignmentFlag.AlignLeft,
-        )
+        add_inspector_disclosure(result_layout, self.result_toggle_button)
         result_layout.addWidget(self.result_outcome_message_label)
-        result_layout.addWidget(self.result_content)
+        add_inspector_section(result_layout, self.result_content)
         self.result_content.hide()
         self.result_section.hide()
         self.collapse_button = QToolButton()
         self.collapse_button.setObjectName("manualFitCollapseButton")
+        self.collapse_button.setText("Fitting Parameters")
+        self.collapse_button.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+        )
+        self.collapse_button.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.collapse_button.setCheckable(True)
         self.collapse_button.setChecked(True)
         self.collapse_button.setToolTip("Collapse Fitting Parameters")
@@ -438,28 +490,44 @@ class ManualFitEditor(QFrame):
         )
         self.collapse_button.toggled.connect(self._set_manual_fit_expanded)
 
-        header = QHBoxLayout()
-        header.setContentsMargins(0, 0, 0, 0)
-        header.addWidget(self.title)
-        header.addStretch(1)
-        header.addWidget(self.collapse_button)
-        composition = QHBoxLayout()
-        composition.setContentsMargins(0, 0, 0, 0)
-        composition.addWidget(self.model_label)
-        composition.addStretch(1)
-        composition.addWidget(self.add_button)
-        composition.addWidget(self.clear_model_button)
-        status = QHBoxLayout()
-        status.setContentsMargins(0, 0, 0, 0)
-        status.addWidget(self.status_label, 1)
-        status.addWidget(self.run_button)
-        status.addWidget(self.fit_all_q_button)
-        status.addWidget(self.cancel_fit_all_q_button)
-        result_actions = QHBoxLayout()
-        result_actions.setContentsMargins(0, 0, 0, 0)
-        result_actions.addWidget(self.result_state_label, 1)
-        result_actions.addWidget(self.save_result_button)
-        result_actions.addWidget(self.save_result_as_button)
+        component_buttons = _ComponentActionSlot(self.add_button, self.remove_button)
+        for icon_button in (self.add_button, self.remove_button):
+            icon_button.setFixedHeight(DEFAULT_LAYOUT_TOKENS.inspector_action_height)
+        actions = QGridLayout()
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setColumnStretch(1, 1)
+        for row, (name, value, left, right) in enumerate(
+            (
+                ("Model", self.model_label, component_buttons, self.clear_model_button),
+                ("Fit", self.status_label, self.run_button, self.fit_all_q_button),
+                (
+                    "Result",
+                    self.result_state_label,
+                    self.save_result_button,
+                    self.save_result_as_button,
+                ),
+            )
+        ):
+            row_label = QLabel(name)
+            row_label.setProperty("secondary", True)
+            row_label.setProperty("manualHeaderStatus", True)
+            value.setProperty("manualHeaderStatus", True)
+            actions.addWidget(row_label, row, 0)
+            actions.addWidget(value, row, 1)
+            for column, button in ((2, left), (3, right)):
+                button.setFixedHeight(DEFAULT_LAYOUT_TOKENS.inspector_action_height)
+                policy = button.sizePolicy()
+                policy.setHorizontalPolicy(QSizePolicy.Policy.Minimum)
+                policy.setRetainSizeWhenHidden(button is self.fit_all_q_button)
+                button.setSizePolicy(policy)
+                actions.addWidget(button, row, column)
+        self.cancel_fit_all_q_button.setSizePolicy(
+            QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+        )
+        self.cancel_fit_all_q_button.setFixedHeight(
+            DEFAULT_LAYOUT_TOKENS.inspector_action_height
+        )
+        actions.addWidget(self.cancel_fit_all_q_button, 1, 3)
 
         self.sections = QWidget(self)
         self._sections_layout = QVBoxLayout(self.sections)
@@ -468,28 +536,23 @@ class ManualFitEditor(QFrame):
         self.body = QWidget(self)
         self.body.setObjectName("manualFitBody")
         body_layout = QVBoxLayout(self.body)
-        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setContentsMargins(inset, 0, 0, 0)
         body_layout.setSpacing(6)
-        body_layout.addLayout(composition)
-        body_layout.addLayout(status)
-        body_layout.addLayout(result_actions)
+        body_layout.addLayout(actions)
         body_layout.addWidget(
             self.apply_resolution_button,
             alignment=Qt.AlignmentFlag.AlignLeft,
         )
         body_layout.addWidget(self.sections)
-        body_layout.addWidget(self.result_section)
-        body_layout.addWidget(
-            self.diagnostics_button,
-            alignment=Qt.AlignmentFlag.AlignLeft,
-        )
+        add_inspector_section(body_layout, self.result_section)
+        add_inspector_disclosure(body_layout, self.diagnostics_button)
         body_layout.addWidget(self.diagnostics_label)
         body_layout.addStretch(1)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 10, 0, 0)
+        layout.setContentsMargins(inset, 10, 0, 0)
         layout.setSpacing(6)
-        layout.addLayout(header)
-        layout.addWidget(self.body)
+        add_inspector_disclosure(layout, self.collapse_button)
+        add_inspector_section(layout, self.body)
 
     @property
     def parameter_controls(self) -> dict[ParameterReference, _ParameterControls]:
@@ -548,12 +611,15 @@ class ManualFitEditor(QFrame):
             "violet": violet,
         }
         for button in self.findChildren(QToolButton):
-            if button.property("compactDisclosure"):
+            if button.property("disclosureExpanded") is not None:
                 apply_disclosure_icon(
                     button,
                     expanded=bool(button.property("disclosureExpanded")),
                     color=neutral,
                 )
+            component_icon = button.property("componentIcon")
+            if isinstance(component_icon, str):
+                button.setIcon(load_icon(IconName(component_icon), neutral))
         if self._model is None:
             return
         for reference, controls in self._controls.items():
@@ -600,7 +666,7 @@ class ManualFitEditor(QFrame):
         self._current_readiness = readiness
         self._controls = {}
         self._clear_sections()
-        self.model_label.setText(f"Model    {self._composition_summary(model)}")
+        self.model_label.setText(self._composition_summary(model))
         self.clear_model_button.setEnabled(model is not None)
         # Editable readiness/lifecycle does not replace immutable Result truth.
         rendered_fit = fit_result
@@ -608,7 +674,6 @@ class ManualFitEditor(QFrame):
             readiness,
             lifecycle,
             execution_diagnostics,
-            branch_result=result_outcome is not None,
         )
         self._render_fit_result(
             rendered_fit,
@@ -635,9 +700,27 @@ class ManualFitEditor(QFrame):
         self._context_locked = locked
         self._apply_context_lock()
 
+    def set_run_primary(self, primary: bool) -> None:
+        """Give the active task the primary action when Mask is open."""
+
+        button = self.run_button
+        button.setProperty("primary", primary)
+        style = button.style()
+        style.unpolish(button)
+        style.polish(button)
+        button.updateGeometry()
+        button.update()
+
     def _apply_context_lock(self) -> None:
         editable = not self._context_locked
         self.add_button.setEnabled(editable)
+        removable = bool(self._removable_components())
+        self.remove_button.setEnabled(editable and removable)
+        self.remove_button.setToolTip(
+            "Remove a fitting function"
+            if removable
+            else "No fitting functions to remove"
+        )
         self.clear_model_button.setEnabled(editable and self._model is not None)
         self.apply_resolution_button.setEnabled(editable)
         self.sections.setEnabled(editable)
@@ -656,7 +739,7 @@ class ManualFitEditor(QFrame):
         """Render application lifecycle state without deriving Result semantics."""
 
         if not has_current_result:
-            state = "No Current Result"
+            state = "No result"
         elif not associated:
             state = "Unsaved"
         elif modified:
@@ -685,6 +768,37 @@ class ManualFitEditor(QFrame):
             action = menu.addAction(text)
             action.triggered.connect(self._component_emitter(kind))
         return menu
+
+    def _component_icon_button(self, icon: IconName, label: str) -> QToolButton:
+        button = QToolButton()
+        button.setProperty("componentIcon", icon.value)
+        button.setProperty("compactDisclosure", True)
+        button.setIcon(load_icon(icon, self._icon_colors["neutral"]))
+        size = DEFAULT_LAYOUT_TOKENS.control_icon_size
+        button.setIconSize(QSize(size, size))
+        button.setToolTip(label)
+        button.setAccessibleName(label)
+        return button
+
+    def _removable_components(self) -> list[tuple[str, ComponentIdentity]]:
+        components: list[tuple[str, ComponentIdentity]] = []
+        if self._has_component(ELASTIC_COMPONENT):
+            components.append(("Elastic", ELASTIC_COMPONENT))
+        components.extend(
+            (f"L{self._series_slots[identity] + 1}", identity)
+            for identity in self._lorentzian_identities()
+        )
+        if self._has_component(BACKGROUND_COMPONENT):
+            components.append(("Background", BACKGROUND_COMPONENT))
+        return components
+
+    def _populate_removal_menu(self) -> None:
+        menu = self.remove_button.menu()
+        assert menu is not None
+        menu.clear()
+        for label, identity in self._removable_components():
+            action = menu.addAction(f"Remove {label}")
+            action.triggered.connect(self._component_removal_emitter(identity))
 
     def _component_emitter(self, kind: ManualComponentKind) -> Callable[..., None]:
         return lambda _checked=False: self.component_interaction_requested.emit(kind)
@@ -730,8 +844,6 @@ class ManualFitEditor(QFrame):
         readiness: ManualWorkflowReadiness,
         lifecycle: ManualFitLifecycle,
         execution_diagnostics: tuple[WorkflowDiagnostic, ...],
-        *,
-        branch_result: bool,
     ) -> None:
         scientific_diagnostics = (
             ()
@@ -741,40 +853,33 @@ class ManualFitEditor(QFrame):
         blocker_count = sum(
             item.severity.value == "error" for item in readiness.workflow_diagnostics
         ) + sum(item.severity.value == "error" for item in scientific_diagnostics)
-        if lifecycle is ManualFitLifecycle.FITTING:
-            status = "Fitting"
+        resolution_missing = any(
+            item.code is WorkflowDiagnosticCode.NO_APPLIED_RESOLUTION
+            for item in readiness.workflow_diagnostics
+        )
+        if resolution_missing:
+            status = "Blocked · Resolution required"
+        elif lifecycle is ManualFitLifecycle.FITTING:
+            status = "Fitting…"
         elif not readiness.runnable:
-            suffix = "blocker" if blocker_count == 1 else "blockers"
+            suffix = "issue" if blocker_count == 1 else "issues"
             status = f"Blocked · {blocker_count} {suffix}"
         elif lifecycle is ManualFitLifecycle.CURRENT:
-            status = "Fit current"
+            status = "Fitted"
         elif lifecycle is ManualFitLifecycle.NEEDS_FIT:
-            status = "Needs fit"
+            status = "Refit needed"
         else:
-            status = "Ready · Not yet fit"
-        if branch_result:
-            status = f"Manual setup · {status}"
+            status = "Not fitted"
         self.status_label.setText(status)
         messages = [item.message for item in readiness.workflow_diagnostics]
         messages.extend(item.message for item in scientific_diagnostics)
         messages.extend(item.message for item in execution_diagnostics)
-        if branch_result:
-            messages = [f"Manual setup: {message}" for message in messages]
         self.status_label.setToolTip("\n".join(messages))
         self.diagnostics_label.setText("\n".join(messages) or "No diagnostics")
         fitting = lifecycle is ManualFitLifecycle.FITTING
         self.run_button.setText("Fitting…" if fitting else "Run Fit")
         self.run_button.setEnabled(readiness.runnable and not fitting)
-        resolution_missing = any(
-            item.code is WorkflowDiagnosticCode.NO_APPLIED_RESOLUTION
-            for item in readiness.workflow_diagnostics
-        )
         self.apply_resolution_button.setVisible(resolution_missing)
-        if resolution_missing:
-            self.status_label.setText(
-                ("Manual setup · " if branch_result else "")
-                + "Blocked · Resolution required for preview and fitting"
-            )
 
     def _render_fit_result(
         self,
@@ -1031,20 +1136,20 @@ class ManualFitEditor(QFrame):
         header_layout.addWidget(header_label)
         header_layout.addStretch(1)
         present = self._has_component(identity)
+        section_name = title.replace("δ", "Elastic")
         if not present:
-            add = QToolButton()
-            add.setObjectName(f"add{title.replace('δ', 'Elastic')}Button")
-            add.setText("+")
-            add.setToolTip(f"Add {title}")
-            add.clicked.connect(
+            action_button = self._component_icon_button(
+                IconName.PROJECT, f"Add {title}"
+            )
+            action_button.setObjectName(f"add{section_name}Button")
+            action_button.clicked.connect(
                 self._component_emitter(self._kind_for_section(identity)),
             )
-            header_layout.addWidget(add)
         else:
             if self._model is None:
                 raise RuntimeError("present component requires a fitting model")
-            remove = self._remove_button(identity, f"Remove {title}")
-            header_layout.addWidget(remove)
+            action_button = self._remove_button(identity, f"Remove {title}")
+            action_button.setObjectName(f"remove{section_name}Button")
             present_references = set(self._model.parameter_references())
             visible_families = tuple(
                 family
@@ -1055,6 +1160,10 @@ class ManualFitEditor(QFrame):
                 reference = self._reference(identity, family)
                 layout.addWidget(self._parameter_header(reference), 1, column)
                 layout.addWidget(self._parameter_cell(reference), 2, column)
+        field_height = DEFAULT_LAYOUT_TOKENS.parameter_field_height
+        action_button.setProperty("componentSlot", True)
+        action_button.setFixedSize(field_height, field_height)
+        header_layout.addWidget(action_button)
         layout.addWidget(header, 0, 0, 1, 4)
         layout.setColumnMinimumWidth(0, 32)
         for column in range(1, 4):
@@ -1077,10 +1186,13 @@ class ManualFitEditor(QFrame):
         title.setObjectName("manualFunctionTitle")
         header_layout.addWidget(title)
         header_layout.addStretch(1)
-        self.lorentzian_add_button = QToolButton()
+        self.lorentzian_add_button = self._component_icon_button(
+            IconName.PROJECT, "Add Lorentzian"
+        )
         self.lorentzian_add_button.setObjectName("addLorentzianButton")
-        self.lorentzian_add_button.setText("+")
-        self.lorentzian_add_button.setToolTip("Add Lorentzian")
+        field_height = DEFAULT_LAYOUT_TOKENS.parameter_field_height
+        self.lorentzian_add_button.setProperty("componentSlot", True)
+        self.lorentzian_add_button.setFixedSize(field_height, field_height)
         self.lorentzian_add_button.clicked.connect(
             self._component_emitter(ManualComponentKind.LORENTZIAN),
         )
@@ -1126,14 +1238,7 @@ class ManualFitEditor(QFrame):
         return ManualComponentKind.LORENTZIAN
 
     def _remove_button(self, identity: ComponentIdentity, text: str) -> QToolButton:
-        button = QToolButton()
-        button.setFixedWidth(24)
-        button.setToolTip(text)
-        apply_disclosure_icon(
-            button,
-            expanded=True,
-            color=self._icon_colors["neutral"],
-        )
+        button = self._component_icon_button(IconName.REMOVE, text)
         menu = QMenu(button)
         action = menu.addAction(text)
         action.triggered.connect(self._component_removal_emitter(identity))
@@ -1205,21 +1310,18 @@ class ManualFitEditor(QFrame):
         first.setSpacing(1)
         current = _numeric_edit(intent.current_value)
         current.setAccessibleName(f"{metadata.display_label} Current Value")
-        fixed = QToolButton()
+        fixed = self._parameter_toggle()
         fixed.setIcon(load_icon(IconName.LOCK, self._icon_colors["neutral"]))
-        fixed.setCheckable(True)
         fixed.setChecked(not intent.free)
         fixed.setProperty("fixedControl", True)
         fixed.setToolTip("Fixed" if not intent.free else "Free")
-        fixed.setFixedWidth(20)
         chain: QToolButton | None = None
         if reference.family not in {
             ParameterFamily.OFFSET,
             ParameterFamily.SLOPE,
         }:
-            chain = QToolButton()
+            chain = self._parameter_toggle()
             tie_color = "neutral"
-            chain.setCheckable(True)
             chain.setProperty("chainControl", True)
             group_id = _shared_group_id(self._model, reference)
             if group_id is not None:
@@ -1230,7 +1332,6 @@ class ManualFitEditor(QFrame):
             chain.setToolTip(
                 "Leave tie group" if group_id is not None else "Join Chain 1"
             )
-            chain.setFixedWidth(20)
             chain.clicked.connect(
                 lambda _checked=False, value=reference: self.chain_requested.emit(
                     value
@@ -1249,10 +1350,9 @@ class ManualFitEditor(QFrame):
         second.setSpacing(1)
         lower = _numeric_edit(intent.user_lower_limit, optional=True)
         upper = _numeric_edit(intent.user_upper_limit, optional=True)
-        bounds_enabled = QToolButton()
+        bounds_enabled = self._parameter_toggle()
         bounds_enabled.setObjectName("manualBoundsEnabledButton")
         bounds_enabled.setProperty("boundsControl", True)
-        bounds_enabled.setCheckable(True)
         bounds_enabled.setChecked(intent.user_bounds_enabled)
         bounds_enabled.setText("✓" if intent.user_bounds_enabled else "×")
         bounds_enabled.setToolTip(
@@ -1260,7 +1360,6 @@ class ManualFitEditor(QFrame):
             if intent.user_bounds_enabled
             else "User bounds disabled"
         )
-        bounds_enabled.setFixedWidth(20)
         lower.setAccessibleName(f"{metadata.display_label} Lower bound")
         upper.setAccessibleName(f"{metadata.display_label} Upper bound")
         lower.setProperty("boundsEnabled", intent.user_bounds_enabled)
@@ -1318,6 +1417,15 @@ class ManualFitEditor(QFrame):
             lambda _checked=False, value=reference: self._emit_parameter_edit(value),
         )
         return cell
+
+    @staticmethod
+    def _parameter_toggle() -> QToolButton:
+        button = QToolButton()
+        button.setCheckable(True)
+        button.setProperty("parameterToggle", True)
+        size = DEFAULT_LAYOUT_TOKENS.parameter_field_height
+        button.setFixedSize(size, size)
+        return button
 
     def _commit_parameter_text_edit(
         self,

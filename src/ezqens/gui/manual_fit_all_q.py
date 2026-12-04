@@ -157,7 +157,7 @@ class FitAllQTransferDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("fitToAllQDialog")
-        self.setWindowTitle("Fit to all Q")
+        self.setWindowTitle("Fit to All Q")
         self.setModal(True)
         self.model = model
         self.metadata = {item.reference: item for item in metadata}
@@ -183,7 +183,7 @@ class FitAllQTransferDialog(QDialog):
         heading = QLabel("Transfer constraints")
         heading.setObjectName("fitAllQTransferTitle")
         explanation = QLabel(
-            "Fit to all Q uses the anchor model and sequential fitted starts; "
+            "Fit to All Q uses the anchor model and sequential fitted starts; "
             "checked settings replace matching target settings, and unchecked "
             "settings keep the target's own settings where possible."
         )
@@ -314,7 +314,7 @@ class FitAllQTransferDialog(QDialog):
             parent=self,
         )
         self.execute_button = buttons.addButton(
-            "Fit to all Q",
+            "Fit to All Q",
             QDialogButtonBox.ButtonRole.AcceptRole,
         )
         self.execute_button.setDefault(True)
@@ -562,7 +562,7 @@ class _TransferConflictDialog(QDialog):
         if cancel is not None:
             cancel.setAutoDefault(False)
         execute = buttons.addButton(
-            "Fit to all Q", QDialogButtonBox.ButtonRole.AcceptRole
+            "Fit to All Q", QDialogButtonBox.ButtonRole.AcceptRole
         )
         execute.setDefault(True)
         buttons.accepted.connect(self.accept)

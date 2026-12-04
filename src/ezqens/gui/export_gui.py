@@ -164,6 +164,8 @@ class ExportDialog(QDialog):
                     else "Untitled *",
                     f"{fitted}/{counted} Q",
                 )
+                if isinstance(item, SavedFitResult) and item.best:
+                    child.setToolTip(0, "Best")
                 if isinstance(item, ResultWorkingCopy):
                     font = child.font(0)
                     font.setItalic(True)

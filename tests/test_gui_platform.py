@@ -357,7 +357,14 @@ def test_selected_workspace_sample_retains_its_disclosure(case: Case) -> None:
         for x in range(selected.width())
         for y in range(selected.height())
     )
-    assert without_selection == selected
+
+    background = selected.pixelColor(1, selected.height() // 2).lightness()
+    assert any(
+        without_selection.pixelColor(x, y).alpha() > 130
+        and abs(selected.pixelColor(x, y).lightness() - background) > 60
+        for x in range(selected.width())
+        for y in range(2, selected.height() - 2)
+    )
     QTest.mouseClick(
         tree.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(x, row.center().y())
     )

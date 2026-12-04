@@ -679,7 +679,7 @@ The frozen milestone provides:
 * validated position swaps that change Lorentzian series membership without
   refitting;
 * GUI comparison of selected AutoFit branches and derived QENS outputs;
-* Manual Fit to all Q from a retained successful Current Single-Q anchor,
+* Manual Fit to All Q from a retained successful Current Single-Q anchor,
   selectively transferring Bounds, Fixed state, and center-Tie topology without
   silently refitting that anchor;
 * terminal per-Q progress and target-start observation seams for Multi-Q runs;

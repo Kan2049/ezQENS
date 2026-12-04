@@ -8,6 +8,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from itertools import count
 from typing import TYPE_CHECKING
 
 import pytest
@@ -201,3 +202,25 @@ def pytest_terminal_summary(
         terminalreporter.section("Qt widget cleanup")
         for record in records:
             terminalreporter.write_line(record)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def isolate_default_window_settings(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[None]:
+    """Give each test window its own default settings store."""
+    from PySide6.QtCore import QSettings
+
+    from ezqens.gui import main_window
+
+    directory = tmp_path_factory.mktemp("window-settings")
+    sequence = count()
+
+    def settings(_organization: str, _application: str) -> QSettings:
+        return QSettings(
+            str(directory / f"{next(sequence)}.ini"), QSettings.Format.IniFormat
+        )
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(main_window, "QSettings", settings)
+        yield

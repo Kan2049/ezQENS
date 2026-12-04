@@ -3535,7 +3535,7 @@ def test_all_nonpositive_data_keeps_log_with_an_empty_display_state(
     window.close()
 
 
-def test_metadata_complete_resolution_uses_neutral_not_sample_fit_coverage() -> None:
+def test_metadata_complete_resolution_uses_complete_state() -> None:
     complete = _dataset(
         q_bins=QBins.from_q_values([0.42, 0.58]),
         units=("meV", "counts"),

@@ -67,13 +67,22 @@ class LayoutTokens:
     """Small set of static production dimensions for application chrome."""
 
     control_height: int = 28
+    workspace_action_height: int = 38
+    inspector_action_height: int = 36
+    parameter_field_height: int = 26
     control_horizontal_padding: int = 8
     control_icon_left_inset: int = 11
     control_icon_size: int = 14
+    inspector_disclosure_inset: int = 4
     row_spacing: int = 5
     section_spacing: int = 8
     toolbar_spacing: int = 4
     scientific_workspace_min_width: int = 520
+    control_radius: int = 8
+    panel_radius: int = 12
+    indicator_radius: int = 3
+    radio_radius: int = 6
+    status_dot_size: int = 8
 
 
 DEFAULT_LAYOUT_TOKENS = LayoutTokens()
@@ -89,6 +98,7 @@ class DesignTokens:
     surface_inspector: str
     surface_hover: str
     surface_selected: str
+    workspace_selection: str
     surface_input: str
     text_primary: str
     text_secondary: str
@@ -102,7 +112,8 @@ class DesignTokens:
     danger: str
     disabled: str
     masked: str
-    control_radius: int
+    primary_fill: str
+    primary_text: str
     space_small: int
     space_medium: int
     space_large: int
@@ -126,6 +137,7 @@ LIGHT_TOKENS = DesignTokens(
     surface_inspector="#f2f2f0",
     surface_hover="#ececea",
     surface_selected="#e6edf5",
+    workspace_selection="#d8d8d8",
     surface_input="#ffffff",
     text_primary="#292928",
     text_secondary="#676764",
@@ -139,7 +151,8 @@ LIGHT_TOKENS = DesignTokens(
     danger="#a54a4a",
     disabled="#aaa9a5",
     masked="#8d819d",
-    control_radius=5,
+    primary_fill="#5f5e5a",
+    primary_text="#ffffff",
     space_small=4,
     space_medium=8,
     space_large=12,
@@ -152,6 +165,7 @@ DARK_TOKENS = DesignTokens(
     surface_inspector="#2a2a28",
     surface_hover="#373735",
     surface_selected="#35404c",
+    workspace_selection="#484848",
     surface_input="#20201e",
     text_primary="#ecece8",
     text_secondary="#b4b4ae",
@@ -165,7 +179,8 @@ DARK_TOKENS = DesignTokens(
     danger="#d27b7b",
     disabled="#6b6b66",
     masked="#aa9db8",
-    control_radius=5,
+    primary_fill="#c7c7c4",
+    primary_text="#222221",
     space_small=4,
     space_medium=8,
     space_large=12,
@@ -244,6 +259,9 @@ def application_stylesheet(tokens: DesignTokens) -> str:
     layout = DEFAULT_LAYOUT_TOKENS
     hover = _state_layer(tokens.surface, tokens.text_primary, 0.08)
     pressed = _state_layer(tokens.surface, tokens.text_primary, 0.14)
+    secondary = _state_layer(tokens.surface, tokens.text_primary, 0.03)
+    primary_hover = _state_layer(tokens.primary_fill, "#000000", 0.08)
+    primary_pressed = _state_layer(tokens.primary_fill, "#000000", 0.15)
     light = tokens is LIGHT_TOKENS
     if light:
         surface_lightness = QColor(tokens.surface).lightness()
@@ -261,8 +279,6 @@ def application_stylesheet(tokens: DesignTokens) -> str:
         checked_pressed = pressed
     indicator_fill = checked if light else tokens.surface_selected
     indicator_ink = tokens.text_secondary if light else tokens.accent
-    secondary_action = checked if light else tokens.surface_selected
-    secondary_border = tokens.border_subtle if light else tokens.border_focus
     pressed_indicators = (
         f"""
 QCheckBox::indicator:checked:pressed, QTreeWidget::indicator:checked:pressed {{
@@ -295,6 +311,9 @@ QMainWindow, #applicationShell, QSplitter {{
 #workspaceSidebar {{
     background: {tokens.surface_sidebar};
 }}
+#workspaceSidebar, #inspectorPanel, #centralScientificWorkspace {{
+    border-radius: {layout.panel_radius}px;
+}}
 #inspectorPanel,
 #inspectorScrollArea,
 #inspectorScrollViewport,
@@ -305,6 +324,7 @@ QMainWindow, #applicationShell, QSplitter {{
     border: 0;
 }}
 QDialog, QMessageBox, QInputDialog {{
+    border-radius: {layout.panel_radius}px;
     background: {tokens.surface};
     color: {tokens.text_primary};
 }}
@@ -314,7 +334,7 @@ QLabel {{
 #busyFeedback {{
     background: {tokens.surface};
     border: 1px solid {tokens.border_subtle};
-    border-radius: {tokens.control_radius}px;
+    border-radius: {layout.panel_radius}px;
     padding: 5px 10px;
 }}
 QLabel[secondary="true"] {{
@@ -325,15 +345,15 @@ QLabel[muted="true"] {{
 }}
 {series_styles}
 #workspaceTitle, #inspectorTitle, #maskTaskTitle, #qAssignmentTitle,
-#manualFitTitle,
+#manualFitCollapseButton,
 #ezqensDialogTitle {{
     font-size: {TYPOGRAPHY.task_title_size}px;
     font-weight: {TYPOGRAPHY.task_title_weight};
 }}
 QPushButton, QToolButton {{
-    background: transparent;
+    background: {secondary};
     border: 1px solid {tokens.border_subtle};
-    border-radius: {tokens.control_radius}px;
+    border-radius: {layout.control_radius}px;
     color: {tokens.text_primary};
     font-size: {TYPOGRAPHY.control_size}px;
     font-weight: {TYPOGRAPHY.control_weight};
@@ -346,6 +366,7 @@ QPushButton:hover, QToolButton:hover {{
 }}
 QPushButton:checked, QToolButton:checked {{
     background: {checked};
+    border-color: transparent;
 }}
 QPushButton:pressed, QToolButton:pressed {{
     background: {pressed};
@@ -364,14 +385,14 @@ QPushButton:disabled, QToolButton:disabled {{
 QComboBox, QLineEdit, QPlainTextEdit, QAbstractSpinBox {{
     background: {tokens.surface_input};
     border: 1px solid {tokens.border_subtle};
-    border-radius: {tokens.control_radius}px;
+    border-radius: {layout.control_radius}px;
     color: {tokens.text_primary};
     font-size: {TYPOGRAPHY.control_size}px;
     font-weight: {TYPOGRAPHY.control_weight};
     padding: 3px {layout.control_horizontal_padding - 2}px;
 }}
 QComboBox:hover, QLineEdit:hover, QPlainTextEdit:hover, QAbstractSpinBox:hover {{
-    border-color: {tokens.border_focus};
+    border-color: {tokens.text_muted};
 }}
 QComboBox:focus, QLineEdit:focus, QPlainTextEdit:focus, QAbstractSpinBox:focus {{
     border: 1px solid {tokens.border_focus};
@@ -430,7 +451,7 @@ QCheckBox::indicator, QRadioButton::indicator, QTreeWidget::indicator {{
     width: 11px;
     height: 11px;
     border: 1px solid {tokens.text_muted};
-    border-radius: 3px;
+    border-radius: {layout.indicator_radius}px;
     background: {tokens.surface_input};
 }}
 QCheckBox::indicator:checked, QTreeWidget::indicator:checked {{
@@ -443,7 +464,7 @@ QCheckBox::indicator:indeterminate, QTreeWidget::indicator:indeterminate {{
     border-color: {indicator_ink};
 }}
 QRadioButton::indicator {{
-    border-radius: 6px;
+    border-radius: {layout.radio_radius}px;
 }}
 QRadioButton::indicator:checked {{
     width: 7px;
@@ -458,20 +479,9 @@ QTreeWidget::indicator:disabled {{
     background: {tokens.surface};
 }}
 #newProjectButton, #importDataButton, #exportButton {{
-    background: {tokens.surface};
-    min-height: {layout.control_height}px;
+    min-height: {layout.workspace_action_height - 10}px;
+    max-height: {layout.workspace_action_height - 10}px;
     text-align: center;
-}}
-#newProjectButton:hover, #importDataButton:hover, #exportButton:hover,
-#manualRunFitButton:hover, #autoFitUseCandidateButton:hover {{
-    background: {hover};
-}}
-#newProjectButton:pressed, #importDataButton:pressed, #exportButton:pressed,
-#manualRunFitButton:pressed, #autoFitUseCandidateButton:pressed,
-#overviewToggleButton:pressed, #maskTaskBar QToolButton:pressed,
-#manualFitEditor QToolButton[fixedControl="true"]:pressed,
-#manualFitEditor QToolButton[boundsControl="true"]:pressed {{
-    background: {pressed};
 }}
 QToolButton[controlKind="split"]::menu-button {{
     width: 22px;
@@ -503,6 +513,11 @@ QToolButton[controlKind="split"]::menu-arrow {{
     min-height: 0;
     padding: 2px {layout.control_horizontal_padding}px;
 }}
+#inspectorResolutionButton {{
+    min-height: {layout.control_height - 6}px;
+    max-height: {layout.control_height - 6}px;
+    padding: 2px {layout.control_horizontal_padding}px;
+}}
 #inspectorButton:checked {{
     padding-left: {layout.control_horizontal_padding // 2}px;
     padding-right: {layout.control_horizontal_padding // 2}px;
@@ -532,8 +547,10 @@ QToolButton[compactDisclosure="true"]::menu-indicator {{
 #qAssignmentEditor {{
     border: 0;
 }}
+QLabel[inspectorHeading="true"], QToolButton[inspectorHeading="true"] {{
+    font-weight: 700;
+}}
 #inspectorSourceTitle {{
-    font-weight: 600;
     margin-top: 4px;
 }}
 #inspectorSourceMetadata {{
@@ -542,12 +559,10 @@ QToolButton[compactDisclosure="true"]::menu-indicator {{
 #manualFitEditor {{
     border: 0;
 }}
-#manualDiagnosticsToggle,
-#manualResultDiagnosticsToggle,
-#inspectorDatasetToggle,
-#inspectorSourceToggle {{
-    border-color: transparent;
-    padding-left: 0;
+QToolButton[inspectorDisclosure="text"] {{
+    background: transparent;
+    border: 0;
+    padding-left: {layout.inspector_disclosure_inset}px;
     padding-right: 2px;
 }}
 #manualDiagnosticsDetails,
@@ -557,7 +572,7 @@ QToolButton[compactDisclosure="true"]::menu-indicator {{
 #manualInteractionInstruction {{
     background: {tokens.surface_selected};
     border: 1px solid {tokens.border_subtle};
-    border-radius: {tokens.control_radius}px;
+    border-radius: {layout.control_radius}px;
     color: {tokens.text_primary};
     padding: 4px 7px;
 }}
@@ -567,13 +582,8 @@ QToolButton[compactDisclosure="true"]::menu-indicator {{
 #spectrumInteractionFrame[manualInteractionActive="true"] {{
     border-color: {indicators.accent};
 }}
-#manualModelSummary, #manualFitReadiness {{
+QLabel[manualHeaderStatus="true"] {{
     font-size: {TYPOGRAPHY.secondary_size}px;
-}}
-#manualRunFitButton {{
-    background: {tokens.surface_selected};
-    border-color: {tokens.border_focus};
-    font-weight: 600;
 }}
 #manualFitResultSection {{
     border-top: 1px solid {tokens.canvas_boundary};
@@ -606,20 +616,34 @@ QToolButton[compactDisclosure="true"]::menu-indicator {{
     border-color: {indicators.warning};
 }}
 #manualParameterCell QLineEdit {{
-    min-height: {DEFAULT_LAYOUT_TOKENS.control_height - 8}px;
+    min-height: {layout.parameter_field_height - 6}px;
     padding: 2px 3px;
 }}
 #manualParameterHeader, #manualBoundsSeparator {{
     font-size: {TYPOGRAPHY.secondary_size}px;
     color: {tokens.text_secondary};
 }}
-#manualFitEditor QToolButton[fixedControl="true"],
-#manualFitEditor QToolButton[chainControl="true"],
-#manualFitEditor QToolButton[boundsControl="true"] {{
-    min-width: 18px;
-    max-width: 20px;
-    padding: 1px;
+QToolButton[parameterToggle="true"] {{
+    min-width: {layout.parameter_field_height - 2}px;
+    min-height: {layout.parameter_field_height - 2}px;
+    padding: 0;
+    background: transparent;
     border-color: transparent;
+}}
+QToolButton[parameterToggle="true"]:hover:enabled {{
+    background: {hover};
+}}
+QToolButton[parameterToggle="true"]:checked {{
+    background: {checked};
+}}
+QToolButton[parameterToggle="true"]:pressed:enabled {{
+    background: {pressed};
+}}
+QToolButton[parameterToggle="true"]:checked:pressed:enabled {{
+    background: {checked_pressed};
+}}
+QToolButton[parameterToggle="true"]:focus:enabled {{
+    border-color: {tokens.border_focus};
 }}
 #manualFitEditor QLineEdit[boundsEnabled="false"] {{
     color: {tokens.text_muted};
@@ -629,18 +653,6 @@ QToolButton[compactDisclosure="true"]::menu-indicator {{
     max-width: 32px;
     padding: 1px;
     border-color: transparent;
-}}
-#manualFitEditor QToolButton[fixedControl="true"]:checked {{
-    background: {checked};
-}}
-#manualFitEditor QToolButton[fixedControl="true"]:checked:pressed {{
-    background: {checked_pressed};
-}}
-#manualFitEditor QToolButton[boundsControl="true"]:checked {{
-    background: {checked};
-}}
-#manualFitEditor QToolButton[boundsControl="true"]:checked:pressed {{
-    background: {checked_pressed};
 }}
 #manualFitEditor QToolButton[chainControl="true"][tieColor="accent"] {{
     color: {indicators.accent};
@@ -663,14 +675,23 @@ QToolButton[compactDisclosure="true"]::menu-indicator {{
 #fitAllQTransferTitle {{
     font-weight: 600;
 }}
-#manualFitAllQButton, #manualSaveResultButton, #manualSaveResultAsButton {{
-    min-height: {DEFAULT_LAYOUT_TOKENS.control_height - 4}px;
+QToolButton[componentIcon] {{
+    padding: 0;
+    min-height: 0;
+    qproperty-iconSize: {layout.control_icon_size}px;
+}}
+QToolButton[componentSlot="true"] {{
+    min-width: {layout.parameter_field_height - 2}px;
+    min-height: {layout.parameter_field_height - 2}px;
 }}
 QTreeWidget {{
     background: transparent;
     border: 0;
     color: {tokens.text_primary};
     show-decoration-selected: 0;
+}}
+#workspaceTree {{
+    padding-left: 12px;
 }}
 QTreeWidget::viewport {{
     background: transparent;
@@ -682,7 +703,7 @@ QTreeWidget::branch:has-children:open {{
     image: url("{controls}/down.svg");
 }}
 QTreeWidget::item {{
-    border-radius: 4px;
+    border-radius: {layout.control_radius}px;
     padding: 4px;
 }}
 QTreeWidget::item:hover {{
@@ -700,7 +721,7 @@ QScrollBar:horizontal {{ height: 10px; }}
 QScrollBar::handle {{
     background: {tokens.text_muted};
     border: 2px solid {tokens.surface_input};
-    border-radius: 5px;
+    border-radius: {layout.control_radius}px;
 }}
 QScrollBar::handle:vertical {{ min-height: 24px; }}
 QScrollBar::handle:horizontal {{ min-width: 24px; }}
@@ -716,17 +737,22 @@ QSplitter::handle:horizontal {{
     border-left: 1px solid {tokens.border_subtle};
 }}
 QSplitter::handle:horizontal:hover {{
-    border-left-color: {tokens.border_focus};
+    border-left-color: {tokens.text_muted};
 }}
 QSplitter::handle:horizontal:pressed {{
-    border-left-color: {tokens.accent};
+    border-left-color: {tokens.text_secondary};
 }}
 QMenuBar, QMenu {{
     background: {tokens.surface};
     color: {tokens.text_primary};
 }}
+QMenu, QComboBox QAbstractItemView {{
+    border: 1px solid {tokens.border_subtle};
+    border-radius: {layout.panel_radius}px;
+    padding: {tokens.space_small}px;
+}}
 QMenu::item:selected {{
-    background: {tokens.surface_selected};
+    background: {tokens.workspace_selection};
 }}
 QMenu::separator {{
     height: 1px;
@@ -740,7 +766,7 @@ QMenu::separator {{
 #autoFitCandidateList {{
     background: {tokens.surface_input};
     border: 1px solid {tokens.border_subtle};
-    border-radius: {tokens.control_radius}px;
+    border-radius: {layout.panel_radius}px;
     color: {tokens.text_primary};
 }}
 #autoFitCandidateList::item {{
@@ -752,11 +778,11 @@ QMenu::separator {{
     color: {tokens.text_primary};
 }}
 #autoFitCandidateStatusDot {{
-    min-width: 8px;
-    max-width: 8px;
-    min-height: 8px;
-    max-height: 8px;
-    border-radius: 4px;
+    min-width: {layout.status_dot_size}px;
+    max-width: {layout.status_dot_size}px;
+    min-height: {layout.status_dot_size}px;
+    max-height: {layout.status_dot_size}px;
+    border-radius: {layout.status_dot_size // 2}px;
 }}
 #autoFitCandidateStatusDot[executionState="red"] {{
     background: {indicators.error};
@@ -773,44 +799,46 @@ QMenu::separator {{
 }}
 #autoFitDialog QToolButton[viewToggle="true"],
 #parameterViewer QToolButton[viewToggle="true"] {{
-    background: transparent;
-    border-color: {tokens.border_subtle};
-    border-radius: {tokens.control_radius + 2}px;
     padding-left: {layout.control_horizontal_padding - 2}px;
     padding-right: {layout.control_horizontal_padding - 2}px;
 }}
-#autoFitDialog QToolButton[viewToggle="true"]:hover,
-#parameterViewer QToolButton[viewToggle="true"]:hover {{
-    background: {hover};
-    border-color: {tokens.border_subtle};
-}}
 #autoFitDialog QToolButton[viewToggle="true"]:checked,
 #parameterViewer QToolButton[viewToggle="true"]:checked {{
-    background: {checked};
     font-weight: 600;
-}}
-#autoFitDialog QToolButton[viewToggle="true"]:pressed,
-#parameterViewer QToolButton[viewToggle="true"]:pressed {{
-    background: {pressed};
-}}
-#autoFitDialog QToolButton[viewToggle="true"]:checked:pressed,
-#parameterViewer QToolButton[viewToggle="true"]:checked:pressed {{
-    background: {checked_pressed};
 }}
 QPushButton:checked:hover:enabled:!pressed,
 QToolButton:checked:hover:enabled:!pressed,
 #overviewToggleButton:checked:hover:enabled:!pressed,
 #maskTaskBar QToolButton:checked:hover:enabled:!pressed,
-#manualFitEditor QToolButton[fixedControl="true"]:checked:hover:enabled:!pressed,
-#manualFitEditor QToolButton[boundsControl="true"]:checked:hover:enabled:!pressed,
+QToolButton[parameterToggle="true"]:checked:hover:enabled:!pressed,
 #autoFitDialog QToolButton[viewToggle="true"]:checked:hover:enabled:!pressed,
 #parameterViewer QToolButton[viewToggle="true"]:checked:hover:enabled:!pressed {{
     background: {checked_hover};
 }}
-#autoFitUseCandidateButton {{
-    background: {secondary_action};
-    border-color: {secondary_border};
+QToolButton[inspectorDisclosure]:checked {{
+    background: transparent;
+}}
+QToolButton[inspectorDisclosure]:hover:enabled:!pressed {{
+    background: {hover};
+}}
+QToolButton[inspectorDisclosure]:pressed:enabled {{
+    background: {pressed};
+}}
+QPushButton:default:enabled, QToolButton[primary="true"]:enabled {{
+    background: {tokens.primary_fill};
+    color: {tokens.primary_text};
+    border-color: transparent;
     font-weight: 600;
+}}
+QPushButton:default:hover:enabled, QToolButton[primary="true"]:hover:enabled {{
+    background: {primary_hover};
+}}
+QPushButton:default:pressed:enabled, QToolButton[primary="true"]:pressed:enabled {{
+    background: {primary_pressed};
+}}
+QPushButton:default:focus:enabled, QToolButton[primary="true"]:focus:enabled,
+QPushButton:checked:focus:enabled, QToolButton:checked:focus:enabled {{
+    border-color: {tokens.border_focus};
 }}
 #ezqensDialogMessage {{
     color: {tokens.text_secondary};
@@ -823,6 +851,7 @@ QPushButton[destructive="true"]:hover {{
     border-color: {tokens.danger};
 }}
 QToolTip {{
+    border-radius: {layout.panel_radius}px;
     background: {tokens.surface};
     border: 1px solid {tokens.border_subtle};
     color: {tokens.text_primary};
@@ -854,6 +883,7 @@ def apply_application_theme(
         QPalette.ColorRole.AlternateBase: tokens.surface_hover,
         QPalette.ColorRole.Text: tokens.text_primary,
         QPalette.ColorRole.Button: tokens.surface,
+        QPalette.ColorRole.Link: tokens.accent,
         QPalette.ColorRole.ButtonText: tokens.text_primary,
         QPalette.ColorRole.Highlight: tokens.accent,
         QPalette.ColorRole.HighlightedText: tokens.surface_input,

@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import QItemSelectionModel, QRect, Qt
-from PySide6.QtGui import QPainter, QPixmap
+from PySide6.QtCore import QItemSelectionModel, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QInputDialog,
     QLineEdit,
-    QStyle,
-    QStyleOptionViewItem,
 )
 from test_gui_result_multiselection import _click, _edit, _row, _selected
 from test_gui_result_multiselection import state as state
@@ -364,7 +361,8 @@ def test_shift_range_follows_star_first_display_not_storage_order(
         assert child is not None
         displayed.append(child.data(0, SAVED_RESULT_ENTRY_ROLE))
     assert displayed == [best, a, b, c]
-    assert _row(state, best).text(0).startswith("★ ")
+    assert _row(state, best).text(0) == best.name
+    assert "Best" in _row(state, best).toolTip(0)
     first, last = (b, best) if reverse else (best, b)
     _click(state, first)
     before, draft = session.result_workspace, session.draft
@@ -380,7 +378,6 @@ def test_shift_range_follows_star_first_display_not_storage_order(
 def test_active_entry_and_view_stay_distinct_during_multi_selection(
     state: Problem,
     include_active: bool,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     window, _project, sample, session = state
     a, b, c, _d = session.result_workspace.saved_results
@@ -402,32 +399,17 @@ def test_active_entry_and_view_stay_distinct_during_multi_selection(
     assert all(_row(state, a).data(column, ACTIVE_DATASET_ROLE) for column in (0, 1))
     assert not _row(state, b).data(0, ACTIVE_DATASET_ROLE)
 
-    delegate = window.workspace.item_delegate
-    assert delegate._active_background != delegate._selection_background
-    colors: list[str] = []
-    original = delegate._paint_row_background
-
-    def record(painter: QPainter, option: QStyleOptionViewItem, color: str) -> None:
-        colors.append(color)
-        original(painter, option, color)
-
-    monkeypatch.setattr(delegate, "_paint_row_background", record)
+    tree = window.workspace.tree
+    assert tree.active_background != tree.selection_background
     for entry, expected in (
-        (a, delegate._active_background),
-        (b, delegate._selection_background),
+        (a, tree.active_background),
+        (b, tree.selection_background),
     ):
         row = _row(state, entry)
-        option = QStyleOptionViewItem()
-        option.initFrom(window.workspace.tree)
-        option.rect = QRect(0, 0, 260, window.workspace.tree.fontMetrics().height() + 8)
-        if row.isSelected():
-            option.state |= QStyle.StateFlag.State_Selected
-        pixmap = QPixmap(option.rect.size())
-        pixmap.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(pixmap)
-        colors.clear()
-        try:
-            delegate.paint(painter, option, window.workspace.tree.indexFromItem(row))
-        finally:
-            painter.end()
-        assert colors == [expected]
+        rectangle = tree.visualItemRect(row)
+        image = tree.viewport().grab().toImage()
+        dpr = image.devicePixelRatio()
+        y = round(rectangle.center().y() * dpr)
+        seam = tree.header().sectionViewportPosition(1)
+        assert image.pixelColor(round((seam - 1) * dpr), y) == expected
+        assert image.pixelColor(round(seam * dpr), y) == expected

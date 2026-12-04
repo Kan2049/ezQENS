@@ -302,7 +302,7 @@ categories may be transferred selectively. Ordinary free-parameter Current,
 initial, or fitted values are execution state rather than reusable Method
 content; a fixed value remains part of its fixed constraint. Target-local
 scientific/core constraints are always recomputed and remain authoritative.
-Manual Fit to all Q takes composition and identities from the anchor. It
+Manual Fit to All Q takes composition and identities from the anchor. It
 matches target Bounds, Fixed and Tie settings by visible parameter slot.
 Unchecked items keep the target setting if present; checked items overwrite
 it, including with No limit, Free or Not tied. A keep-existing choice preserves
@@ -463,7 +463,7 @@ A Result belongs to one Dataset and holds ordered, core-owned per-Q outcomes.
 The active workspace working copy is the sole editable Manual parameter state.
 Each named saved entry may retain its own modified copy; separate untitled work
 is never added to history automatically. Manual Run Fit replaces only its Q in
-the active item; Fit to all Q replaces the full Result. Failed runs leave the
+the active item; Fit to All Q replaces the full Result. Failed runs leave the
 Result unchanged. Parameter-value edits retain last-fit evidence while marking
 the edited Q needs-fit; structural edits dismiss its fitted overlay and Info.
 Save overwrites the active saved entry and its parameter baseline; Save As
@@ -512,9 +512,9 @@ Project paths are application preferences. Opening an already open path
 selects its Project. Distinct paths may have the same display name. Opening a
 Project selects its row without opening a dataset.
 
-A Project row shows a dot in its second column when its document content differs
-from its last saved or opened state. Its tooltip shows the file path or
-“Not saved”. The window's modified indicator reflects all open Projects.
+A Project row shows “Edited” when its document content differs from its last
+saved or opened state. The indicator has an “Unsaved changes” tooltip. The
+Project name retains its file-path or “Not saved” tooltip. The window's modified indicator reflects all open Projects.
 A new empty Project starts clean. Save during a fit writes the committed
 document state after delivering any queued run events. A subsequent fit
 completion can modify the Project again.
@@ -565,6 +565,13 @@ keep the current view. The Y limits and scale transform stay fixed during a
 scrub. Accepting a scrub on a new Group or changing Groups with a discrete
 action recomputes the Y range and transform, unless Lock Y is enabled in the
 Dataset View.
+
+Window geometry and splitter sizes are stored in application preferences. The
+first layout uses 260 px for the Workspace and 420 px for the Inspector,
+subject to the available space. Workspace names elide in the middle and show
+the full name in a tooltip when clipped. Dataset and Result markers follow the
+name. Resolution uses its icon with the readiness color and the “Resolution”
+label. Result coverage and Resolution labels keep room before names elide.
 
 The Parameter Viewer action appears once the open Sample has a fit Result and
 opens or raises one owned, non-modal `Parameter Viewer — <Dataset> · <Result | Untitled>` window.
@@ -643,7 +650,7 @@ an open saved entry becomes modified. Apply closes on success.
 
 One checked candidate run across Q, or multiple checked candidates, shows `Save`.
 If any checked selections have not been run across Q, prompt
-`N selected candidates have not been fit to all Q` with `Fit to all Q`,
+`N selected candidates have not completed Fit to All Q` with `Fit to All Q`,
 `Discard them and Save`, and `Cancel`. Fit runs the missing selections through
 the existing in-dialog progress workflow, then saves all checked branches;
 cancelled or failed execution saves nothing and leaves the dialog open with

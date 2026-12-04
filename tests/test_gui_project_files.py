@@ -58,7 +58,7 @@ def _assert_modified(window: MainWindow, project: ProjectState, expected: bool) 
     row = window.workspace.tree.topLevelItem(window.workspace.projects.index(project))
     assert row is not None
     assert row.text(0) == project.name
-    assert row.text(1) == ("●" if expected else "")
+    assert row.text(1) == ("Edited" if expected else "")
     assert window._project_is_modified(project) is expected
     assert window.isWindowModified() is any(
         window._project_is_modified(item) for item in window.workspace.projects

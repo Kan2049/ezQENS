@@ -442,17 +442,18 @@ def test_pending_save_prompt_discards_only_unrun_or_cancels(
         prompt = QApplication.activeModalWidget()
         assert isinstance(prompt, QMessageBox)
         assert prompt.text() == (
-            f"{1 if has_branch else 2} selected candidates have not been fit to all Q"
+            f"{1 if has_branch else 2} selected candidates "
+            "have not completed Fit to All Q"
         )
         role = QMessageBox.ButtonRole
         assert {
             button.text(): prompt.buttonRole(button) for button in prompt.buttons()
         } == {
-            "Fit to all Q": role.AcceptRole,
+            "Fit to All Q": role.AcceptRole,
             "Discard them and Save": role.DestructiveRole,
             "Cancel": role.RejectRole,
         }
-        assert prompt.defaultButton().text() == "Fit to all Q"
+        assert prompt.defaultButton().text() == "Fit to All Q"
         assert prompt.escapeButton().text() == "Cancel"
         if saved:
             QTimer.singleShot(0, name_result)
@@ -526,11 +527,11 @@ def test_pending_save_runs_missing_and_only_saves_after_completed_run(
     def choose() -> None:
         prompt = QApplication.activeModalWidget()
         assert isinstance(prompt, QMessageBox)
-        assert prompt.text() == "1 selected candidates have not been fit to all Q"
+        assert prompt.text() == "1 selected candidates have not completed Fit to All Q"
         if execution == "success":
             QTimer.singleShot(20, fill_names_when_ready)
         QTest.mouseClick(
-            next(b for b in prompt.buttons() if b.text() == "Fit to all Q"),
+            next(b for b in prompt.buttons() if b.text() == "Fit to All Q"),
             Qt.MouseButton.LeftButton,
         )
 
@@ -619,7 +620,7 @@ def test_cancel_after_real_worker_completion_preserves_pending_automatic_save(
         prompt = QApplication.activeModalWidget()
         assert isinstance(prompt, QMessageBox)
         QTest.mouseClick(
-            next(b for b in prompt.buttons() if b.text() == "Fit to all Q"),
+            next(b for b in prompt.buttons() if b.text() == "Fit to All Q"),
             Qt.MouseButton.LeftButton,
         )
 

@@ -495,7 +495,7 @@ class AutoFitCandidateDialog(QDialog):
         self.candidate_note_label.setProperty("secondary", True)
         self.candidate_note_label.setWordWrap(True)
 
-        self.run_selected_button = QPushButton("Fit to all Q")
+        self.run_selected_button = QPushButton("Fit to All Q")
         self.run_selected_button.setObjectName("autoFitRunSelectedButton")
         self.run_selected_button.clicked.connect(self.run_selected_across_q)
         self.selection_status_label = QLabel()
@@ -2096,9 +2096,9 @@ class AutoFitCandidateDialog(QDialog):
             prompt = QMessageBox(self)
             prompt.setWindowTitle("Save AutoFit Results")
             prompt.setText(
-                f"{len(pending)} selected candidates have not been fit to all Q"
+                f"{len(pending)} selected candidates have not completed Fit to All Q"
             )
-            run = prompt.addButton("Fit to all Q", QMessageBox.ButtonRole.AcceptRole)
+            run = prompt.addButton("Fit to All Q", QMessageBox.ButtonRole.AcceptRole)
             discard = prompt.addButton(
                 "Discard them and Save", QMessageBox.ButtonRole.DestructiveRole
             )

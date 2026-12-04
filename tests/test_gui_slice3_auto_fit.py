@@ -483,7 +483,7 @@ def test_checked_candidates_use_responsive_independent_panels(
     assert dialog.run_row.indexOf(dialog.run_selected_button) == 0
     assert dialog.run_row.indexOf(dialog.fwhm_view_button) == 1
     assert dialog.run_row.indexOf(dialog.eisf_view_button) == 2
-    assert dialog.run_selected_button.text() == "Fit to all Q"
+    assert dialog.run_selected_button.text() == "Fit to All Q"
     assert dialog.fwhm_view_button.text() == "FWHM"
     assert dialog.eisf_view_button.text() == "EISF"
     assert dialog._comparison_columns <= 3

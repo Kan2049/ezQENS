@@ -535,7 +535,7 @@ At an edge anchor, only the available direction runs. A target uses fitted
 values from the nearest successful predecessor in its direction solely as
 execution-time optimizer starts. Failure at one Q does not stop the direction,
 does not seed the next Q, and does not erase completed neighboring results.
-Only Manual Fit to all Q uses the resolved target's legal start for a free
+Only Manual Fit to All Q uses the resolved target's legal start for a free
 shared slot with unequal predecessor member values—from the target's own
 current value for a kept relationship or the anchor relationship's current
 value for a transferred relationship—and records an INFO diagnostic for that
@@ -581,7 +581,7 @@ its own user-bound state; when on, the source Method's user bounds overwrite the
 target state. Group-local scientific/core constraints are always recomputed and
 remain authoritative.
 
-Manual Fit to all Q resolves Bounds, Fixed and Tie independently of Method
+Manual Fit to All Q resolves Bounds, Fixed and Tie independently of Method
 application. Target settings match by visible slot, not component identity.
 Unchecked items keep their own setting if present; checked items overwrite
 with the anchor setting (including No limit, Free or Not tied) unless the

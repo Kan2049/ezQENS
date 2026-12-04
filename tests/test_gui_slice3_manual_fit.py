@@ -1815,12 +1815,17 @@ def test_manual_fit_precedes_collapsed_generic_inspector_context(
     window.show_manual_fit(project, sample)
     layout = window._inspector_layout
 
-    assert layout.indexOf(window.manual_fit_editor) < layout.indexOf(
-        window.inspector_resolution_title,
+    resolution_index = layout.indexOf(window.manual_fit_editor) + 1
+    resolution_item = layout.itemAt(resolution_index)
+    assert resolution_item is not None
+    resolution_row = resolution_item.widget()
+    assert resolution_row is not None
+    assert window.inspector_resolution_title.parentWidget() is resolution_row
+    assert window.inspector_resolution_button.parentWidget() is resolution_row
+    assert (
+        window.inspector_resolution_title.x() < window.inspector_resolution_button.x()
     )
-    assert layout.indexOf(window.inspector_resolution_button) < layout.indexOf(
-        window.inspector_dataset_toggle,
-    )
+    assert resolution_index < layout.indexOf(window.inspector_dataset_toggle)
     assert layout.indexOf(window.inspector_dataset_toggle) < layout.indexOf(
         window.inspector_context_label,
     )
@@ -2068,7 +2073,6 @@ def test_manual_disclosures_share_compact_icon_treatment(
     window._refresh_manual_fit()
     application.processEvents()
     disclosures = [
-        window.manual_fit_editor.add_button,
         window.manual_fit_editor.diagnostics_button,
         window.inspector_dataset_toggle,
         window.inspector_source_toggle,
@@ -2077,7 +2081,7 @@ def test_manual_disclosures_share_compact_icon_treatment(
             for button in window.manual_fit_editor.findChildren(
                 type(window.manual_fit_editor.add_button),
             )
-            if button.property("compactDisclosure")
+            if button.property("disclosureExpanded") is not None
         ),
     ]
 
@@ -2570,12 +2574,12 @@ def test_run_fit_adopts_values_seeds_next_run_and_uses_result_plot(
         recording_run,
     )
     assert window.manual_fit_editor.run_button.isEnabled()
-    assert window.manual_fit_editor.status_label.text() == "Needs fit"
+    assert window.manual_fit_editor.status_label.text() == "Refit needed"
 
     window.manual_fit_editor.run_button.click()
 
     assert _lifecycle(window) is ManualFitLifecycle.CURRENT
-    assert window.manual_fit_editor.status_label.text() == "Manual setup · Fit current"
+    assert window.manual_fit_editor.status_label.text() == "Fitted"
     assert window._manual_fit_result is not None
     first_result = window._manual_fit_result
     assert window.dataset_view._manual_fit_result is window._manual_fit_result
@@ -2704,7 +2708,7 @@ def test_parameter_changes_mark_current_fit_stale(
         edit.editingFinished.emit()
 
     assert _lifecycle(window) is ManualFitLifecycle.NEEDS_FIT
-    assert window.manual_fit_editor.status_label.text() == "Manual setup · Needs fit"
+    assert window.manual_fit_editor.status_label.text() == "Refit needed"
     assert window._manual_fit_result is result
     assert window.dataset_view._manual_fit_result is result
     assert window.dataset_view.residual_axes is not None
@@ -3711,7 +3715,7 @@ def test_clear_model_confirms_current_group_only_and_keeps_manual_task_open(
     assert window._manual_draft is not None
     assert window._manual_draft.setup(0).model is None
     assert window._manual_draft.setup(1).model == other_group_model
-    assert editor.model_label.text() == "Model    N/A"
+    assert editor.model_label.text() == "N/A"
     assert not editor.clear_model_button.isEnabled()
     assert not editor.isHidden()
     assert not editor.body.isHidden()
@@ -3922,7 +3926,7 @@ def test_visible_clear_and_real_confirmation_remove_rendered_model(
     assert seen_dialogs
     assert window._manual_draft.setup(0).model is None
     assert window._manual_draft.setup(1).model == other_group_model
-    assert window.manual_fit_editor.model_label.text() == "Model    N/A"
+    assert window.manual_fit_editor.model_label.text() == "N/A"
     assert window.manual_fit_editor.parameter_controls == {}
     assert window._manual_preview is None
     assert window._manual_fit_result is None
@@ -4184,7 +4188,7 @@ def test_workspace_manual_model_progress_and_inspector_heading(
     )
     assert "Ready for Fit" in sample_state_tooltip()
     window.show_manual_fit(project, sample)
-    assert window.manual_fit_editor.title.text() == "Fitting Parameters"
+    assert window.manual_fit_editor.collapse_button.text() == "Fitting Parameters"
     assert window.inspector_button.text() == ""
     assert window.manual_fit_action.text() == "Fitting Parameters…"
     assert window.manual_fit_editor.add_button.toolTip() == "Add a fitting function"
@@ -4783,7 +4787,7 @@ def test_real_fit_all_q_adopts_successful_target_manual_setup(
     assert window.dataset_view.fit_status_descriptions == ("Success", "Success")
     assert window.manual_fit_editor.result_toggle_button.text() == "Result · Success"
     assert not window.manual_fit_editor.result_section.isHidden()
-    assert window.manual_fit_editor.status_label.text() == "Manual setup · Fit current"
+    assert window.manual_fit_editor.status_label.text() == "Fitted"
     assert window.manual_fit_editor.parameter_controls
     assert window.manual_fit_editor._model is adopted_model
     assert window.dataset_view._manual_fit_result is target.fit_result
@@ -4916,7 +4920,7 @@ def test_real_fit_all_q_projects_adopted_centers_and_keeps_result_after_edit(
         edited_value, rel=5e-4
     )
     assert session.execution_state(1).lifecycle is ManualFitLifecycle.NEEDS_FIT
-    assert editor.status_label.text() == "Manual setup · Needs fit"
+    assert editor.status_label.text() == "Refit needed"
     assert editor.result_toggle_button.text() == "Result · Success"
     assert session.execution_state(1).fit_result is result
     assert result.parameters is parameters
@@ -5002,9 +5006,7 @@ def test_fit_all_q_blocked_outcome_keeps_its_own_diagnostic(
     assert "Manual setup contains no scientific components" not in (
         window.manual_fit_editor.result_outcome_message_label.text()
     )
-    assert window.manual_fit_editor.status_label.text().startswith(
-        "Manual setup · Blocked"
-    )
+    assert window.manual_fit_editor.status_label.text().startswith("Blocked · ")
     assert window.dataset_view._manual_fit_result is None
     window.close()
 
@@ -5465,7 +5467,7 @@ def test_fit_all_q_blocks_clean_boundary_preview_until_cancel_or_discard(
     ) -> ManualMultiQFitExecutionOutcome:
         nonlocal launched
         launched = True
-        raise AssertionError("a boundary preview must not launch Fit to all Q")
+        raise AssertionError("a boundary preview must not launch Fit to All Q")
 
     monkeypatch.setattr(
         manual_fit_all_q_module,

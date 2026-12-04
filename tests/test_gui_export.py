@@ -252,7 +252,8 @@ def test_dialog_mirrors_workspace_and_counts_checked_leaves(case: Case) -> None:
                 case.row(entry).text(0),
                 case.row(entry).text(1),
             )
-        assert a.text(0) == "★ First" and b.text(0) == "Second *"
+        assert a.text(0) == "First" and b.text(0) == "Second *"
+        assert a.toolTip(0) == "Best"
         assert sample.checkState(0) == checked
         assert root.checkState(0) == partial
         assert dialog.file_count_label.text() == "4 files"

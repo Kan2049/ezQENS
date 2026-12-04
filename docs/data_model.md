@@ -519,7 +519,7 @@ configuration, seeding, readiness, or fitting work begins. The retained anchor,
 predeclared fitting exclusions, cancelled-before-start targets, and future
 `NOT_RUN` groups do not produce start events. A started target can terminate as
 `SUCCESS`, `FAILED`, or `BLOCKED`. This observer has the same exception-isolation
-boundary as terminal progress and is exposed unchanged by Manual `Fit to all Q`.
+boundary as terminal progress and is exposed unchanged by Manual `Fit to All Q`.
 
 Each production `FitResult` carries a small runtime `FitContextBinding` to the
 exact immutable `PreparedResolution`, `FittingSelection`, and group index used
@@ -635,7 +635,7 @@ interior. It never writes the adjusted value back into `ManualModelState`.
 These are in-memory application values, not scientific persistence entities or
 a final project-file contract.
 
-For Manual Fit to all Q, `ActiveTransferableConstraints` is a read-only view
+For Manual Fit to All Q, `ActiveTransferableConstraints` is a read-only view
 of all transfer items. The core offers a Bounds and
 a Fixed item for every parameter, including cleared states (No limit and Free),
 plus one atomic Tie item per Area, Center or FWHM relationship or a Not tied item
@@ -653,7 +653,7 @@ Disabled bounds count as No limit.
 keep-existing subset against the current anchor. The existing dialog offers
 only active bounds, fixed values and center ties.
 
-The Manual `Fit to all Q` path requires an existing successful Current
+The Manual `Fit to All Q` path requires an existing successful Current
 single-Q `FitResult` from the active anchor context and never fits or refits the
 anchor. The anchor's current `ManualModelState` supplies mandatory composition
 and stable component identities. Each target's own constraints are matched by
@@ -690,7 +690,7 @@ mixing pairs. An applied No limit disables that shared pair.
 
 Free parameters take the existing nearest-success predecessor seed and
 legal-start projection. When predecessor members of a free shared slot have
-unequal fitted values, Manual Fit to all Q uses the resolved target's setting:
+unequal fitted values, Manual Fit to All Q uses the resolved target's setting:
 the target's own current value for a kept relationship or the anchor
 relationship's current value for a transferred relationship.
 The same legal-start projection applies, and the affected outcome records one
@@ -712,7 +712,7 @@ rewriting that result. The existing branch-only workflow call remains available.
 `QResult` for every Q, with `SUCCESS`, `FAILED`, `BLOCKED`, `EXCLUDED`, or
 `NOT_RUN` status, a fitted `FitResult` only at successful Qs, and the exact Manual
 working-state object at fit time only for successful Qs. Per-Q origin records
-Manual Fit, Manual Fit to all Q, Single-Q AutoFit adoption, or selected AutoFit
+Manual Fit, Manual Fit to All Q, Single-Q AutoFit adoption, or selected AutoFit
 branch adoption; an AutoFit candidate is retained where applicable. The Result
 reports fitted count out of total Q count and a status breakdown. A
 `MultiQBranchResult` remains an execution output and becomes this same per-Q
@@ -946,9 +946,10 @@ Open assigns a fresh Project id throughout the reconstructed document and
 retains Dataset ids. Workflow issuers restore issued Result records. Fit-time
 inputs in `FitContextBinding` are restored without rebinding; the existing
 per-Q evidence check determines status against the active context. A stale
-Result still opens and displays Needs fit where applicable. A different app
-version alone never invalidates a Result. Unknown file formats or versions
-are rejected, without migration or partial restore.
+Result still opens. The per-Q display shows Needs fit where applicable, and
+the Fitting Parameters Fit row shows Refit needed when refitting is available.
+A different app version alone never invalidates a Result. Unknown file formats
+or versions are rejected, without migration or partial restore.
 
 The opening app recomputes invalid and fitting masks from stored data and
 selections. Before changing mask derivation, a later version must compare each

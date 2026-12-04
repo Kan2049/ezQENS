@@ -1605,12 +1605,11 @@ def test_workspace_active_dataset_state_persists_across_selection_and_moves_on_o
     assert first_item.data(0, ACTIVE_DATASET_ROLE) is True
     assert second_item.data(0, ACTIVE_DATASET_ROLE) is False
     assert (
-        window.workspace.item_delegate._active_background
-        == LIGHT_TOKENS.surface_selected
+        window.workspace.tree.active_background.name() == LIGHT_TOKENS.surface_selected
     )
     assert (
-        window.workspace.item_delegate._selection_background
-        == LIGHT_TOKENS.surface_hover
+        window.workspace.tree.selection_background.name()
+        == LIGHT_TOKENS.workspace_selection
     )
 
     window.open_dataset(second_project, second_dataset)
@@ -1967,7 +1966,7 @@ def test_dataset_state_indicator_is_compact_and_truthful(
     window.close()
 
 
-def test_resolution_identity_is_separate_from_dataset_state_indicator(
+def test_resolution_marker_reports_required_metadata(
     application: QApplication,
 ) -> None:
     window = MainWindow()
@@ -1986,9 +1985,9 @@ def test_resolution_identity_is_separate_from_dataset_state_indicator(
     assert resolution_item is not None
 
     assert resolution_item.text(1) == "Resolution"
-    assert not resolution_item.icon(0).isNull()
+    assert resolution_item.icon(0).isNull()
     assert not resolution_item.icon(1).isNull()
-    assert dataset_analysis_state(resolution.dataset) is DatasetAnalysisState.COMPLETE
+    assert dataset_analysis_state(resolution.dataset) is DatasetAnalysisState.REQUIRED
     assert "Resolution" in resolution_item.toolTip(1)
     window.close()
 
@@ -2097,8 +2096,9 @@ def test_marking_dataset_resolution_updates_order_and_can_be_reverted(
     resolution_item = data_item.child(0)
     assert resolution_item is not None
     assert resolution_item.text(0) == resolution.name
-    assert "Resolution" in resolution_item.text(1)
-    assert not resolution_item.icon(0).isNull()
+    assert resolution_item.text(1) == "Resolution"
+    assert resolution_item.icon(0).isNull()
+    assert not resolution_item.icon(1).isNull()
     assert resolution_item.font(0).weight() == QFont.Weight.DemiBold
 
     restored = window.workspace.set_dataset_role(

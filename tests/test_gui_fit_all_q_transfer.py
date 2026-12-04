@@ -162,7 +162,7 @@ def _use_anchor_on_return(popup: QDialog) -> None:
     picks = popup.findChildren(QRadioButton)
     assert picks
     assert all(pick.isChecked() == (pick.text() == "Use anchor") for pick in picks)
-    assert _button(popup, "Fit to all Q").isDefault()
+    assert _button(popup, "Fit to All Q").isDefault()
     QTest.keyClick(popup, Qt.Key.Key_Return)
 
 

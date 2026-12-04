@@ -472,7 +472,7 @@ optimizer failure, cancellation, and scientifically implausible parameters.
 
 Test interior and edge anchors. Lower-Q and higher-Q directions must proceed
 outward independently, and each target must use the nearest successful
-predecessor in its own direction as an execution-time seed. Manual Fit to all Q
+predecessor in its own direction as an execution-time seed. Manual Fit to All Q
 uses the resolved target start for a free shared slot with unequal predecessor
 member values; the default executor blocks that ambiguity. A failed target must
 not seed the next fit, stop the direction, discard successful neighbors, or
@@ -511,7 +511,7 @@ transfer off, each target retains its own user-bound state; with transfer on,
 the source Method state overwrites it. In both cases, target-local scientific
 constraints are recomputed and remain authoritative.
 
-For Manual Fit to all Q, verify that visible slots retain unchecked target
+For Manual Fit to All Q, verify that visible slots retain unchecked target
 settings, checked items overwrite including cleared states, and keep-existing
 keeps differing active own state. Cover atomic tie resolution, specific
 per-Q materialization blockers, unchanged unambiguous predecessor starts, and
