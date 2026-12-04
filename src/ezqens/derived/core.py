@@ -64,6 +64,7 @@ class DerivedWarningCode(StrEnum):
 
     NON_CANONICAL_ENERGY_UNIT = "non_canonical_energy_unit"
     INVALID_FWHM = "invalid_fwhm"
+    TAU_UNREPRESENTABLE = "tau_unrepresentable"
     FWHM_FIXED = "fwhm_fixed"
     FWHM_UNCERTAINTY_UNAVAILABLE = "fwhm_uncertainty_unavailable"
     EISF_UNDEFINED = "eisf_undefined"
@@ -179,10 +180,8 @@ class LorentzianDerivedQuantity:
                 raise ValueError(
                     "available uncertainty requires finite nonnegative errors"
                 )
-            expected_tau_error = (
-                _TAU_NUMERATOR_MEV_PS
-                * self.fwhm_standard_error_mev
-                / (self.fwhm_mev * self.fwhm_mev)
+            expected_tau_error = _tau_standard_error(
+                self.fwhm_mev, self.fwhm_standard_error_mev
             )
             if not math.isclose(
                 self.tau_standard_error_ps,
@@ -616,6 +615,13 @@ def _component_area(
     )
 
 
+def _tau_standard_error(fwhm: float, fwhm_error: float) -> float:
+    denominator = fwhm * fwhm
+    if denominator == 0.0:
+        return math.inf
+    return _TAU_NUMERATOR_MEV_PS * fwhm_error / denominator
+
+
 def _derive_lorentzian(
     fit: FitResult,
     component: ComponentIdentity,
@@ -623,12 +629,10 @@ def _derive_lorentzian(
     reference = ParameterReference(component, ParameterFamily.FWHM)
     _, parameter = _parameter_index(fit, reference)
     fwhm = float(parameter.value)
-    if not np.isfinite(fwhm) or fwhm <= 0.0:
-        warning = DerivedWarning(
-            DerivedWarningCode.INVALID_FWHM,
-            "relaxation time requires a finite positive intrinsic FWHM",
-            component,
-        )
+
+    def unavailable(
+        code: DerivedWarningCode, message: str
+    ) -> LorentzianDerivedQuantity:
         return LorentzianDerivedQuantity(
             component,
             fwhm,
@@ -637,10 +641,21 @@ def _derive_lorentzian(
             None,
             DerivedValueStatus.UNAVAILABLE,
             StatisticalUncertaintyStatus.VALUE_UNAVAILABLE,
-            (warning,),
+            (DerivedWarning(code, message, component),),
+        )
+
+    if not math.isfinite(fwhm) or fwhm <= 0.0:
+        return unavailable(
+            DerivedWarningCode.INVALID_FWHM,
+            "relaxation time requires a finite positive intrinsic FWHM",
         )
 
     tau = _TAU_NUMERATOR_MEV_PS / fwhm
+    if not math.isfinite(tau):
+        return unavailable(
+            DerivedWarningCode.TAU_UNREPRESENTABLE,
+            "relaxation time is not finite for this intrinsic FWHM",
+        )
     if not parameter.free:
         warning = DerivedWarning(
             DerivedWarningCode.FWHM_FIXED,
@@ -680,7 +695,12 @@ def _derive_lorentzian(
             (warning,),
         )
     fwhm_error = float(standard_error)
-    tau_error = _TAU_NUMERATOR_MEV_PS * fwhm_error / (fwhm * fwhm)
+    tau_error = _tau_standard_error(fwhm, fwhm_error)
+    if not math.isfinite(tau_error):
+        return unavailable(
+            DerivedWarningCode.TAU_UNREPRESENTABLE,
+            "propagated relaxation-time uncertainty cannot be represented",
+        )
     return LorentzianDerivedQuantity(
         component,
         fwhm,
@@ -791,6 +811,15 @@ def _derive_eisf(
             "EISF requires finite nonnegative component areas with positive total area",
         )
 
+    total_squared = total * total
+    if total_squared == 0.0:
+        return _unavailable_eisf(
+            fit,
+            elastic,
+            quasielastic,
+            "EISF total component area is too small to represent its squared value",
+        )
+
     elastic_value = 0.0 if elastic is None else elastic.value
     value = elastic_value / total
     if elastic is None or not quasielastic:
@@ -808,13 +837,14 @@ def _derive_eisf(
     derivatives_by_index: dict[int, float] = {}
     if elastic_index is None:  # guarded by the structural case above
         raise RuntimeError("mixed EISF has no elastic parameter")
-    derivatives_by_index[elastic_index] = derivatives_by_index.get(
-        elastic_index, 0.0
-    ) + (total - elastic_value) / (total * total)
+    derivatives_by_index[elastic_index] = (
+        derivatives_by_index.get(elastic_index, 0.0)
+        + (total - elastic_value) / total_squared
+    )
     for index, _area in quasielastic_pairs:
-        derivatives_by_index[index] = derivatives_by_index.get(
-            index, 0.0
-        ) - elastic_value / (total * total)
+        derivatives_by_index[index] = (
+            derivatives_by_index.get(index, 0.0) - elastic_value / total_squared
+        )
 
     contributor_indices = tuple(derivatives_by_index)
     free_indices = tuple(

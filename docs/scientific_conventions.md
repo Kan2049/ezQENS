@@ -138,7 +138,9 @@ persisted meaning.
 
 A finite relaxation time requires a finite positive FWHM. Zero, negative, NaN,
 or infinite FWHM must produce no valid `tau_ps` and an explicit warning rather
-than a misleading number.
+than a misleading number. If either the relaxation time or its propagation
+from an available FWHM error divides by zero or yields a nonfinite result,
+report no valid relaxation time and issue a warning.
 
 When the fitted FWHM has a statistically available standard error
 `sigma_Gamma`, relaxation-time uncertainty is propagated analytically:
@@ -200,6 +202,15 @@ exact reproduction of the interaction hint is neither required nor claimed. The
 optimizer-fitted FWHM is the scientific linewidth. No physical deconvolution, INS
 classification, or mechanism inference follows from these seeds. User limits
 remain distinct from current preview values and core numerical/scientific bounds.
+For Manual optimization (including Fit to all Q), assess each finite limit
+separately. A signed background limit or an Area/FWHM upper limit more than
+`1e16` times the parameter scale from its submitted start is omitted from the
+optimizer only. The scale is the larger of the start magnitude and a
+retained-data scale: `S` for Offset, `S / W` for Slope, `S * W` for Area, and
+`W` for FWHM, with `W` the retained energy span and `S` the maximum retained
+absolute intensity or sigma. A nonfinite or zero scale does not relax a limit.
+Core bounds and stored limits are unchanged; a fit outside an omitted limit
+fails with a diagnostic and is not clamped or adopted.
 
 Elastic and Lorentzian amplitude parameters used for EISF are integrated areas,
 not peak heights. Component identifiers and individual quasielastic areas must
@@ -259,7 +270,8 @@ without discarding information.
 
 Elastic-only fits have EISF 1 and Lorentzian-only fits have EISF 0.
 Background-only fits, nonfinite or negative contributing areas, and nonpositive
-total component area produce unavailable EISF. No component is omitted from a
+total component area produce unavailable EISF. A total whose square underflows
+to zero also produces unavailable EISF with a warning. No component is omitted from a
 multi-Lorentzian denominator.
 
 For `T = A_elastic + sum(A_i)`, the covariance-propagation derivatives are:

@@ -1266,6 +1266,142 @@ def test_aicc_is_infinite_at_small_sample_boundary() -> None:
     assert math.isinf(result.statistics.aicc)
 
 
+def test_three_point_standard_fit_preserves_degrees_of_freedom_check() -> None:
+    truth = model_definition(energy_shift=0.0, elastic_area=0.7)
+    prepared, selection = synthetic_problem(
+        truth, sample_energy=np.array([-0.1, 0.0, 0.1])
+    )
+    results = evaluate_standard_candidates(prepared, selection, 0)
+    assert len(results) == 9
+    assert results[0].fit is not None
+    assert all(
+        item.fit is None
+        and item.error_message
+        == "fit requires positive nominal statistical degrees of freedom"
+        for item in results[1:]
+    )
+
+
+@pytest.mark.parametrize("size", [4, 5, 8, 151])
+def test_standard_seed_keeps_distinct_edge_window_arithmetic(size: int) -> None:
+    prepared, selection = synthetic_problem(
+        model_definition(), sample_energy=np.linspace(-0.2, 0.2, size)
+    )
+    inputs = fitting_core._fit_inputs(prepared, selection, 0, 0)
+    energy, data, sigma = inputs.energy, inputs.intensity, inputs.sigma
+    plan = inputs.plan
+    e0, area = fitting_core._provisional_elastic(
+        plan,
+        energy,
+        data,
+        sigma,
+        e0_bounds=fitting_core._auto_e0_bounds(inputs),
+        resolution_peak_energy=inputs.resolution_peak_energy,
+    )
+    profile = np.interp(
+        energy - e0, plan.resolution_energy, plan.resolution_values, left=0, right=0
+    )
+    residual = data - area * profile
+    n = max(3, energy.size // 10)
+    x1, x2 = float(np.median(energy[:n])), float(np.median(energy[-n:]))
+    y1, y2 = float(np.median(residual[:n])), float(np.median(residual[-n:]))
+    slope = (y2 - y1) / (x2 - x1)
+    offset = 0.5 * ((y1 - slope * x1) + (y2 - slope * x2))
+    (start,) = fitting_core._standard_initializations(
+        inputs, StandardModelCandidate(0, BackgroundModel.LINEAR), None
+    )
+    assert start.b0 is not None and start.b1 is not None
+    assert (start.b0.initial_value.hex(), start.b1.initial_value.hex()) == (
+        offset.hex(),
+        slope.hex(),
+    )
+
+
+def test_nonfinite_standard_seed_is_a_per_candidate_fitting_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prepared, selection = synthetic_problem(model_definition())
+    monkeypatch.setattr(
+        fitting_core, "_provisional_elastic", lambda *args, **kwargs: (math.nan, 1.0)
+    )
+    results = evaluate_standard_candidates(prepared, selection, 0)
+    assert len(results) == 9
+    assert all(
+        item.fit is None
+        and item.error_type == "FittingError"
+        and "nonfinite seed" in (item.error_message or "")
+        for item in results
+    )
+
+
+@pytest.mark.parametrize("far_lower", [False, True])
+def test_single_q_passes_only_far_side_as_unbounded_and_checks_actual_limit(
+    monkeypatch: pytest.MonkeyPatch, far_lower: bool
+) -> None:
+    truth = model_definition()
+    prepared, selection = synthetic_problem(truth)
+    lo, hi = (-1e30, 2.0) if far_lower else (-2.0, 1e30)
+    model = SpectralModelDefinition(
+        background=BackgroundModel.CONSTANT, b0=parameter(0.1, lo, hi)
+    )
+
+    def outside_result(
+        residual: Callable[[FloatArray], FloatArray],
+        start: FloatArray,
+        *,
+        bounds: tuple[FloatArray, FloatArray],
+        **kwargs: object,
+    ) -> SimpleNamespace:
+        assert start.tolist() == [0.1]
+        assert (bounds[0][0], bounds[1][0]) == (
+            (-math.inf, hi) if far_lower else (lo, math.inf)
+        )
+        outside = np.asarray([-2e30 if far_lower else 2e30])
+        return SimpleNamespace(x=outside, success=True, fun=residual(outside))
+
+    monkeypatch.setattr(fitting_core, "least_squares", outside_result)
+    side = "lower" if far_lower else "upper"
+    with pytest.raises(FittingError, match=rf"outside the actual user {side} limit"):
+        fit_single_q(prepared, selection, 0, model)
+    assert model.b0 is not None
+    assert (model.b0.lower_bound, model.b0.upper_bound) == (lo, hi)
+
+
+def test_single_q_ordinary_limits_keep_exact_optimizer_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    truth = model_definition(background=BackgroundModel.CONSTANT, b0=0.03)
+    prepared, selection = synthetic_problem(truth, noise_seed=314)
+    model = replace(perturbed(truth), b0=parameter(0.0, -0.5, 0.5))
+    actual = fit_single_q(prepared, selection, 0, model)
+    monkeypatch.setattr(fitting_core, "_FAR_LIMIT_SCALE_RATIO", math.inf, raising=False)
+    baseline = fit_single_q(prepared, selection, 0, model)
+    assert actual.parameters == baseline.parameters
+    assert actual.statistics == baseline.statistics
+    assert actual.covariance is not None and baseline.covariance is not None
+    assert actual.covariance.tobytes() == baseline.covariance.tobytes()
+    assert (
+        actual.standardized_residuals.tobytes()
+        == baseline.standardized_residuals.tobytes()
+    )
+
+
+def test_least_squares_value_error_becomes_fitting_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = model_definition()
+    prepared, selection = synthetic_problem(model)
+
+    def rejected(*args: object, **kwargs: object) -> None:
+        raise ValueError("synthetic optimizer rejection")
+
+    monkeypatch.setattr(fitting_core, "least_squares", rejected)
+    with pytest.raises(
+        FittingError, match="least_squares.*synthetic optimizer rejection"
+    ):
+        fit_single_q(prepared, selection, 0, model)
+
+
 def test_single_retained_energy_coordinate_fails_before_fitting() -> None:
     truth = model_definition()
     prepared, selection = synthetic_problem(

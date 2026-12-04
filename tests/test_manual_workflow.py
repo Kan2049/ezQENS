@@ -12,6 +12,7 @@ import pytest
 
 import ezqens.fitting as fitting_module
 import ezqens.workflow.manual as manual_workflow_module
+import ezqens.workflow.project as project_module
 from ezqens.domain import (
     DiagnosticSeverity,
     FractionalCoverage,
@@ -41,7 +42,7 @@ from ezqens.fitting import (
     SpectralModelDefinition,
 )
 from ezqens.preprocessing import FittingSelection, detect_edge_padding
-from ezqens.resolution import PreparedResolution
+from ezqens.resolution import PreparedResolution, prepare_measured_resolution
 from ezqens.workflow import (
     ManualCenterGroupState,
     ManualComponentKind,
@@ -1075,6 +1076,71 @@ def test_all_q_manual_contexts_match_single_q_resolution(
         assert _prepared_resolution_context_equal(
             row.context.prepared_resolution, single_prepared
         )
+
+
+def test_single_q_context_reuses_exact_dataset_pair_and_preserves_fit_bits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project, sample, resolution = configured_project()
+    preparations = 0
+
+    def counted_prepare(
+        sample_data: ReducedDataset, resolution_data: ReducedDataset
+    ) -> PreparedResolution:
+        nonlocal preparations
+        preparations += 1
+        return prepare_measured_resolution(sample_data, resolution_data)
+
+    monkeypatch.setattr(project_module, "prepare_measured_resolution", counted_prepare)
+    first = resolve_manual_fit_context(project, sample, 0).context
+    next_q = resolve_manual_fit_context(project, sample, 1).context
+    assert first is not None and next_q is not None
+    assert next_q.prepared_resolution is first.prepared_resolution
+    assert preparations == 1
+    uncached = prepare_measured_resolution(sample.dataset, resolution.dataset)
+    assert _prepared_resolution_context_equal(first.prepared_resolution, uncached)
+    for cached, fresh in zip(
+        first.prepared_resolution.spectra, uncached.spectra, strict=True
+    ):
+        assert (
+            cached.normalized_intensity.tobytes()
+            == fresh.normalized_intensity.tobytes()
+        )
+        assert (
+            cached.normalized_uncertainty.tobytes()
+            == fresh.normalized_uncertainty.tobytes()
+        )
+        assert cached.accepted_mask.tobytes() == fresh.accepted_mask.tobytes()
+
+    draft = open_manual_fit_draft(project, sample).with_model(
+        0,
+        ManualModelState(
+            background=BackgroundModel.CONSTANT, b0=intent(1.0, free=True)
+        ),
+    )
+    fit = run_manual_fit(project, draft, 0)
+    reference = fitting_module.fit_single_q(
+        uncached, first.selection, 0, fit.configuration
+    )
+    assert fit.provenance == reference.provenance
+    assert fit.parameters == reference.parameters
+    assert fit.statistics == reference.statistics
+    assert fit.evaluation.total.tobytes() == reference.evaluation.total.tobytes()
+    assert (
+        fit.standardized_residuals.tobytes()
+        == reference.standardized_residuals.tobytes()
+    )
+    assert fit.covariance is not None and reference.covariance is not None
+    assert fit.covariance.tobytes() == reference.covariance.tobytes()
+    assert preparations == 1
+
+    changed_project, _ = replace_project_dataset(
+        project, resolution, replace(resolution.dataset)
+    )
+    separate = resolve_manual_fit_context(changed_project, sample, 0).context
+    assert separate is not None
+    assert separate.prepared_resolution is not first.prepared_resolution
+    assert preparations == 2
 
 
 def test_empty_manual_draft_opens_without_resolution_and_is_not_runnable() -> None:

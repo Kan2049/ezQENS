@@ -11,9 +11,12 @@ from typing import cast
 import numpy as np
 import numpy.typing as npt
 import pytest
+from scipy.optimize import least_squares  # type: ignore[import-untyped]
 
 import ezqens.batch.core as batch_core
+import ezqens.fitting.core as fitting_core
 import ezqens.workflow.multi_q as multi_q_workflow
+import ezqens.workflow.project as project_core
 from ezqens.batch import (
     MultiQBranchResult,
     MultiQExecutionStatus,
@@ -1951,6 +1954,64 @@ def _s5_constraint_model() -> ManualModelState:
     )
 
 
+@pytest.mark.parametrize("violate_limit", [False, True])
+def test_fit_all_q_transferred_far_limit_is_relaxed_but_enforced(
+    multi_q_problem: tuple[
+        PreparedResolution,
+        FittingSelection,
+        tuple[SpectralModelDefinition, ...],
+        FitResult,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+    violate_limit: bool,
+) -> None:
+    prepared, selection, _, _ = multi_q_problem
+    project, _, draft = _workflow_problem(prepared, selection)
+    ref = ParameterReference(BACKGROUND_COMPONENT, ParameterFamily.OFFSET)
+    source = ManualModelState(
+        background=BackgroundModel.CONSTANT,
+        b0=ManualParameterIntent(0.1, user_lower_limit=-1.0, user_upper_limit=1e30),
+    )
+    draft = draft.with_model(2, source).with_model(1, None)
+    anchor = run_manual_fit(project, draft, 2)
+
+    def observe_optimizer(
+        residual: Callable[[FloatArray], FloatArray],
+        start: FloatArray,
+        *,
+        bounds: tuple[FloatArray, FloatArray],
+        **kwargs: object,
+    ) -> object:
+        assert (bounds[0][0], bounds[1][0]) == (-1.0, math.inf)
+        if violate_limit:
+            trial = np.array([2e30])
+            return SimpleNamespace(x=trial, success=True, fun=residual(trial))
+        return cast(object, least_squares(residual, start, bounds=bounds, **kwargs))
+
+    monkeypatch.setattr(fitting_core, "least_squares", observe_optimizer)
+    execution = fit_all_q_from_current_with_adoption(
+        project,
+        draft,
+        anchor_group_index=2,
+        current_fit=anchor,
+        transfer_policy=MultiQConstraintTransferPolicy(source, bounds=frozenset({ref})),
+        fit_excluded_groups=(0, 3, 4),
+    )
+    outcome = execution.branch_result.outcome(1)
+    if violate_limit:
+        assert outcome.status is MultiQFitStatus.FAILED
+        assert outcome.fit_result is None
+        assert "outside the actual user upper limit" in (outcome.error_message or "")
+        assert execution.adopted_draft.setup(1).model is None
+    else:
+        assert outcome.status is MultiQFitStatus.SUCCESS
+        adopted = execution.adopted_draft.setup(1).model
+        assert adopted is not None
+        assert adopted.parameter_intent(ref).user_upper_limit == 1e30
+        assert outcome.fit_result is not None
+        assert outcome.fit_result.parameter_by_reference(ref).upper_bound == 1e30
+
+
 def test_active_transferable_constraints_expose_active_and_cleared_s5_state() -> None:
     model = _s5_constraint_model()
     active = active_transferable_constraints(model)
@@ -3009,7 +3070,15 @@ def test_fresh_selected_autofit_accepts_reprepared_aligned_nan_uncertainty(
         tuple[SpectralModelDefinition, ...],
         FitResult,
     ],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Keep exercising value equivalence rather than the single-Q cache hit.
+    monkeypatch.setattr(
+        project_core,
+        "_prepare_single_group_context",
+        prepare_measured_resolution,
+        raising=False,
+    )
     prepared, selection, _configurations, _anchor = multi_q_problem
     project, sample, draft = _workflow_with_nan_resolution_uncertainty(
         prepared,

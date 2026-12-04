@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from threading import Lock
 from typing import Final
 from uuid import uuid4
 
@@ -856,6 +858,27 @@ def resolve_manual_fit_context(
     return _resolve_manual_fit_contexts(project, sample, (group_index,))[0]
 
 
+_SINGLE_GROUP_PREPARATIONS: deque[PreparedResolution] = deque(maxlen=4)
+_SINGLE_GROUP_PREPARATIONS_LOCK = Lock()
+
+
+def _prepare_single_group_context(
+    sample: ReducedDataset, resolution: ReducedDataset
+) -> PreparedResolution:
+    # Preparation uses the complete immutable dataset pair, not the Q or selection.
+    # Keep strong references through each cached preparation; errors are not cached.
+    with _SINGLE_GROUP_PREPARATIONS_LOCK:
+        for prepared in _SINGLE_GROUP_PREPARATIONS:
+            if (
+                prepared.sample_dataset is sample
+                and prepared.resolution_dataset is resolution
+            ):
+                return prepared
+        prepared = prepare_measured_resolution(sample, resolution)
+        _SINGLE_GROUP_PREPARATIONS.appendleft(prepared)
+        return prepared
+
+
 def resolve_manual_fit_contexts(
     project: WorkflowProject,
     sample: ProjectDataset,
@@ -942,7 +965,12 @@ def _resolve_manual_fit_contexts(
             "the applied Resolution is missing or no longer has Resolution role",
         )
     try:
-        prepared = prepare_measured_resolution(
+        prepare = (
+            prepare_measured_resolution
+            if requested_group is None
+            else _prepare_single_group_context
+        )
+        prepared = prepare(
             current_sample.dataset,
             resolution.dataset,
         )

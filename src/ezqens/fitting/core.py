@@ -54,6 +54,7 @@ from .models import (
 
 FloatArray = npt.NDArray[np.float64]
 _BOUND_INTERIOR_FRACTION: Final[float] = 1.0e-10
+_FAR_LIMIT_SCALE_RATIO: Final[float] = 1.0e16
 _OPTIMIZER: Final[str] = "scipy.optimize.least_squares"
 _METHOD: Final[str] = "trf"
 
@@ -258,6 +259,7 @@ def _parameter_slots(model: SpectralModelDefinition) -> tuple[_ParameterSlot, ..
 def _configuration_values(
     template: SpectralModelDefinition,
     values: npt.ArrayLike,
+    optimizer_bounds: dict[str, tuple[float, float]] | None = None,
 ) -> tuple[
     dict[ParameterReference, ParameterConfiguration], dict[str, ParameterConfiguration]
 ]:
@@ -268,10 +270,13 @@ def _configuration_values(
     by_reference: dict[ParameterReference, ParameterConfiguration] = {}
     by_name: dict[str, ParameterConfiguration] = {}
     for slot, value in zip(slots, parameter_values, strict=True):
+        bounds = (slot.configuration.lower_bound, slot.configuration.upper_bound)
+        if optimizer_bounds is not None:
+            bounds = optimizer_bounds.get(slot.name, bounds)
         configuration = ParameterConfiguration(
             initial_value=float(value),
-            lower_bound=slot.configuration.lower_bound,
-            upper_bound=slot.configuration.upper_bound,
+            lower_bound=bounds[0],
+            upper_bound=bounds[1],
             free=slot.configuration.free,
         )
         by_name[slot.name] = configuration
@@ -283,8 +288,9 @@ def _configuration_values(
 def _model_from_values(
     template: SpectralModelDefinition,
     values: npt.ArrayLike,
+    optimizer_bounds: dict[str, tuple[float, float]] | None = None,
 ) -> SpectralModelDefinition:
-    configurations, named = _configuration_values(template, values)
+    configurations, named = _configuration_values(template, values, optimizer_bounds)
 
     def resolved(reference: ParameterReference) -> ParameterConfiguration:
         return configurations[reference]
@@ -1042,6 +1048,52 @@ def manual_fit_readiness(
     return ManualFitReadiness(True)
 
 
+def _omit_far_user_limits(
+    inputs: _FitInputs,
+    slots: tuple[_ParameterSlot, ...],
+    free_indices: tuple[int, ...],
+    start: FloatArray,
+    lower: FloatArray,
+    upper: FloatArray,
+) -> dict[str, tuple[float, float]]:
+    """Relax only optimizer limits far from both the start and the data scale."""
+
+    window = float(inputs.energy[-1] - inputs.energy[0])
+    signal = max(float(np.max(np.abs(inputs.intensity))), float(np.max(inputs.sigma)))
+    scales = {
+        ParameterFamily.AREA: signal * window,
+        ParameterFamily.FWHM: window,
+        ParameterFamily.OFFSET: signal,
+        ParameterFamily.SLOPE: signal / window,
+    }
+    omitted: dict[str, tuple[float, float]] = {}
+    for index, slot_index in enumerate(free_indices):
+        slot = slots[slot_index]
+        family = slot.references[0].family
+        if family is ParameterFamily.CENTER:
+            # Center coverage is always bounded by the fixed convolution plan.
+            continue
+        initial = float(start[index])
+        scale = max(abs(initial), scales[family])
+        if not math.isfinite(scale) or scale <= 0.0:
+            continue
+        lo, hi = float(lower[index]), float(upper[index])
+        # Area/FWHM lower bounds enforce core positivity and are never omitted.
+        omit_lower = (
+            family in (ParameterFamily.OFFSET, ParameterFamily.SLOPE)
+            and math.isfinite(lo)
+            and initial / scale - lo / scale > _FAR_LIMIT_SCALE_RATIO
+        )
+        omit_upper = (
+            math.isfinite(hi) and hi / scale - initial / scale > _FAR_LIMIT_SCALE_RATIO
+        )
+        if omit_lower or omit_upper:
+            lower[index] = -math.inf if omit_lower else lo
+            upper[index] = math.inf if omit_upper else hi
+            omitted[slot.name] = (float(lower[index]), float(upper[index]))
+    return omitted
+
+
 def _fit_with_starts(
     prepared_resolution: PreparedResolution,
     selection: FittingSelection,
@@ -1049,6 +1101,7 @@ def _fit_with_starts(
     models: Sequence[SpectralModelDefinition],
     *,
     max_nfev: int,
+    manual_user_limits: bool = False,
 ) -> FitResult:
     if not models:
         raise FittingError("at least one model initialization is required")
@@ -1098,7 +1151,13 @@ def _fit_with_starts(
     )
     plan = inputs.plan
     initial, lower, upper, free_indices = _free_problem(template)
-    del initial
+    optimizer_bounds = (
+        _omit_far_user_limits(
+            inputs, template_slots, free_indices, initial, lower, upper
+        )
+        if manual_user_limits and free_indices
+        else {}
+    )
 
     def residual(
         free_values: npt.ArrayLike, start_model: SpectralModelDefinition
@@ -1106,7 +1165,7 @@ def _fit_with_starts(
         full_values = _expand_free_values(start_model, free_indices, free_values)
         evaluation = evaluate_spectral_model(
             plan,
-            _model_from_values(start_model, full_values),
+            _model_from_values(start_model, full_values, optimizer_bounds),
             inputs.energy,
         )
         return np.asarray(
@@ -1146,14 +1205,19 @@ def _fit_with_starts(
             if start_free_indices != free_indices:
                 raise FittingError("optimizer starts have inconsistent free parameters")
             started = time.perf_counter()
-            optimized = least_squares(
-                lambda values, current=start_model: residual(values, current),
-                start,
-                bounds=(lower, upper),
-                method=_METHOD,
-                x_scale="jac",
-                max_nfev=max_nfev,
-            )
+            try:
+                optimized = least_squares(
+                    lambda values, current=start_model: residual(values, current),
+                    start,
+                    bounds=(lower, upper),
+                    method=_METHOD,
+                    x_scale="jac",
+                    max_nfev=max_nfev,
+                )
+            except ValueError as optimizer_error:
+                raise FittingError(
+                    f"least_squares could not fit the model: {optimizer_error}"
+                ) from optimizer_error
             elapsed = time.perf_counter() - started
             solutions.append(
                 _Solution(
@@ -1172,6 +1236,18 @@ def _fit_with_starts(
     )
     best_model = models[best.start_index]
     full_values = _expand_free_values(best_model, free_indices, best.optimized.x)
+    for slot, fitted_value in zip(template_slots, full_values, strict=True):
+        if slot.name not in optimizer_bounds:
+            continue
+        value = float(fitted_value)
+        bounds = slot.configuration
+        if not bounds.lower_bound <= value <= bounds.upper_bound:
+            side = "lower" if value < bounds.lower_bound else "upper"
+            limit = bounds.lower_bound if side == "lower" else bounds.upper_bound
+            raise FittingError(
+                f"{slot.name}: fitted value {value!r} is outside the actual user "
+                f"{side} limit {limit!r} omitted during optimization"
+            )
     free_covariance, singular_values, rank, condition = _covariance_from_jacobian(
         np.asarray(best.optimized.jac, dtype=np.float64)
     )
@@ -1469,6 +1545,7 @@ def fit_single_q(
         group_index,
         (model,),
         max_nfev=max_nfev,
+        manual_user_limits=True,
     )
 
 
@@ -1551,13 +1628,17 @@ def _standard_initializations(
     right_x = float(np.median(energy[-edge_count:]))
     left_y = float(np.median(residual[:edge_count]))
     right_y = float(np.median(residual[-edge_count:]))
-    b1 = (right_y - left_y) / (right_x - left_x)
+    b1 = 0.0 if edge_count == energy.size else (right_y - left_y) / (right_x - left_x)
     b0 = 0.5 * ((left_y - b1 * left_x) + (right_y - b1 * right_x))
     qe_residual = residual - b0 - b1 * energy
     qe_area = max(
         float(np.trapezoid(np.maximum(qe_residual, 0.0), energy)),
         0.02 * max(float(np.trapezoid(np.abs(data), energy)), 1.0e-10),
     )
+    if not all(math.isfinite(value) for value in (e0, elastic_area, b0, b1, qe_area)):
+        raise FittingError(
+            "standard candidate initialization produced a nonfinite seed"
+        )
     resolution_width = _profile_fwhm(plan.resolution_energy, plan.resolution_values)
     width_seeds = (
         0.25 * resolution_width,
@@ -1572,6 +1653,10 @@ def _standard_initializations(
         lower: float = -math.inf,
         upper: float = math.inf,
     ) -> ParameterConfiguration:
+        if not math.isfinite(initial):
+            raise FittingError(
+                "standard candidate initialization produced a nonfinite seed"
+            )
         clipped = float(np.clip(initial, lower, upper))
         return ParameterConfiguration(clipped, lower, upper)
 

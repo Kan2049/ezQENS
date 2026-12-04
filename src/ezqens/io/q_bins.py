@@ -15,6 +15,7 @@ from ezqens.domain import (
     QBins,
     fixed_width_q_bins,
 )
+from ezqens.io.importers._text import read_text_lines
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,7 +46,7 @@ def _fail(code: str, message: str, *, row: int | None = None) -> NoReturn:
 def _read_four_values(path: Path) -> tuple[float, ...]:
     lines = tuple(
         (row, line.strip())
-        for row, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        for row, line in enumerate(read_text_lines(path), 1)
         if line.strip()
     )
     if len(lines) != 4 or any(len(line.split()) != 1 for _, line in lines):

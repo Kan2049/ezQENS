@@ -75,6 +75,22 @@ def test_dave_one_group_preserves_values_and_order() -> None:
     assert dataset.shared_energy_grid
 
 
+def test_dave_whitespace_only_group_label_is_a_structured_import_failure(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "blank_label.dat"
+    source.write_text(
+        "#Begin\n#Group Number:   \n#X Value Intensity dIntensity\n"
+        "-1 2 0.1\n0 3 0.1\n1 2 0.1\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ImportValidationError) as raised:
+        import_reduced_data(source, role=SpectrumRole.SAMPLE)
+    assert {(item.code, item.row) for item in raised.value.diagnostics} == {
+        ("dave_group_label_empty", 2)
+    }
+
+
 def test_mantid_xye_blocks_preserve_order_grids_values_and_missing_metadata() -> None:
     dataset = import_reduced_data(
         FIXTURES / "mantid_xye_blocks.txt",

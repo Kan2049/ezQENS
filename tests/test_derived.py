@@ -296,6 +296,41 @@ def test_invalid_fwhm_retains_value_but_has_no_tau(fwhm: float) -> None:
 
 
 @pytest.mark.parametrize(
+    ("fwhm", "fixed"), [(1.0e-310, True), (1.0e-200, False), (1.0e-160, False)]
+)
+def test_unrepresentable_tau_or_propagated_error_is_unavailable(
+    fwhm: float, fixed: bool
+) -> None:
+    fit = _fit(
+        _model(),
+        q_value=0.5,
+        fwhm_values={L1: fwhm},
+        fixed_fwhm=frozenset({L1}) if fixed else frozenset(),
+    )
+    branch, q_bins = _branch(fit)
+    width = derive_qens(branch, q_bins).point(0).lorentzians[0]
+    assert width.fwhm_mev == fwhm
+    assert width.validity is DerivedValueStatus.UNAVAILABLE
+    assert width.tau_ps is width.tau_standard_error_ps is None
+    assert width.warnings[0].code is DerivedWarningCode.TAU_UNREPRESENTABLE
+
+
+def test_eisf_is_unavailable_when_squared_total_area_underflows() -> None:
+    fit = _fit(
+        _model(),
+        q_value=0.5,
+        area_values={ELASTIC_COMPONENT: 2.0e-200, L1: 1.0e-200},
+    )
+    branch, q_bins = _branch(fit)
+    eisf = derive_qens(branch, q_bins).point(0).eisf
+    assert eisf is not None
+    assert eisf.validity is DerivedValueStatus.UNAVAILABLE
+    assert eisf.value is eisf.standard_error is None
+    assert eisf.warnings[0].code is DerivedWarningCode.EISF_UNDEFINED
+    assert "too small" in eisf.warnings[0].message
+
+
+@pytest.mark.parametrize(
     ("model", "expected"),
     [
         (_model(lorentzian_identities=()), 1.0),

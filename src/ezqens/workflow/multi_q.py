@@ -1791,6 +1791,8 @@ def _prepared_resolution_context_equal(
 ) -> bool:
     """Compare the complete active measured-kernel context without aliasing it."""
 
+    if first is second:
+        return True
     return (
         first.sample_dataset is second.sample_dataset
         and first.resolution_dataset is second.resolution_dataset

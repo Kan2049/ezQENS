@@ -46,6 +46,9 @@ Required convention cases include:
 - FWHM is persisted and displayed as FWHM, never silently HWHM;
 - `tau_ps = 1.3164239138 / Gamma_meV` for representative positive widths;
 - zero/negative/nonfinite FWHM yields invalid tau plus warning;
+- arithmetic overflow or division by zero in tau or its propagated error
+  yields unavailable tau plus warning; a total area whose square underflows
+  to zero yields unavailable EISF plus warning;
 - experimental EISF uses integrated elastic and individual quasielastic areas;
 - relaxation-time uncertainty follows analytic FWHM-error propagation, while a
   fixed FWHM has unavailable rather than zero statistical uncertainty;
@@ -58,6 +61,13 @@ Required convention cases include:
 - only finite, strictly positive sigma is statistically valid;
 - invalid sigma remains in original arrays and is automatically masked;
 - the fit fails before nonpositive statistical degrees of freedom;
+- three-point AutoFit handles coincident seed windows; larger seed windows
+  retain the existing arithmetic and nonfinite seeds fail per candidate;
+- Manual far-limit handling preserves core and ordinary user bounds, rejects
+  out-of-limit optimizer results before adoption, and gives a structured
+  fitting failure for optimizer input errors;
+- repeated single-Q context resolution reuses bit-identical default Resolution
+  preparation by dataset identity;
 - direct elastic evaluation scales unit-area measured resolution without a
   discrete delta;
 - batch and derived-result exclusions remain distinct; and
@@ -76,6 +86,8 @@ Public synthetic text fixtures cover the following contracts.
 - Ambiguous input returns plausible alternatives instead of guessing.
 - Identical contents with different extensions classify identically.
 - Malformed headers return structural diagnostics.
+- Unreadable or undecodable text and blank DAVE group labels return structured
+  import errors; UTF-8 BOMs are accepted by the DAVE Q-bin reader.
 - Detection results include proposal, concise evidence, counts, required and
   extra columns, diagnostics, and alternatives.
 - Detection contains no confidence, extension, override-history, or GUI

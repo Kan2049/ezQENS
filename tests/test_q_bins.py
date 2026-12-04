@@ -20,6 +20,26 @@ from ezqens.io import parse_dave_q_bins
 FIXTURES = Path(__file__).parent / "fixtures" / "q_bins"
 
 
+def test_dave_q_bins_accept_utf8_bom(tmp_path: Path) -> None:
+    source = tmp_path / "QbinParameters"
+    source.write_text("0\n1\n10\n0.1\n", encoding="utf-8-sig")
+    assert parse_dave_q_bins(source).reported_group_count == 10
+
+
+@pytest.mark.parametrize("invalid_encoding", [False, True])
+def test_dave_q_bin_read_failures_are_structured(
+    tmp_path: Path, invalid_encoding: bool
+) -> None:
+    source = tmp_path / "QbinParameters"
+    if invalid_encoding:
+        source.write_bytes(b"private input\xff")
+    with pytest.raises(ImportValidationError) as raised:
+        parse_dave_q_bins(source)
+    diagnostic = raised.value.diagnostics[0]
+    assert diagnostic.code == "source_read_failed"
+    assert "private input" not in diagnostic.message
+
+
 def make_dataset(group_count: int = 2) -> ReducedDataset:
     spectra = tuple(
         Spectrum(

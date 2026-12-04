@@ -620,6 +620,16 @@ def _import_dave_groups(
         *_dave_number_channels_diagnostic(header_entries),
     ]
     for group_index, marker in enumerate(markers):
+        if not marker.label:
+            diagnostics.append(
+                ImportDiagnostic(
+                    code="dave_group_label_empty",
+                    severity=DiagnosticSeverity.ERROR,
+                    message="DAVE group marker requires a nonblank label",
+                    row=marker.line_number,
+                )
+            )
+            continue
         end_index = (
             markers[group_index + 1].line_index
             if group_index + 1 < len(markers)
