@@ -18,9 +18,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
-    QLabel,
     QPushButton,
-    QToolButton,
 )
 
 from ezqens.domain import QBins, ReducedDataset, Spectrum, SpectrumRole
@@ -1864,13 +1862,13 @@ def test_visible_apply_boundary_to_all_uses_real_confirmation_atomically(
     QTest.mouseClick(window.mask_boundary_all_button, Qt.MouseButton.LeftButton)
     assert window._mask_draft.selection is before
 
-    QTimer.singleShot(0, lambda: click_dialog_button("Apply to All Groups"))
+    QTimer.singleShot(0, lambda: click_dialog_button("Apply to All Q"))
     QTest.mouseClick(window.mask_boundary_all_button, Qt.MouseButton.LeftButton)
     application.processEvents()
 
     assert seen_titles == [
-        "Apply Boundary to All Groups",
-        "Apply Boundary to All Groups",
+        "Apply to All Q",
+        "Apply to All Q",
     ]
     assert window._mask_draft.selection.ranges == before.ranges
     window.dataset_view.set_current_group(1)
@@ -2235,12 +2233,12 @@ def test_rerun_button_absorbs_checked_and_uses_real_confirmation(
     def confirm_rerun() -> None:
         dialog = application.activeModalWidget()
         assert isinstance(dialog, QDialog)
-        assert dialog.windowTitle() == "Re-run AutoMask"
+        assert dialog.windowTitle() == "Run AutoMask"
         seen_dialogs.append(dialog)
         button = next(
             item
             for item in dialog.findChildren(QPushButton)
-            if item.text() == "Re-run AutoMask"
+            if item.text() == "Run AutoMask"
         )
         QTest.mouseClick(button, Qt.MouseButton.LeftButton)
 
@@ -2622,7 +2620,7 @@ def test_mask_task_resolves_before_current_sample_becomes_resolution(
     assert window.dataset_view._mask_points == []
     assert window.mask_task_bar.isHidden()
     assert not window.mask_boundary_button.isChecked()
-    assert not window.mask_exclude_button.isChecked()
+    assert not window.mask_exclude_button.isEnabled()
     window.close()
 
 
@@ -2893,71 +2891,6 @@ def test_non_open_role_change_keeps_the_open_mask_task_on_its_requested_dataset(
     assert window._mask_draft is draft
     assert window._mask_draft_owner is first
     assert draft.selection.dataset is first.dataset
-    window.close()
-
-
-def test_mask_toolbar_groups_direct_tools_above_task_actions(
-    application: QApplication,
-) -> None:
-    window = MainWindow()
-    project = window.workspace.new_project()
-    state = window.workspace.add_dataset(project, _dataset(units=("meV", "counts")))
-    window.open_dataset(project, state)
-    window.enter_mask_task()
-
-    layout = window.mask_task_bar.layout()
-    assert layout is not None
-    assert layout.indexOf(window.mask_tool_row) == 0
-    assert layout.indexOf(window.mask_action_row) == 1
-    assert [
-        button.text() for button in window.mask_tool_row.findChildren(QToolButton)
-    ] == [
-        "Boundary",
-        "Apply to All Groups…",
-        "Rectangle",
-        "Lasso",
-        "Exclude",
-        "Restore",
-    ]
-    assert [
-        button.text() for button in window.mask_action_row.findChildren(QToolButton)
-    ] == [
-        "Undo",
-        "Redo",
-        "Disable AutoMask",
-        "Reset Group",
-        "Reset All",
-        "Re-run AutoMask…",
-        "Save",
-        "Close",
-    ]
-    assert window.mask_boundary_button.isChecked()
-    assert window.mask_exclude_button.isChecked()
-    assert not hasattr(window, "mask_operation_label")
-    tool_layout = window.mask_tool_row.layout()
-    action_layout = window.mask_action_row.layout()
-    assert tool_layout is not None
-    assert action_layout is not None
-    tool_spacer = tool_layout.itemAt(1)
-    action_spacer = action_layout.itemAt(0)
-    assert tool_spacer is not None
-    assert action_spacer is not None
-    assert tool_spacer.spacerItem() is not None
-    assert action_spacer.spacerItem() is not None
-
-    window.show()
-    application.processEvents()
-    assert window.mask_restore_button.geometry().right() == (
-        window.mask_close_button.geometry().right()
-    )
-    title = window.mask_task_bar.findChild(QLabel, "maskTaskTitle")
-    assert title is not None
-    assert title.geometry().left() < window.mask_boundary_button.geometry().left()
-
-    window._set_mask_tool("lasso", True)
-    window._set_mask_operation("restore", True)
-    assert window.mask_lasso_button.isChecked()
-    assert window.mask_restore_button.isChecked()
     window.close()
 
 

@@ -533,6 +533,22 @@ The Edit menu offers Undo Mask Edit and Redo Mask Edit with the platform
 shortcuts. They are enabled in the Mask task when its edit history allows.
 Focused text fields keep their own text undo and redo.
 
+The spectrum toolbar sits at the right of the Dataset View spectrum title,
+above the plotting area. It offers Reset View, Box Zoom and Pan. Reset View
+matches a double-click on the spectrum. Box Zoom is the default left-drag
+tool. Pan keeps the manual view, subject to the same Lock Y and Group
+navigation rules as Box Zoom. Escape cancels an active drag.
+
+Opening Mask selects Boundary. Box Zoom, Pan, Rectangle, Lasso and Boundary
+are mutually exclusive. Rectangle and Lasso start in Exclude and offer
+Restore. Apply to All Q copies the current energy boundary to every Q.
+The centred Mask toolbar also offers Run AutoMask, Disable AutoMask, Reset Q,
+Reset All, Undo, Redo, Save and Close. Closing Mask selects Box Zoom.
+The toolbar widens its column gaps when space permits. It adds a fixed-width
+tool hint in two lines and then in one line as more space becomes available.
+Each hint form starts at the standard gaps, and the controls and hint are
+centred together. Rectangle and Lasso hints reflect Exclude or Restore.
+
 One self-contained .ezqens file stores both Project names (display and
 workflow), the full workflow and measured datasets, sidebar metadata and order,
 committed Masks, Q Methods, preserved Q sources, and fitting sessions with their
@@ -552,16 +568,20 @@ Resolution is applied, AutoFit replaces Apply Resolution. Opening the Inspector
 on a fit-ready Sample opens Fitting Parameters. The Analysis menu also offers
 Fitting Parameters.
 
-Measured spectra use discrete markers and available error bars. Measured
-coordinates define the automatic energy range. When the Sample view computes
-its intensity range, it includes the current fitted total and components within
+Measured spectra use discrete markers and available error bars. The Sample view
+frames retained measurements in normal view and includes excluded points in
+Mask. The same points define the automatic energy range across all Y scales.
+Log hides nonpositive markers at those energies. The intensity range also
+includes the displayed fitted total and components within
 measured energy support. In Log the range starts at the lowest positive
 plotted value, clamped to at least one hundredth of the 10th percentile of
 visible positive measurements, using linear interpolation. The usual axis
 margin is then applied. Linear and SymLog
 include signed values. AutoFit uses the same rule across all displayed candidates
-when computing one shared intensity range. Live previews and fit completion
-keep the current view. The Y limits and scale transform stay fixed during a
+when computing one shared intensity range. Mask edits, entering or leaving Mask,
+Manual component changes, live previews and fit completion keep the current
+view. Mask shading for runs adjacent to a dashed boundary extends to that line.
+The Y limits and scale transform stay fixed during a
 scrub. Accepting a scrub on a new Group or changing Groups with a discrete
 action recomputes the Y range and transform, unless Lock Y is enabled in the
 Dataset View.

@@ -3171,6 +3171,14 @@ def test_fit_all_q_async_navigation_status_and_result_save_lifecycle(
         "fit_all_q_from_current_with_adoption",
         fake_fit_all_q,
     )
+    view = window.dataset_view
+    view.set_y_range_locked(False)
+    axes = view.spectrum_axes
+    assert axes is not None
+    x_limits = (-1.3, 1.4)
+    y_limits = (0.25, 4.5)
+    axes.set_xlim(x_limits)
+    axes.set_ylim(y_limits)
     window._start_fit_all_q(session, current, policy)
     try:
         deadline = time.monotonic() + 2.0
@@ -3192,6 +3200,11 @@ def test_fit_all_q_async_navigation_status_and_result_save_lifecycle(
             application.processEvents()
             time.sleep(0.005)
         assert window.dataset_view.current_group_index == 1
+        assert view.spectrum_axes is not None
+        assert (view.spectrum_axes.get_xlim(), view.spectrum_axes.get_ylim()) == (
+            x_limits,
+            y_limits,
+        )
         assert_displayed_fit(1)
         assert not window.dataset_view.group_spinbox.isEnabled()
         assert _current_fit(session) is current
@@ -3207,6 +3220,11 @@ def test_fit_all_q_async_navigation_status_and_result_save_lifecycle(
     application.processEvents()
     assert window._active_fit_all_q_generation is None
     assert window.dataset_view.current_group_index == 0
+    assert view.spectrum_axes is not None
+    assert (view.spectrum_axes.get_xlim(), view.spectrum_axes.get_ylim()) == (
+        x_limits,
+        y_limits,
+    )
     assert window.dataset_view.group_spinbox.isEnabled()
     assert _current_matches_branch(session, branch)
     assert session.result_workspace.saved_results == ()

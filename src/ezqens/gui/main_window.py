@@ -34,12 +34,15 @@ from PySide6.QtGui import (
     QKeySequence,
     QPainter,
     QPaintEvent,
+    QResizeEvent,
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QDialog,
     QFileDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -106,7 +109,12 @@ from ezqens.gui.export_gui import (
     save_figure,
     write_exports,
 )
-from ezqens.gui.icons import IconName, apply_disclosure_icon, load_icon
+from ezqens.gui.icons import (
+    IconName,
+    apply_disclosure_icon,
+    icon_tool_button,
+    load_icon,
+)
 from ezqens.gui.manual_fit import (
     ManualFitEditor,
     ManualFitLifecycle,
@@ -646,6 +654,131 @@ class _InspectorResolutionRow(QWidget):
                 label.contentsRect().width(),
             )
         )
+
+
+_MASK_TOOL_HINTS = {
+    "boundary": (
+        "Boundary: drag a dashed line,",
+        "or click its number to type a value",
+    ),
+    "rectangle": ("Rectangle: drag a box", "to exclude points"),
+    "rectangle-restore": ("Rectangle: drag a box", "to restore points"),
+    "lasso": ("Lasso: draw around points", "to exclude them"),
+    "lasso-restore": ("Lasso: draw around points", "to restore them"),
+    "zoom": ("Box Zoom: drag a box to zoom in;", "double-click to reset"),
+    "pan": ("Pan: drag to move the view;", "double-click to reset"),
+}
+
+
+class _MaskToolbar(QFrame):
+    """Centre the controls with room for wider gaps or the current tool hint."""
+
+    def __init__(self, history: tuple[QToolButton, QToolButton]) -> None:
+        super().__init__()
+        self.setObjectName("maskTaskBar")
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self._history = history
+        self._labelled_width = 0
+        self._width_state = 0
+        self._hint_widths = (0, 0)
+        self._hint_lines = _MASK_TOOL_HINTS["boundary"]
+        tokens = DEFAULT_LAYOUT_TOKENS
+        columns = QWidget(self)
+        columns.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        self.grid = QGridLayout(columns)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setSpacing(tokens.toolbar_spacing)
+        self._hint_slot = QWidget(self)
+        hint_layout = QVBoxLayout(self._hint_slot)
+        hint_layout.setContentsMargins(tokens.mask_toolbar_hint_spacing, 0, 0, 0)
+        hint_layout.setSpacing(tokens.toolbar_spacing)
+        self.tool_hint = QLabel()
+        self.tool_hint_second_line = QLabel()
+        for label in (self.tool_hint, self.tool_hint_second_line):
+            label.setProperty("muted", True)
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setFixedHeight(tokens.control_height)
+            hint_layout.addWidget(label)
+        self._hint_slot.hide()
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, tokens.row_spacing)
+        row.setSpacing(0)
+        row.addStretch()
+        row.addWidget(columns)
+        row.addWidget(self._hint_slot)
+        row.addStretch()
+
+    def update_history_width(self) -> None:
+        for button in self._history:
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.grid.setHorizontalSpacing(DEFAULT_LAYOUT_TOKENS.toolbar_spacing)
+        self._labelled_width = self.grid.sizeHint().width()
+        self.tool_hint.ensurePolished()
+        advance = self.tool_hint.fontMetrics().horizontalAdvance
+        hints = _MASK_TOOL_HINTS.values()
+        gap = DEFAULT_LAYOUT_TOKENS.mask_toolbar_hint_spacing
+        self._hint_widths = (
+            gap + max(advance(line) for hint in hints for line in hint),
+            gap + max(advance(" ".join(hint)) for hint in hints),
+        )
+        self._update_width_state()
+
+    def set_tool_hint(self, tool: str) -> None:
+        self._hint_lines = _MASK_TOOL_HINTS[tool]
+        self._update_hint()
+
+    def _update_hint(self) -> None:
+        first, second = self._hint_lines
+        self.tool_hint.setText(f"{first} {second}" if self._width_state == 3 else first)
+        self.tool_hint_second_line.setText(second)
+        self.tool_hint_second_line.setVisible(self._width_state == 2)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._update_width_state()
+
+    def _update_width_state(self) -> None:
+        if not self._labelled_width:
+            return
+        tokens = DEFAULT_LAYOUT_TOKENS
+        widths = (
+            self._labelled_width,
+            self._labelled_width + self._hint_widths[0],
+            self._labelled_width + self._hint_widths[1],
+        )
+        state = self._width_state
+        while state < len(widths) and self.width() >= (
+            widths[state] + tokens.mask_toolbar_hint_hysteresis
+        ):
+            state += 1
+        while state and self.width() < widths[state - 1]:
+            state -= 1
+        self._width_state = state
+        if state >= 2:
+            self._hint_slot.setFixedWidth(self._hint_widths[state - 2])
+        self._hint_slot.setVisible(state >= 2)
+        self._update_hint()
+
+        gaps = self.grid.columnCount() - 1
+        extra = (
+            max(
+                0,
+                self.width() - widths[state - 1] - tokens.mask_toolbar_hint_hysteresis,
+            )
+            if state
+            else 0
+        )
+        self.grid.setHorizontalSpacing(
+            min(tokens.mask_toolbar_max_spacing, tokens.toolbar_spacing + extra // gaps)
+        )
+        style = (
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+            if state
+            else Qt.ToolButtonStyle.ToolButtonIconOnly
+        )
+        for button in self._history:
+            button.setToolButtonStyle(style)
 
 
 class MainWindow(QMainWindow):
@@ -1310,41 +1443,33 @@ class MainWindow(QMainWindow):
         self._sync_inspector_controls(False)
         return central_workspace
 
-    def _build_mask_task_bar(self) -> QFrame:
+    def _build_mask_task_bar(self) -> _MaskToolbar:
         """Create the compact local controls for the Mask editing task."""
 
-        bar = QFrame()
-        bar.setObjectName("maskTaskBar")
-        title = QLabel("Mask editing")
-        title.setObjectName("maskTaskTitle")
-        self.mask_boundary_button = QToolButton()
-        self.mask_boundary_button.setText("Boundary")
-        self.mask_boundary_button.setToolTip("Drag a visible Mask boundary")
+        self.mask_boundary_button = icon_tool_button(
+            "Boundary", "Boundary · Drag a visible Mask boundary"
+        )
         self.mask_boundary_all_button = QToolButton()
-        self.mask_boundary_all_button.setText("Apply to All Groups…")
+        self.mask_boundary_all_button.setText("Apply to All Q")
         self.mask_boundary_all_button.setToolTip(
-            "Apply the current energy boundary to every Group",
+            "Apply the current energy boundary to every Q",
         )
         self.mask_boundary_all_button.clicked.connect(
             lambda _checked=False: self._apply_mask_boundary_to_all_groups(),
         )
-        self.mask_rectangle_button = QToolButton()
-        self.mask_rectangle_button.setText("Rectangle")
-        self.mask_rectangle_button.setToolTip(
-            "Exclude or restore points in a rectangle"
+        self.mask_rectangle_button = icon_tool_button(
+            "Rectangle", "Rectangle · Exclude or restore points in a rectangle"
         )
-        self.mask_lasso_button = QToolButton()
-        self.mask_lasso_button.setText("Lasso")
-        self.mask_lasso_button.setToolTip("Exclude or restore points in a lasso")
-        for button, tool in (
-            (self.mask_boundary_button, "boundary"),
-            (self.mask_rectangle_button, "rectangle"),
-            (self.mask_lasso_button, "lasso"),
-        ):
+        self.mask_lasso_button = icon_tool_button(
+            "Lasso", "Lasso · Exclude or restore points in a lasso"
+        )
+        for button, tool in self._mask_tool_buttons():
             button.setCheckable(True)
+            self.dataset_view.drag_tool_group.addButton(button)
             button.clicked.connect(
                 lambda checked, value=tool: self._set_mask_tool(value, checked),
             )
+        self.dataset_view.drag_tool_changed.connect(self._sync_mask_operation_controls)
         self.mask_exclude_button = QToolButton()
         self.mask_exclude_button.setText("Exclude")
         self.mask_exclude_button.setToolTip("Exclude selected points")
@@ -1380,7 +1505,8 @@ class MainWindow(QMainWindow):
         )
         self.mask_disable_auto_button.clicked.connect(self._disable_auto_mask)
         self.mask_reset_group_button = QToolButton()
-        self.mask_reset_group_button.setText("Reset Group")
+        self.mask_reset_group_button.setText("Reset Q")
+        self.mask_reset_group_button.setToolTip("Reset the mask for the current Q")
         self.mask_reset_group_button.clicked.connect(self._reset_mask_group)
         self.mask_reset_all_button = QToolButton()
         self.mask_reset_all_button.setText("Reset All")
@@ -1388,7 +1514,7 @@ class MainWindow(QMainWindow):
             lambda _checked=False: self._reset_mask_all(),
         )
         self.mask_rerun_button = QToolButton()
-        self.mask_rerun_button.setText("Re-run AutoMask…")
+        self.mask_rerun_button.setText("Run AutoMask")
         self.mask_rerun_button.clicked.connect(
             lambda _checked=False: self.rerun_auto_mask(),
         )
@@ -1404,46 +1530,47 @@ class MainWindow(QMainWindow):
         self.mask_close_button.setToolTip("Close Mask editing")
         self.mask_close_button.clicked.connect(lambda: self.close_mask_task())
 
-        self.mask_tool_row = QWidget(bar)
-        self.mask_tool_row.setObjectName("maskToolRow")
-        tool_layout = QHBoxLayout(self.mask_tool_row)
+        operations = QButtonGroup(self)
+        operations.addButton(self.mask_exclude_button)
+        operations.addButton(self.mask_restore_button)
+        self.mask_exclude_button.setChecked(True)
+        bar = _MaskToolbar((self.mask_undo_button, self.mask_redo_button))
+        tools = QWidget(bar)
+        tool_layout = QHBoxLayout(tools)
         tool_layout.setContentsMargins(0, 0, 0, 0)
-        tool_layout.setSpacing(4)
-        self._mask_tool_layout = tool_layout
-        tool_layout.addWidget(title)
-        tool_layout.addStretch(1)
-        tool_layout.addWidget(self.mask_boundary_button)
-        tool_layout.addWidget(self.mask_boundary_all_button)
-        tool_layout.addWidget(self.mask_rectangle_button)
-        tool_layout.addWidget(self.mask_lasso_button)
-        tool_layout.addSpacing(6)
-        tool_layout.addWidget(self.mask_exclude_button)
-        tool_layout.addWidget(self.mask_restore_button)
+        tool_layout.setSpacing(DEFAULT_LAYOUT_TOKENS.toolbar_spacing)
+        tool_layout.addStretch()
+        for button, _tool in self._mask_tool_buttons():
+            tool_layout.addWidget(button)
+        tool_layout.addStretch()
 
-        self.mask_action_row = QWidget(bar)
-        self.mask_action_row.setObjectName("maskActionRow")
-        action_layout = QHBoxLayout(self.mask_action_row)
-        action_layout.setContentsMargins(0, 0, 0, 0)
-        action_layout.setSpacing(4)
-        self._mask_action_layout = action_layout
-        action_layout.addStretch(1)
-        action_layout.addWidget(self.mask_undo_button)
-        action_layout.addWidget(self.mask_redo_button)
-        action_layout.addWidget(self.mask_disable_auto_button)
-        action_layout.addWidget(self.mask_reset_group_button)
-        action_layout.addWidget(self.mask_reset_all_button)
-        action_layout.addWidget(self.mask_rerun_button)
-        action_layout.addWidget(self.mask_save_button)
-        action_layout.addWidget(self.mask_close_button)
-
-        layout = QVBoxLayout(bar)
-        layout.setContentsMargins(0, 0, 0, 4)
-        layout.setSpacing(4)
-        self._mask_task_layout = layout
-        layout.addWidget(self.mask_tool_row)
-        layout.addWidget(self.mask_action_row)
+        separator = QFrame(bar)
+        separator.setObjectName("maskToolbarSeparator")
+        separator.setFrameShape(QFrame.Shape.VLine)
+        bar.grid.addWidget(separator, 0, 2, 2, 1)
+        for column, (top, bottom) in (
+            (0, (self.mask_exclude_button, self.mask_restore_button)),
+            (1, (tools, self.mask_boundary_all_button)),
+            (3, (self.mask_rerun_button, self.mask_disable_auto_button)),
+            (4, (self.mask_reset_group_button, self.mask_reset_all_button)),
+            (5, (self.mask_undo_button, self.mask_redo_button)),
+            (6, (self.mask_save_button, self.mask_close_button)),
+        ):
+            for row, control in enumerate((top, bottom)):
+                control.setFixedHeight(DEFAULT_LAYOUT_TOKENS.control_height)
+                control.setSizePolicy(
+                    QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+                )
+                bar.grid.addWidget(control, row, column)
         bar.hide()
         return bar
+
+    def _mask_tool_buttons(self) -> tuple[tuple[QToolButton, str], ...]:
+        return (
+            (self.mask_rectangle_button, "rectangle"),
+            (self.mask_lasso_button, "lasso"),
+            (self.mask_boundary_button, "boundary"),
+        )
 
     def _build_inspector(self) -> QWidget:
         inspector = QWidget()
@@ -2306,6 +2433,7 @@ class MainWindow(QMainWindow):
         )
         self.dataset_view.set_selection(
             None if dataset.auto_mask is None else dataset.auto_mask.selection,
+            preserve_view=False,
         )
         self.dataset_view.set_mask_edit_available(dataset.mask_editable)
         self.workspace.set_active_dataset(project, dataset)
@@ -3392,7 +3520,7 @@ class MainWindow(QMainWindow):
         if self._active_manual_session is self._fit_all_q_session:
             self._fit_all_q_display_outcome = outcome
             self.dataset_view.set_fit_statuses(tuple(statuses))
-            self.dataset_view.set_current_group(outcome.group_index)
+            self.dataset_view.set_current_group(outcome.group_index, preserve_view=True)
 
     def _on_fit_all_q_completed(
         self,
@@ -3461,7 +3589,7 @@ class MainWindow(QMainWindow):
             and self.dataset_view.dataset is not None
             and self._active_manual_session is run_session
         ):
-            self.dataset_view.set_current_group(anchor)
+            self.dataset_view.set_current_group(anchor, preserve_view=True)
         self._refresh_result_status_projection()
         self._refresh_manual_fit()
 
@@ -3480,7 +3608,7 @@ class MainWindow(QMainWindow):
                 self._set_fit_all_q_context_locked(False)
                 self.dataset_view.set_q_navigation_enabled(True)
                 if anchor is not None:
-                    self.dataset_view.set_current_group(anchor)
+                    self.dataset_view.set_current_group(anchor, preserve_view=True)
                 self._refresh_manual_fit()
         thread.deleteLater()
         if self._fit_all_q_close_pending:
@@ -5199,6 +5327,7 @@ class MainWindow(QMainWindow):
         self._set_mask_tool("boundary", True)
         self._set_mask_operation("exclude", True)
         self.mask_task_bar.show()
+        self._refresh_context_label()
         self.manual_fit_editor.set_run_primary(False)
         self._sync_mask_controls()
         self._sync_export_actions()
@@ -5284,19 +5413,10 @@ class MainWindow(QMainWindow):
         self.dataset_view.set_mask_inspection_mode(False)
         self.dataset_view.set_mask_tool(None)
         self.dataset_view.set_mask_boundary_coordinates(None)
-        for button in (
-            self.mask_boundary_button,
-            self.mask_rectangle_button,
-            self.mask_lasso_button,
-            self.mask_exclude_button,
-            self.mask_restore_button,
-        ):
-            blocker = QSignalBlocker(button)
-            button.setChecked(False)
-            del blocker
         self._mask_draft = None
         self._mask_draft_owner = None
         self.mask_task_bar.hide()
+        self._refresh_context_label()
         self.manual_fit_editor.set_run_primary(True)
         self._sync_mask_controls()
         self._refresh_manual_result_actions()
@@ -5315,10 +5435,10 @@ class MainWindow(QMainWindow):
         if not confirmed:
             accepted = confirm_dialog(
                 self,
-                "Re-run AutoMask",
+                "Run AutoMask",
                 "Replace the existing AutoMask proposal and all manual mask edits "
                 "with a newly computed AutoMask proposal?",
-                accept_text="Re-run AutoMask",
+                accept_text="Run AutoMask",
                 destructive=True,
             )
             if not accepted:
@@ -5342,7 +5462,7 @@ class MainWindow(QMainWindow):
             )
             self._mask_draft_owner = current
         except ValueError as error:
-            show_message_dialog(self, "Re-run AutoMask", str(error))
+            show_message_dialog(self, "Run AutoMask", str(error))
             return False
         self.dataset_view.set_mask_boundary_coordinates(
             self._mask_draft.boundary_coordinates
@@ -5470,43 +5590,67 @@ class MainWindow(QMainWindow):
     def _set_mask_tool(self, tool: str, enabled: bool) -> None:
         if self._fit_all_q_mutation_blocked() or self._mask_draft is None:
             return
-        selected = tool if enabled else None
-        self.dataset_view.set_mask_tool(selected)
-        for button, value in (
-            (self.mask_boundary_button, "boundary"),
-            (self.mask_rectangle_button, "rectangle"),
-            (self.mask_lasso_button, "lasso"),
+        if not enabled:
+            return
+        for button, value in self._mask_tool_buttons():
+            if tool == value:
+                button.setChecked(True)
+                break
+        if tool in {"rectangle", "lasso"}:
+            self._set_mask_operation("exclude", True)
+        self.dataset_view.set_mask_tool(tool)
+
+    def _sync_mask_tool_hint(self) -> None:
+        view = self.dataset_view
+        selected = view.drag_tool_group.checkedButton()
+        for button, tool in (
+            *self._mask_tool_buttons(),
+            (view.box_zoom_button, "zoom"),
+            (view.pan_button, "pan"),
         ):
-            blocker = QSignalBlocker(button)
-            button.setChecked(selected == value)
-            del blocker
+            if button is selected:
+                if (
+                    tool in {"rectangle", "lasso"}
+                    and self.mask_restore_button.isChecked()
+                ):
+                    tool += "-restore"
+                self.mask_task_bar.set_tool_hint(tool)
+                return
+
+    def _sync_mask_operation_controls(self) -> None:
+        self._sync_mask_tool_hint()
+        enabled = (
+            self.mask_rectangle_button.isChecked() or self.mask_lasso_button.isChecked()
+        )
+        for button, instruction in (
+            (self.mask_exclude_button, "Exclude selected points"),
+            (self.mask_restore_button, "Restore selected points"),
+        ):
+            button.setEnabled(enabled)
+            button.setToolTip(
+                instruction if enabled else "Select Rectangle or Lasso first"
+            )
 
     def _set_mask_operation(self, operation: str, checked: bool) -> None:
         """Keep the persistent Rectangle/Lasso operation explicit and visible."""
 
-        if self._fit_all_q_mutation_blocked() or self._mask_draft is None:
-            return
-        selected = operation if checked else "exclude"
-        self.dataset_view.set_mask_operation(selected)
-        for button, value in (
-            (self.mask_exclude_button, "exclude"),
-            (self.mask_restore_button, "restore"),
+        if (
+            checked
+            and not self._fit_all_q_mutation_blocked()
+            and self._mask_draft is not None
         ):
-            blocker = QSignalBlocker(button)
-            button.setChecked(selected == value)
-            del blocker
+            self.dataset_view.set_mask_operation(operation)
 
     def _set_mask_operation_feedback(self, text: str) -> None:
         """Reflect the effective temporary operation without adding passive text."""
 
-        operation = "restore" if text.startswith("Restore") else "exclude"
-        for button, value in (
-            (self.mask_exclude_button, "exclude"),
-            (self.mask_restore_button, "restore"),
-        ):
-            blocker = QSignalBlocker(button)
-            button.setChecked(operation == value)
-            del blocker
+        button = (
+            self.mask_restore_button
+            if text.startswith("Restore")
+            else self.mask_exclude_button
+        )
+        button.setChecked(True)
+        self._sync_mask_tool_hint()
 
     def _exclude_rectangle(
         self,
@@ -5577,7 +5721,7 @@ class MainWindow(QMainWindow):
             except ValueError:
                 return
             self.dataset_view.show_mask_boundary_preview(
-                str(side), coordinates[group_index].energy(boundary_side), selection
+                str(side), coordinates[group_index], selection
             )
 
     def _edit_auto_boundary(
@@ -5651,9 +5795,9 @@ class MainWindow(QMainWindow):
         if not confirmed:
             accepted = confirm_dialog(
                 self,
-                "Apply Boundary to All Groups",
-                "Apply the current energy boundary to all Groups?",
-                accept_text="Apply to All Groups",
+                "Apply to All Q",
+                "Apply the current energy boundary to every Q?",
+                accept_text="Apply to All Q",
             )
             if not accepted:
                 return False
@@ -5663,7 +5807,7 @@ class MainWindow(QMainWindow):
                 self.dataset_view.current_group_index,
             )
         except ValueError as error:
-            show_message_dialog(self, "Apply Boundary to All Groups", str(error))
+            show_message_dialog(self, "Apply to All Q", str(error))
             return False
         if changed:
             self._refresh_mask_preview()
@@ -5767,6 +5911,8 @@ class MainWindow(QMainWindow):
         else:
             self.project_context_label.hide()
             return
+        if self._mask_draft is not None:
+            text += " · Mask editing"
         self.project_context_label.setText(text)
         self.project_context_label.setToolTip(text)
         self.project_context_label.setVisible(True)
@@ -6304,23 +6450,6 @@ class MainWindow(QMainWindow):
         """Apply the static production dimensions for owned task controls."""
 
         tokens = DEFAULT_LAYOUT_TOKENS
-        for control in (
-            self.mask_boundary_button,
-            self.mask_boundary_all_button,
-            self.mask_rectangle_button,
-            self.mask_lasso_button,
-            self.mask_exclude_button,
-            self.mask_restore_button,
-            self.mask_undo_button,
-            self.mask_redo_button,
-            self.mask_disable_auto_button,
-            self.mask_reset_group_button,
-            self.mask_reset_all_button,
-            self.mask_rerun_button,
-            self.mask_save_button,
-            self.mask_close_button,
-        ):
-            control.setMinimumHeight(tokens.control_height)
         self.mask_undo_button.setIconSize(
             QSize(tokens.control_icon_size, tokens.control_icon_size),
         )
@@ -6345,9 +6474,6 @@ class MainWindow(QMainWindow):
             0,
             0,
         )
-        self._mask_tool_layout.setSpacing(tokens.toolbar_spacing)
-        self._mask_action_layout.setSpacing(tokens.toolbar_spacing)
-        self._mask_task_layout.setSpacing(tokens.toolbar_spacing)
 
     def _apply_workspace_state_colors(self) -> None:
         tokens = tokens_for(self._appearance_controller.current_scheme)
@@ -6369,6 +6495,7 @@ class MainWindow(QMainWindow):
     def _apply_dataset_view_theme(self) -> None:
         tokens = tokens_for(self._appearance_controller.current_scheme)
         indicators = indicator_tokens_for(self._appearance_controller.current_scheme)
+        self.dataset_view.set_view_tool_icon_color(tokens.text_secondary)
         self.dataset_view.set_overview_theme(
             surface=tokens.surface_central,
             text=tokens.text_primary,
@@ -6406,6 +6533,13 @@ class MainWindow(QMainWindow):
         )
         self.mask_undo_button.setIcon(load_icon(IconName.UNDO, color))
         self.mask_redo_button.setIcon(load_icon(IconName.REDO, color))
+        for button, icon in (
+            (self.mask_rectangle_button, IconName.RECTANGLE),
+            (self.mask_lasso_button, IconName.LASSO),
+            (self.mask_boundary_button, IconName.BOUNDARY),
+        ):
+            button.setIcon(load_icon(icon, color))
+        self.mask_task_bar.update_history_width()
 
     def _on_dataset_role_changed(
         self,

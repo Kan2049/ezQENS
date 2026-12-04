@@ -496,7 +496,9 @@ def test_log_floor_uses_positives_in_view_and_covers_measured_error_bars(
         uncertainty=np.array([1.0, 1.0, 1.0, 120.0]),
     )
     view.open_dataset(replace(original, spectra=(spectrum,), q_bins=None))
-    view._spectrum_x_limits = (1.9, 3.1)
+    assert view.spectrum_axes is not None
+    view.spectrum_axes.set_xlim(1.9, 3.1)
+    view._store_spectrum_view()
     view.set_y_scale("log")
     assert view.spectrum_axes is not None
     low, high = view.spectrum_axes.get_ylim()

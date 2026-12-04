@@ -77,6 +77,9 @@ class LayoutTokens:
     row_spacing: int = 5
     section_spacing: int = 8
     toolbar_spacing: int = 4
+    mask_toolbar_max_spacing: int = 16
+    mask_toolbar_hint_spacing: int = 24
+    mask_toolbar_hint_hysteresis: int = 8
     scientific_workspace_min_width: int = 520
     control_radius: int = 8
     panel_radius: int = 12
@@ -535,6 +538,10 @@ QToolButton[compactDisclosure="true"]::menu-indicator {{
     image: none;
     width: 0;
 }}
+QToolButton[squareTool="true"] {{
+    min-height: {layout.control_height - 2}px;
+    padding: 0;
+}}
 #maskTaskBar QToolButton:checked {{
     background: {checked};
 }}
@@ -542,7 +549,15 @@ QToolButton[compactDisclosure="true"]::menu-indicator {{
     background: {checked_pressed};
 }}
 #maskTaskBar QToolButton {{
-    min-height: {layout.control_height - 4}px;
+    min-height: {layout.control_height - 6}px;
+    padding: 2px {layout.control_horizontal_padding}px;
+}}
+#maskTaskBar QToolButton[squareTool="true"] {{
+    min-height: {layout.control_height - 2}px;
+    padding: 0;
+}}
+#maskToolbarSeparator {{
+    color: {tokens.border_subtle};
 }}
 #qAssignmentEditor {{
     border: 0;

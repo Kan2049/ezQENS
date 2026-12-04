@@ -9,7 +9,9 @@ from math import floor
 from PySide6.QtCore import QByteArray, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import QIcon, QIconEngine, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QAbstractButton, QApplication, QStyleOption
+from PySide6.QtWidgets import QAbstractButton, QApplication, QStyleOption, QToolButton
+
+from ezqens.gui.theme import DEFAULT_LAYOUT_TOKENS
 
 
 class IconName(Enum):
@@ -27,6 +29,25 @@ class IconName(Enum):
     CHAIN = "link-2"
     CHEVRON_RIGHT = "chevron-right"
     CHEVRON_DOWN = "chevron-down"
+    HOUSE = "house"
+    ZOOM_IN = "zoom-in"
+    HAND = "hand"
+    RECTANGLE = "rectangle"
+    LASSO = "lasso"
+    BOUNDARY = "boundary"
+
+
+def icon_tool_button(name: str, tooltip: str | None = None) -> QToolButton:
+    """Create a square toolbar button with a name independent of its icon."""
+
+    button = QToolButton()
+    button.setAccessibleName(name)
+    button.setToolTip(tooltip or name)
+    button.setProperty("squareTool", True)
+    tokens = DEFAULT_LAYOUT_TOKENS
+    button.setFixedSize(tokens.control_height, tokens.control_height)
+    button.setIconSize(QSize(tokens.control_icon_size, tokens.control_icon_size))
+    return button
 
 
 class _SvgIconEngine(QIconEngine):

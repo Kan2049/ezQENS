@@ -376,7 +376,7 @@ def test_mask_artists_do_not_change_measured_view(
     view.dataset = replace(data, spectra=(spectrum, *data.spectra[1:]))
     view.y_scale = yscale
     view.selection = None
-    view._draw()
+    view._draw(preserve_view=False)
     assert view.spectrum_axes is not None
     view.spectrum_axes.set_xscale(xscale)
     view.spectrum_axes.autoscale(enable=True, axis="x")
@@ -385,7 +385,8 @@ def test_mask_artists_do_not_change_measured_view(
         tuple(BoundaryCoordinates(-2.0, 2.0) for _ in data.spectra)
     )
     # Draw on the same axes with the requested X scale, as the reported repro.
-    # The mode redraw establishes measured limits before all Mask artists.
+    # Entering Mask preserves the existing view, including unusual X scales.
+    view._capture_spectrum_limits()
     view.mask_inspection_mode = True
     view.spectrum_axes.clear()
     view.spectrum_axes.set_xscale(xscale)

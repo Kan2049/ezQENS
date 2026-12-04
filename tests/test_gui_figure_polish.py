@@ -642,12 +642,17 @@ def test_mask_double_click_resets_without_a_mask_edit(
     window = case.window
     view = window.dataset_view
     view.set_y_range_locked(lock_y)
+    assert view.spectrum_axes is not None
+    view.spectrum_axes.set_xlim(-1, 1)
+    view.spectrum_axes.set_ylim(1, 4)
+    window.enter_mask_task()
+    assert view.spectrum_axes is not None
+    assert view.spectrum_axes.get_xlim() == (-1, 1)
     view.reset_view()
     assert view.spectrum_axes is not None
     reset_limits = (view.spectrum_axes.get_xlim(), view.spectrum_axes.get_ylim())
-    view._spectrum_x_limits = (-1, 1)
-    view._spectrum_y_limits = (1, 4)
-    window.enter_mask_task()
+    view.spectrum_axes.set_xlim(-1, 1)
+    view.spectrum_axes.set_ylim(1, 4)
     window._set_mask_tool(tool, True)
     draft = window._mask_draft
     axes = view.spectrum_axes
@@ -680,7 +685,8 @@ def test_double_click_on_boundary_handle_or_label_does_not_reset(
 ) -> None:
     window = case.window
     view = window.dataset_view
-    view._spectrum_x_limits = (-2.1, 1)
+    assert view.spectrum_axes is not None
+    view.spectrum_axes.set_xlim(-2.1, 1)
     window.enter_mask_task()
     view.canvas.draw()  # type: ignore[no-untyped-call]
     axes = view.spectrum_axes
@@ -724,7 +730,8 @@ def test_pinned_boundary_label_remains_editable(
 ) -> None:
     window = case.window
     view = window.dataset_view
-    view._spectrum_x_limits = limits
+    assert view.spectrum_axes is not None
+    view.spectrum_axes.set_xlim(limits)
     window.enter_mask_task()
     draft = window._mask_draft
     axes = view.spectrum_axes
@@ -984,9 +991,10 @@ def test_mask_boundary_shading_matches_full_draw_without_remapping(
     for energy in (-1.2, 0.2, -0.6):
         event = pointer("motion_notify_event", energy)
         assert event.xdata is not None
-        preview, _ = draft.preview_auto_boundary(
+        preview, coordinates = draft.preview_auto_boundary(
             0, side=BoundarySide.LEFT, energy=event.xdata
         )
+        reference.set_mask_boundary_coordinates(coordinates)
         reference.set_selection(preview)
         ref_axes = reference.spectrum_axes
         assert ref_axes is not None
@@ -999,7 +1007,7 @@ def test_mask_boundary_shading_matches_full_draw_without_remapping(
         assert view._boundary_drag_side == "left" and view.spectrum_axes is axes
         assert tuple(axes.collections) == points and view.selection is before
     assert _visible_span_extents(axes) == [
-        (-2.0, -2.0 if scale == "log" else -1.0),
+        (-2.0, -2.0 if scale == "log" else 0.0),
         (2.0, 2.0),
     ]
     draw.assert_not_called()
@@ -1168,7 +1176,7 @@ def test_mask_boundary_qt_release_before_repaint_uses_the_visible_geometry(
         assert (axes.get_xlim(), axes.get_ylim()) == limits
         assert view._boundary_drag_side == "left"
     elif interruption == "resize":
-        assert _visible_span_extents(axes) == [(-2.0, -1.0)]
+        assert _visible_span_extents(axes) == [(-2.0, 0.0)]
         size = view.canvas.size()
         view.canvas.resize(size.width() + 80, size.height())
         assert view.canvas.size() != size
@@ -1456,7 +1464,7 @@ def test_mask_boundary_drag_discards_without_edit(case: Case, finish: str) -> No
     view._on_spectrum_mouse_motion(pointer("motion_notify_event", -0.6))
     assert view.spectrum_axes is axes and view.selection is before[0]
     assert view._boundary_labels["left"].get_text() == "0"
-    assert _visible_span_extents(axes) == [(-2.0, -1.0)]
+    assert _visible_span_extents(axes) == [(-2.0, 0.0)]
     requests = Mock()
     view.mask_boundary_requested.connect(requests)
     if finish == "no-op":
@@ -1577,7 +1585,7 @@ def _start_mask_boundary_gesture(case: Case) -> None:
     _send_mask_mouse(view, QEvent.Type.MouseButtonPress, (-2.0, 0.5), _LEFT, _LEFT)
     _send_mask_mouse(view, QEvent.Type.MouseMove, (-0.6, 0.5), _NONE, _LEFT)
     assert case.window._mask_boundary_preview_active
-    assert _visible_span_extents(view.spectrum_axes) == [(-2.0, -1.0)]  # type: ignore[arg-type]
+    assert _visible_span_extents(view.spectrum_axes) == [(-2.0, 0.0)]  # type: ignore[arg-type]
 
 
 def test_mask_drag_blocks_all_spectrum_menu_routes(

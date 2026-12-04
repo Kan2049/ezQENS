@@ -18,6 +18,7 @@ from matplotlib.collections import PathCollection, QuadMesh
 from matplotlib.colors import ListedColormap, LogNorm, Normalize
 from matplotlib.font_manager import FontProperties
 from matplotlib.lines import Line2D
+from matplotlib.offsetbox import AnnotationBbox, DrawingArea
 from matplotlib.patches import Rectangle
 from matplotlib.text import Annotation, Text
 from matplotlib.transforms import Bbox
@@ -34,6 +35,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
+    QButtonGroup,
     QFrame,
     QGraphicsOpacityEffect,
     QGridLayout,
@@ -57,6 +59,7 @@ from ezqens.fitting import (
     ModelEvaluation,
 )
 from ezqens.gui.display_format import format_group_context, format_number, format_unit
+from ezqens.gui.icons import IconName, icon_tool_button, load_icon
 from ezqens.gui.q_editor import QAssignmentEditor
 from ezqens.gui.result_presentation import fit_lorentzian_slots, series_color
 from ezqens.gui.scientific_canvas import (
@@ -190,6 +193,7 @@ class ReducedDatasetView(QWidget):
     heatmap_scale_changed = Signal(str)
     save_spectrum_requested = Signal()
     save_overview_requested = Signal()
+    drag_tool_changed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -266,10 +270,14 @@ class ReducedDatasetView(QWidget):
         self.spectrum_q_title: Text | None = None
         self.spectrum_log_empty_message: Text | None = None
         self._spectrum_x_limits: tuple[float, float] | None = None
+        self._manual_spectrum_x_view = False
         self._spectrum_y_limits: tuple[float, float] | None = None
         self._spectrum_zoom_start: tuple[float, float] | None = None
         self._spectrum_zoom_start_display: tuple[float, float] | None = None
         self._spectrum_zoom_rectangle: Rectangle | None = None
+        self._spectrum_pan_start: (
+            tuple[tuple[float, float], tuple[float, float], tuple[float, float]] | None
+        ) = None
         self.overview_visible = True
         self._navigation_enabled = True
         self._fit_statuses: tuple[FitDisplayStatus, ...] = ()
@@ -313,6 +321,29 @@ class ReducedDatasetView(QWidget):
         self.next_button.setText("›")
         self.next_button.setToolTip("Next group")
         self.next_button.clicked.connect(self.next_group)
+
+        self.reset_view_button = icon_tool_button("Reset View")
+        self.box_zoom_button = icon_tool_button("Box Zoom")
+        self.pan_button = icon_tool_button("Pan")
+        self.drag_tool_group = QButtonGroup(self)
+        for button in (self.box_zoom_button, self.pan_button):
+            button.setCheckable(True)
+            self.drag_tool_group.addButton(button)
+            button.clicked.connect(self._select_view_tool)
+        self.box_zoom_button.setChecked(True)
+        self.reset_view_button.clicked.connect(self.reset_view)
+        self.spectrum_view_tools = QWidget(self.canvas)
+        self.spectrum_view_tools.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation)
+        self.spectrum_view_tools.setContextMenuPolicy(
+            Qt.ContextMenuPolicy.PreventContextMenu
+        )
+        toolbar = QHBoxLayout(self.spectrum_view_tools)
+        toolbar.setContentsMargins(0, 0, 0, 0)
+        toolbar.setSpacing(DEFAULT_LAYOUT_TOKENS.toolbar_spacing)
+        for button in (self.reset_view_button, self.box_zoom_button, self.pan_button):
+            toolbar.addWidget(button)
+        toolbar.setSizeConstraint(QHBoxLayout.SizeConstraint.SetFixedSize)
+        self.spectrum_view_tools.hide()
 
         self.metadata_status_label = QLabel()
         self.metadata_status_label.setObjectName("datasetMetadataStatus")
@@ -449,6 +480,7 @@ class ReducedDatasetView(QWidget):
         self.canvas.mpl_connect("scroll_event", self._on_scroll)
         self.canvas.mpl_connect("key_press_event", self._on_spectrum_key_press)
         self.canvas.mpl_connect("draw_event", self._record_manual_paint)
+        self.canvas.mpl_connect("draw_event", self._position_spectrum_view_tools)
         self.canvas.installEventFilter(self)
         self.installEventFilter(self)
         self.q_editor.q_center_draft_changed.connect(self._draw_q_center_draft)
@@ -497,6 +529,7 @@ class ReducedDatasetView(QWidget):
         self.mask_inspection_mode = False
         self.current_group_index = group_index
         self._spectrum_x_limits = None
+        self._manual_spectrum_x_view = False
         self._spectrum_y_limits = None
         self.y_scale = y_scale
         self.heatmap_scale = heatmap_scale
@@ -507,9 +540,11 @@ class ReducedDatasetView(QWidget):
         self.group_spinbox.setValue(group_index + 1)
         del blocker
         self._update_metadata_status()
-        self._draw()
+        self._draw(preserve_view=False)
 
-    def set_selection(self, selection: FittingSelection | None) -> None:
+    def set_selection(
+        self, selection: FittingSelection | None, *, preserve_view: bool = True
+    ) -> None:
         """Set the validated effective selection used for display only."""
 
         if selection is not None and self.dataset is not None:
@@ -520,7 +555,7 @@ class ReducedDatasetView(QWidget):
             self.cancel_manual_component_interaction()
         self.selection = selection
         if self.dataset is not None:
-            self._draw()
+            self._draw(preserve_view=preserve_view)
 
     def set_mask_boundary_coordinates(
         self,
@@ -555,13 +590,33 @@ class ReducedDatasetView(QWidget):
 
         if tool not in {None, "boundary", "rectangle", "lasso"}:
             raise ValueError("unknown mask editing tool")
-        self._cancel_spectrum_zoom()
+        if tool is None:
+            self.box_zoom_button.setChecked(True)
+        self._change_mask_tool(tool)
+
+    def _select_view_tool(self) -> None:
+        self.cancel_manual_component_interaction()
+        self._change_mask_tool(None)
+
+    def _change_mask_tool(self, tool: str | None) -> None:
+        self.canvas.gesture.finish()
         self._cancel_mask_gesture()
         if tool != self._mask_tool:
             self.cancel_manual_component_interaction()
         self._mask_tool = tool
-        if tool is None:
+        if tool is None and self.pan_button.isChecked():
+            self.canvas.setCursor(Qt.CursorShape.OpenHandCursor)
+        else:
             self.canvas.unsetCursor()
+        self.drag_tool_changed.emit()
+
+    def set_view_tool_icon_color(self, color: str) -> None:
+        for button, icon in (
+            (self.reset_view_button, IconName.HOUSE),
+            (self.box_zoom_button, IconName.ZOOM_IN),
+            (self.pan_button, IconName.HAND),
+        ):
+            button.setIcon(load_icon(icon, color))
 
     def set_mask_interaction_enabled(self, enabled: bool) -> None:
         """Block task gestures while a fit owns the displayed selection."""
@@ -612,6 +667,7 @@ class ReducedDatasetView(QWidget):
         self.overview_axes = None
         self.overview_q_axis = None
         self.navigator_axes = None
+        self.spectrum_view_tools.hide()
         self.spectrum_axes = None
         self.residual_axes = None
         self.standardized_residual_line = None
@@ -749,11 +805,16 @@ class ReducedDatasetView(QWidget):
 
     def _redraw_manual_spectrum(self) -> None:
         if self.dataset is not None:
-            if self.spectrum_axes is not None:
-                self._spectrum_x_limits = self.spectrum_axes.get_xlim()
-                self._spectrum_y_limits = self.spectrum_axes.get_ylim()
+            self._capture_spectrum_limits()
             self._draw_spectrum_figure(self.dataset)
             self.canvas.draw_idle()  # type: ignore[no-untyped-call]
+
+    def _capture_spectrum_limits(self) -> None:
+        if self._spectrum_pan_start is not None:
+            self.canvas.gesture.finish()
+        if self.spectrum_axes is not None:
+            self._spectrum_x_limits = self.spectrum_axes.get_xlim()
+            self._spectrum_y_limits = self.spectrum_axes.get_ylim()
 
     def begin_manual_component_interaction(self, kind: ManualComponentKind) -> None:
         """Enter a geometry-only component interaction without creating a model."""
@@ -903,12 +964,18 @@ class ReducedDatasetView(QWidget):
 
         return self._group_description(self._require_dataset())
 
-    def set_current_group(self, group_index: int) -> None:
+    def set_current_group(
+        self, group_index: int, *, preserve_view: bool = False
+    ) -> None:
         """Select a zero-based group and synchronize controls and plots."""
 
-        self._set_current_group(group_index, from_scrub=False)
+        self._set_current_group(
+            group_index, from_scrub=False, preserve_view=preserve_view
+        )
 
-    def _set_current_group(self, group_index: int, *, from_scrub: bool) -> None:
+    def _set_current_group(
+        self, group_index: int, *, from_scrub: bool, preserve_view: bool = False
+    ) -> None:
         dataset = self._require_dataset()
         if not 0 <= group_index < len(dataset.spectra):
             raise ValueError("group index is outside the dataset")
@@ -920,7 +987,9 @@ class ReducedDatasetView(QWidget):
             self._spectrum_x_limits = self.spectrum_axes.get_xlim()
             if self.y_range_locked:
                 self._locked_y_limits = self.spectrum_axes.get_ylim()
-            elif not from_scrub:
+            elif from_scrub or preserve_view:
+                self._spectrum_y_limits = self.spectrum_axes.get_ylim()
+            else:
                 self._spectrum_y_limits = None
         self.current_group_index = group_index
         # The application projects the new Group's Manual state after the signal.
@@ -933,7 +1002,8 @@ class ReducedDatasetView(QWidget):
         del blocker
         self._draw_current_group()
         self.group_changed.emit(group_index)
-        self.recompute_spectrum_y_view()
+        if not preserve_view:
+            self.recompute_spectrum_y_view()
 
     def previous_group(self) -> None:
         """Move to the preceding group when one exists."""
@@ -977,17 +1047,20 @@ class ReducedDatasetView(QWidget):
     def reset_view(self) -> None:
         """Reset independent spectrum and overview axes to their data limits."""
 
-        self._cancel_spectrum_zoom()
+        self.canvas.gesture.finish()
         self._spectrum_x_limits = None
+        self._manual_spectrum_x_view = False
         self._spectrum_y_limits = None
         self._locked_y_limits = None
         if self.dataset is not None:
-            self._draw()
+            self._draw(preserve_view=False)
             if self.y_range_locked and self.spectrum_axes is not None:
                 self._locked_y_limits = self.spectrum_axes.get_ylim()
 
-    def _draw(self) -> None:
+    def _draw(self, *, preserve_view: bool = True) -> None:
         dataset = self._require_dataset()
+        if preserve_view:
+            self._capture_spectrum_limits()
         source = self.overview_source_dataset
         self.overview_provenance_label.setVisible(source is not None)
         if source is not None:
@@ -1071,10 +1144,13 @@ class ReducedDatasetView(QWidget):
     def _draw_spectrum_figure(self, dataset: ReducedDataset) -> None:
         """Rebuild only the white Spectrum/result figure role."""
 
+        if self._spectrum_pan_start is not None:
+            self.canvas.gesture.finish()
         linthresh = (
             current_symlog_linthresh(self.spectrum_axes)
             if self._navigation_press_group is not None
             or self._locked_y_limits is not None
+            or self._spectrum_y_limits is not None
             else None
         )
         self.canvas.gesture.forget_paint()
@@ -1121,6 +1197,23 @@ class ReducedDatasetView(QWidget):
         self.spectrum_axes.callbacks.connect(
             "ylim_changed", self._on_spectrum_ylim_changed
         )
+
+    def _position_spectrum_view_tools(self, event: DrawEvent) -> None:
+        """Anchor the buttons in Qt coordinates after Matplotlib lays out the axes."""
+
+        axes = self.spectrum_axes
+        if axes is None or event.canvas.is_saving():
+            return
+        toolbar = self.spectrum_view_tools
+        toolbar.adjustSize()
+        ratio = self.canvas.display_pixels(1)
+        right = round(axes.bbox.xmax / ratio)
+        top = (self.canvas.figure.bbox.height - axes.bbox.ymax) / ratio
+        toolbar.move(
+            right - toolbar.width(),
+            int(top) - DEFAULT_LAYOUT_TOKENS.toolbar_spacing - toolbar.height(),
+        )
+        toolbar.show()
 
     def _draw_standardized_residual(
         self,
@@ -1203,18 +1296,41 @@ class ReducedDatasetView(QWidget):
     def _draw_spectrum(
         self, dataset: ReducedDataset, axes: Axes, *, linthresh: float | None = None
     ) -> None:
+        axes.set_autoscale_on(False)
         spectrum = dataset.spectra[self.current_group_index]
         finite_coordinates = np.isfinite(spectrum.energy) & np.isfinite(
             spectrum.intensity
         )
         excluded = self._effective_excluded_mask(spectrum.energy.size)
         retained_points = finite_coordinates & ~excluded
+        masked_points = (
+            _visible_masked_points(
+                spectrum.energy, spectrum.intensity, excluded, self.y_scale
+            )
+            if self.mask_inspection_mode
+            else np.zeros_like(excluded)
+        )
         visible_points = retained_points
         if self.y_scale == "log":
             axes.set_yscale("log", nonpositive="mask")
             visible_points = visible_points & (spectrum.intensity > 0.0)
+        elif self.y_scale == "symlog":
+            axes.set_yscale(
+                "symlog",
+                linthresh=linthresh
+                or symlog_linthresh(spectrum.intensity[visible_points | masked_points]),
+            )
+        else:
+            axes.set_yscale(self.y_scale)
         uncertainty = np.where(
             spectrum.invalid_uncertainty_mask, np.nan, spectrum.uncertainty
+        )
+        self._frame_spectrum_view(
+            axes,
+            spectrum,
+            uncertainty,
+            x_limits=self._spectrum_x_limits,
+            y_limits=self._spectrum_y_limits or self._locked_y_limits,
         )
         draw_measured_spectrum(
             axes,
@@ -1224,22 +1340,34 @@ class ReducedDatasetView(QWidget):
         )
         axes.set_xlabel(axis_label("Energy", spectrum.energy_unit))
         axes.set_ylabel(axis_label("Intensity", spectrum.intensity_unit))
+        toolbar_height = self.spectrum_view_tools.sizeHint().height()
+        gap = DEFAULT_LAYOUT_TOKENS.toolbar_spacing
+        points_per_pixel = self.canvas.display_pixels(72) / axes.figure.dpi
+        # Reserve a title row in constrained layout for the overlaid Qt controls.
+        axes.add_artist(
+            AnnotationBbox(
+                DrawingArea(0, toolbar_height * points_per_pixel),
+                (1, 1),
+                xycoords="axes fraction",
+                xybox=(0, gap * points_per_pixel),
+                boxcoords="offset points",
+                box_alignment=(1, 0),
+                frameon=False,
+                annotation_clip=False,
+                pad=0,
+            )
+        )
         title = axes.set_title(
             self._current_coordinate_label(dataset),
             loc="left",
             fontsize=10,
+            y=1,
+            pad=(gap + toolbar_height / 2) * points_per_pixel,
+            verticalalignment="center",
         )
         self.spectrum_q_title = title if dataset.q_bins is not None else None
-        if self.y_scale == "symlog":
-            axes.set_yscale(
-                "symlog",
-                linthresh=linthresh
-                or symlog_linthresh(spectrum.intensity[visible_points]),
-            )
-        elif self.y_scale == "linear":
-            axes.set_yscale(self.y_scale)
-        elif not self._log_display_has_positive_value(
-            spectrum.intensity[retained_points]
+        if self.y_scale == "log" and not self._log_display_has_positive_value(
+            spectrum.intensity[visible_points | masked_points]
         ):
             self.spectrum_log_empty_message = axes.text(
                 0.5,
@@ -1252,25 +1380,14 @@ class ReducedDatasetView(QWidget):
                 fontsize=9,
             )
         axes.grid(True, color="#e8e8e8", linewidth=0.6)
-        if self._spectrum_x_limits is not None:
-            axes.set_xlim(self._spectrum_x_limits)
-            axes.autoscale_view(scalex=False, scaley=True)
-        if self.y_range_locked and self._locked_y_limits is not None:
-            axes.set_ylim(self._locked_y_limits)
-        if self._spectrum_y_limits is not None:
-            axes.set_ylim(self._spectrum_y_limits)
-        # Freeze the measured x extent before adding full-grid overlays.
-        axes.autoscale_view()
-        axes.set_xlim(axes.get_xlim())
-        if self._spectrum_y_limits is None and self._locked_y_limits is None:
-            self._set_spectrum_y_view(axes, spectrum, retained_points, uncertainty)
-        axes.set_autoscale_on(False)
         if self.mask_inspection_mode:
-            masked_points = _visible_masked_points(
-                spectrum.energy, spectrum.intensity, excluded, self.y_scale
-            )
             self._mask_inspection_spans = _draw_mask_inspection_spans(
-                axes, spectrum.energy, masked_points
+                axes,
+                spectrum.energy,
+                masked_points,
+                self._mask_boundary_coordinates[self.current_group_index]
+                if self._mask_boundary_coordinates is not None
+                else None,
             )
             if np.any(masked_points):
                 axes.scatter(
@@ -1296,38 +1413,63 @@ class ReducedDatasetView(QWidget):
         ):
             return
         spectrum = self.dataset.spectra[self.current_group_index]
-        retained = (
-            np.isfinite(spectrum.energy)
-            & np.isfinite(spectrum.intensity)
-            & ~self._effective_excluded_mask(spectrum.energy.size)
-        )
         uncertainty = np.where(
             spectrum.invalid_uncertainty_mask, np.nan, spectrum.uncertainty
         )
-        self._set_spectrum_y_view(self.spectrum_axes, spectrum, retained, uncertainty)
+        self._frame_spectrum_view(
+            self.spectrum_axes,
+            spectrum,
+            uncertainty,
+            x_limits=self.spectrum_axes.get_xlim(),
+            y_limits=None,
+        )
         self._spectrum_y_limits = self.spectrum_axes.get_ylim()
         self.canvas.draw_idle()  # type: ignore[no-untyped-call]
 
-    def _set_spectrum_y_view(
+    def _frame_spectrum_view(
         self,
         axes: Axes,
         spectrum: Spectrum,
-        retained: np.ndarray,
         uncertainty: np.ndarray,
+        *,
+        x_limits: tuple[float, float] | None,
+        y_limits: tuple[float, float] | None,
     ) -> None:
-        fit = self._manual_fit_result
-        if not np.any(retained) or (fit is None and self.y_scale != "log"):
-            return
-        limits = spectrum_y_limits(
-            axes,
-            spectrum.energy[retained],
-            spectrum.intensity[retained],
-            uncertainty[retained],
-            () if fit is None else (fit.evaluation,),
-            x_limits=axes.get_xlim(),
-        )
-        if limits is not None:
-            axes.set_ylim(limits)
+        """Set the view from measurements and the fitted curves, or reuse its limits."""
+
+        excluded = self._effective_excluded_mask(spectrum.energy.size)
+        points = np.isfinite(spectrum.energy) & np.isfinite(spectrum.intensity)
+        if self.mask_inspection_mode:
+            uncertainty = np.where(excluded, np.nan, uncertainty)
+        else:
+            points &= ~excluded
+
+        if x_limits is None:
+            # A Y scale can hide markers without cropping their measured energies.
+            axes.update_datalim(
+                np.column_stack((spectrum.energy[points], spectrum.intensity[points])),
+                updatey=False,
+            )
+            axes.set_autoscalex_on(True)
+            axes.autoscale_view(scaley=False)
+            x_limits = axes.get_xlim()
+        axes.set_xlim(x_limits)
+
+        if y_limits is None:
+            fit = self._manual_fit_result
+            y_limits = spectrum_y_limits(
+                axes,
+                spectrum.energy[points],
+                spectrum.intensity[points],
+                uncertainty[points],
+                () if fit is None else (fit.evaluation,),
+                x_limits=x_limits,
+            )
+        if y_limits is None:
+            axes.set_autoscaley_on(True)
+            axes.autoscale_view(scalex=False)
+            y_limits = axes.get_ylim()
+        axes.set_ylim(y_limits)
 
     def _draw_manual_preview(self, axes: Axes) -> None:
         """Overlay the typed core preview without evaluating a scientific model here."""
@@ -2419,7 +2561,7 @@ class ReducedDatasetView(QWidget):
         if self._start_boundary_value_edit(event):
             return
         if self._mask_tool is None:
-            self._handle_spectrum_zoom_press(event)
+            self._handle_spectrum_view_press(event)
             return
         if not self._mask_interaction_enabled:
             return
@@ -2507,7 +2649,11 @@ class ReducedDatasetView(QWidget):
             self._handle_manual_component_motion(event)
             return
         if self._mask_tool is None:
-            self._handle_spectrum_zoom_motion(event)
+            if self._spectrum_pan_start is not None:
+                if self.canvas.gesture.motion_ready(event, self.spectrum_axes):
+                    self._drag_spectrum_pan(event)
+            else:
+                self._handle_spectrum_zoom_motion(event)
             return
         if not self._mask_interaction_enabled:
             return
@@ -2556,7 +2702,13 @@ class ReducedDatasetView(QWidget):
             self._handle_manual_component_release()
             return
         if self._mask_tool is None:
-            self._handle_spectrum_zoom_release(event)
+            if self._spectrum_pan_start is not None:
+                self._drag_spectrum_pan(event)
+                self._spectrum_pan_start = None
+                self.canvas.gesture.finish()
+                self._store_spectrum_view()
+            else:
+                self._handle_spectrum_zoom_release(event)
             return
         if self._boundary_drag_side is not None:
             side = self._boundary_drag_side
@@ -2625,7 +2777,7 @@ class ReducedDatasetView(QWidget):
         if self._manual_component_kind is not None:
             return self._manual_interaction_start is not None
         if self._mask_tool is None:
-            return (
+            return self._spectrum_pan_start is not None or (
                 self._spectrum_zoom_start is not None
                 and self._spectrum_zoom_start_display is not None
                 and self._spectrum_zoom_rectangle is not None
@@ -2671,8 +2823,8 @@ class ReducedDatasetView(QWidget):
                 return
             self._cancel_mask_gesture()
 
-    def _handle_spectrum_zoom_press(self, event: MouseEvent) -> None:
-        """Begin an idle, display-only rubber-band zoom gesture."""
+    def _handle_spectrum_view_press(self, event: MouseEvent) -> None:
+        """Reset on double-click or start the selected view gesture."""
 
         if getattr(event, "dblclick", False) and self._event_hits_spectrum_label(
             event,
@@ -2692,6 +2844,9 @@ class ReducedDatasetView(QWidget):
         if display_point is None:
             return
         axes = self.spectrum_axes
+        if axes is not None and self.pan_button.isChecked():
+            self._start_spectrum_pan(axes, display_point)
+            return
         if axes is None or not self.canvas.gesture.arm(axes, self._clear_spectrum_zoom):
             return
         start = (float(event.xdata), float(event.ydata))
@@ -2782,10 +2937,45 @@ class ReducedDatasetView(QWidget):
             return
         axes.set_xlim(x_limits)
         axes.set_ylim(y_limits)
+        self._store_spectrum_view()
+        self.canvas.draw_idle()  # type: ignore[no-untyped-call]
+
+    def _store_spectrum_view(self) -> None:
+        axes = self.spectrum_axes
+        if axes is None:
+            return
         self._spectrum_x_limits = axes.get_xlim()
+        self._manual_spectrum_x_view = True
         self._spectrum_y_limits = axes.get_ylim()
         if self.y_range_locked:
             self._locked_y_limits = axes.get_ylim()
+
+    def _start_spectrum_pan(self, axes: Axes, point: tuple[float, float]) -> None:
+        def finish() -> None:
+            start, self._spectrum_pan_start = self._spectrum_pan_start, None
+            axes.end_pan()
+            if start is not None and axes is self.spectrum_axes:
+                axes.set_xlim(start[1])
+                axes.set_ylim(start[2])
+            self.canvas.setCursor(Qt.CursorShape.OpenHandCursor)
+            self.canvas.draw_idle()  # type: ignore[no-untyped-call]
+
+        if self.canvas.gesture.arm(axes, finish, policy="self-redrawing"):
+            self._spectrum_pan_start = (point, axes.get_xlim(), axes.get_ylim())
+            axes.start_pan(*point, MouseButton.LEFT)
+            self.canvas.setCursor(Qt.CursorShape.ClosedHandCursor)
+
+    def _drag_spectrum_pan(self, event: MouseEvent) -> None:
+        axes = self.spectrum_axes
+        start = self._spectrum_pan_start
+        point = self._spectrum_event_display_point(event)
+        if axes is None or start is None or point is None:
+            return
+        if point == start[0]:
+            axes.set_xlim(start[1])
+            axes.set_ylim(start[2])
+        else:
+            axes.drag_pan(MouseButton.LEFT, None, *point)
         self.canvas.draw_idle()  # type: ignore[no-untyped-call]
 
     def _spectrum_event_display_point(
@@ -2954,13 +3144,14 @@ class ReducedDatasetView(QWidget):
         return self._boundary_preview_value
 
     def show_mask_boundary_preview(
-        self, side: str, energy: float, selection: FittingSelection
+        self, side: str, coordinates: BoundaryCoordinates, selection: FittingSelection
     ) -> None:
         """Move the handle and shading without publishing the preview selection."""
 
         axes = self.spectrum_axes
         if side != self._boundary_drag_side or axes is None:
             return
+        energy = coordinates.left_energy if side == "left" else coordinates.right_energy
         self._boundary_preview_value = energy
         group = self.current_group_index
         spectrum = self._require_dataset().spectra[group]
@@ -2972,7 +3163,7 @@ class ReducedDatasetView(QWidget):
         )
         self._remove_boundary_preview_spans()
         self._boundary_preview_spans = _draw_mask_inspection_spans(
-            axes, spectrum.energy, masked_points
+            axes, spectrum.energy, masked_points, coordinates
         )
         for span in self._mask_inspection_spans:
             span.set_visible(False)
@@ -3138,10 +3329,13 @@ class ReducedDatasetView(QWidget):
         if scale not in {"linear", "symlog", "log"}:
             raise ValueError("y scale must be 'linear', 'symlog', or 'log'")
         self._require_dataset()
+        self._capture_spectrum_limits()
+        if not self._manual_spectrum_x_view:
+            self._spectrum_x_limits = None
         self.y_scale = scale
         self._spectrum_y_limits = None
         self._locked_y_limits = None
-        self._draw()
+        self._draw(preserve_view=False)
         if self.y_range_locked and self.spectrum_axes is not None:
             self._locked_y_limits = self.spectrum_axes.get_ylim()
         self.y_scale_changed.emit(scale)
@@ -3330,6 +3524,7 @@ class ReducedDatasetView(QWidget):
         if inside_body or in_x_axis:
             axes.set_xlim(*zoom_limits(axes.get_xlim(), float(x_cursor), scale))
             self._spectrum_x_limits = axes.get_xlim()
+            self._manual_spectrum_x_view = True
         if inside_body or in_y_axis:
             axes.set_ylim(*zoom_limits(axes.get_ylim(), float(y_cursor), scale))
             self._spectrum_y_limits = axes.get_ylim()
@@ -3555,6 +3750,7 @@ def _draw_mask_inspection_spans(
     axes: Axes,
     energy: np.ndarray,
     masked: np.ndarray,
+    boundaries: BoundaryCoordinates | None,
 ) -> tuple[Rectangle, ...]:
     """Add restrained task-only range cues behind individually inspectable points."""
 
@@ -3566,10 +3762,25 @@ def _draw_mask_inspection_spans(
     stops = np.r_[starts[1:], indices.size]
     for start, stop in zip(starts, stops, strict=True):
         run = indices[start:stop]
-        left = energy[run[0]]
+        first, last = run[0], run[-1]
+        start_energy, end_energy = energy[first], energy[last]
+        if boundaries is not None:
+            for adjacent, endpoint in ((first - 1, first), (last + 1, last)):
+                if not 0 <= adjacent < len(energy):
+                    continue
+                boundary = energy[adjacent]
+                if (
+                    boundary == boundaries.left_energy and energy[endpoint] < boundary
+                ) or (
+                    boundary == boundaries.right_energy and energy[endpoint] > boundary
+                ):
+                    if adjacent < first:
+                        start_energy = boundary
+                    else:
+                        end_energy = boundary
         span = Rectangle(
-            (left, 0),
-            energy[run[-1]] - left,
+            (start_energy, 0),
+            end_energy - start_energy,
             1,
             transform=axes.get_xaxis_transform(which="grid"),
             facecolor="#8d819d",

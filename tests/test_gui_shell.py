@@ -414,7 +414,9 @@ def test_main_window_uses_static_layout_defaults_without_runtime_tuner_hooks(
     assert window.dataset_view._navigation_layout.spacing() == (
         DEFAULT_LAYOUT_TOKENS.row_spacing
     )
-    assert window._mask_task_layout.spacing() == (DEFAULT_LAYOUT_TOKENS.toolbar_spacing)
+    assert window.mask_task_bar.grid.verticalSpacing() == (
+        DEFAULT_LAYOUT_TOKENS.toolbar_spacing
+    )
     window.close()
     assert not window._appearance_listener_connected
 
