@@ -986,7 +986,8 @@ def test_primary_control_contrast_in_manual_fit_and_mask(
     controller = window._appearance_controller
     controller.set_appearance(appearance)
     try:
-        case.fit()
+        window.show_manual_fit(case.project, case.sample)
+        _set_runnable_background(window)
         manual_button = window.manual_fit_editor.run_button
         tokens = tokens_for(controller.current_scheme)
         for button in (manual_button, window.mask_save_button):

@@ -411,7 +411,7 @@ def test_manual_fit_preflights_elastic_before_starting_geometry(
     window.show_manual_fit(project, sample)
 
     assert not window.manual_fit_editor.isHidden()
-    assert window.manual_fit_editor.model_label.text().endswith("N/A")
+    assert window.manual_fit_editor.model_label.text() == "None"
     assert "Resolution required" in window.manual_fit_editor.status_label.text()
     assert window._manual_draft is not None
     window._begin_manual_component_interaction(ManualComponentKind.ELASTIC)
@@ -1595,8 +1595,8 @@ def test_parameter_sections_are_compact_typed_column_grids(
         "manualFunctionSection",
     )
     fixed_by_role = {item.property("functionRole"): item for item in fixed_sections}
-    elastic_layout = fixed_by_role["δ"].layout()
-    background_layout = fixed_by_role["Background"].layout()
+    elastic_layout = fixed_by_role["δ"].findChild(QGridLayout)
+    background_layout = fixed_by_role["Background"].findChild(QGridLayout)
     lorentzian_sections = window.manual_fit_editor.sections.findChildren(
         QFrame,
         "manualLorentzianSection",
@@ -1605,7 +1605,7 @@ def test_parameter_sections_are_compact_typed_column_grids(
     assert isinstance(elastic_layout, QGridLayout)
     assert isinstance(background_layout, QGridLayout)
     assert lorentzian is not None
-    lorentzian_layout = lorentzian.layout()
+    lorentzian_layout = lorentzian.findChild(QGridLayout)
     assert isinstance(lorentzian_layout, QGridLayout)
 
     background_references = tuple(
@@ -3782,32 +3782,34 @@ def test_clear_model_confirms_current_group_only_and_keeps_manual_task_open(
         _parent: object,
         title: str,
         message: str,
+        _choices: object,
         **_kwargs: object,
-    ) -> bool:
+    ) -> str:
         confirmations.append((title, message))
-        return False
+        return "cancel"
 
-    monkeypatch.setattr(main_window_module, "confirm_dialog", reject_clear)
+    monkeypatch.setattr(main_window_module, "choose_dialog", reject_clear)
     before = window._manual_draft
     editor.clear_model_button.click()
     assert confirmations == [
-        ("Clear Model", "Clear all functions from the current Group?")
+        (
+            "Clear Model",
+            "Clear the fitting model for the current Q or all Q? This can't be undone.",
+        )
     ]
     assert window._manual_draft is before
     assert window._manual_fit_result is not None
 
     monkeypatch.setattr(
-        main_window_module,
-        "confirm_dialog",
-        lambda *_args, **_kwargs: True,
+        main_window_module, "choose_dialog", lambda *_args, **_kwargs: "current"
     )
     editor.clear_model_button.click()
 
     assert window._manual_draft is not None
     assert window._manual_draft.setup(0).model is None
     assert window._manual_draft.setup(1).model == other_group_model
-    assert editor.model_label.text() == "N/A"
-    assert not editor.clear_model_button.isEnabled()
+    assert editor.model_label.text() == "None"
+    assert editor.clear_model_button.isEnabled()
     assert not editor.isHidden()
     assert not editor.body.isHidden()
     assert window._manual_owner is not None
@@ -4005,7 +4007,7 @@ def test_visible_clear_and_real_confirmation_remove_rendered_model(
         confirm_button = next(
             button
             for button in dialog.findChildren(QPushButton)
-            if button.text() == "Clear Model"
+            if button.text() == "Clear Current Q"
         )
         QTest.mouseClick(confirm_button, Qt.MouseButton.LeftButton)
 
@@ -4017,7 +4019,7 @@ def test_visible_clear_and_real_confirmation_remove_rendered_model(
     assert seen_dialogs
     assert window._manual_draft.setup(0).model is None
     assert window._manual_draft.setup(1).model == other_group_model
-    assert window.manual_fit_editor.model_label.text() == "N/A"
+    assert window.manual_fit_editor.model_label.text() == "None"
     assert window.manual_fit_editor.parameter_controls == {}
     assert window._manual_preview is None
     assert window._manual_fit_result is None

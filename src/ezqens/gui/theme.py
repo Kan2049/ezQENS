@@ -617,11 +617,12 @@ QLabel[manualHeaderStatus="true"] {{
 #manualFitResultSection QLabel[activeBound="true"] {{
     color: {indicators.warning};
 }}
-#manualFunctionSection {{
-    border-top: 1px solid {tokens.canvas_boundary};
+#manualFunctionsDivider {{
+    background: {tokens.canvas_boundary};
 }}
 #manualFunctionTitle {{
-    font-weight: 600;
+    font-weight: 400;
+    color: {tokens.text_primary};
 }}
 #manualParameterCell {{
     border: 0;

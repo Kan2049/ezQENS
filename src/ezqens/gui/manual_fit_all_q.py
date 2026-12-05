@@ -154,6 +154,7 @@ class FitAllQTransferDialog(QDialog):
         ]
         | None = None,
         q_values: tuple[float, ...] = (),
+        tie_slots: dict[str, int] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("fitToAllQDialog")
@@ -167,6 +168,7 @@ class FitAllQTransferDialog(QDialog):
         self.defaults = defaults or TransferDefaultsStore()
         self._preview_conflicts = preview_conflicts
         self._q_values = q_values
+        self._tie_slots = tie_slots
         self._keep_existing: frozenset[TransferItemKey] = frozenset()
         self.rows: dict[ParameterReference, TransferRowWidgets] = {}
         self.tie_checkboxes: dict[TieIdentity, tuple[QCheckBox, ...]] = {}
@@ -252,7 +254,7 @@ class FitAllQTransferDialog(QDialog):
                 tie_checkbox = QCheckBox(
                     "Shared center"
                     if group_id is None
-                    else manual_tie_label(self.model, group_id)
+                    else manual_tie_label(self.model, group_id, self._tie_slots)
                 )
                 slot = semantic_tie_slot(self.model, tie_constraint.members)
                 tie_checkbox.setChecked(self.defaults.selected("tie", slot))
@@ -260,7 +262,7 @@ class FitAllQTransferDialog(QDialog):
                     "tieColor",
                     "accent"
                     if group_id is None
-                    else manual_tie_color(self.model, group_id),
+                    else manual_tie_color(self.model, group_id, self._tie_slots),
                 )
                 pending_tie_checks.setdefault(tie_constraint.identity, []).append(
                     tie_checkbox

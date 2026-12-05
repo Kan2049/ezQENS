@@ -67,6 +67,7 @@ from ezqens.gui.auto_fit import AutoFitCandidateDialog
 from ezqens.gui.dataset_view import _overview_x_cell_bounds
 from ezqens.gui.display_format import format_number
 from ezqens.gui.main_window import ManualFitSession
+from ezqens.gui.result_presentation import model_display_label
 from ezqens.gui.scientific_canvas import (
     SCIENTIFIC_BACKGROUND_COLOR,
     SCIENTIFIC_ELASTIC_COLOR,
@@ -385,7 +386,7 @@ def test_candidate_checks_are_eligible_ordered_and_independent_from_focus(
     visible_text = [
         label.text() for label in fallback_widget.findChildren(QLabel) if label.text()
     ]
-    assert visible_text.count(fallback.candidate.name) == 1
+    assert visible_text.count(model_display_label(fallback.candidate)) == 1
     assert not any(
         metric in text for text in visible_text for metric in ("AICc", "BIC")
     )
@@ -425,7 +426,9 @@ def test_candidate_checks_are_eligible_ordered_and_independent_from_focus(
     for candidate in checked:
         spectrum_axes = dialog.spectrum_axes_by_candidate[candidate.candidate]
         residual_axes = dialog.residual_axes_by_candidate[candidate.candidate]
-        assert spectrum_axes.get_title(loc="left") == candidate.candidate.name
+        assert spectrum_axes.get_title(loc="left") == model_display_label(
+            candidate.candidate
+        )
         assert "Anchor ready" not in spectrum_axes.get_title(loc="left")
         assert "Total fit" in {line.get_label() for line in spectrum_axes.lines}
         assert "Std. residual" in {line.get_label() for line in residual_axes.lines}
@@ -2584,7 +2587,9 @@ def test_unavailable_per_q_outcome_is_not_plotted_as_success(
     )
     successful_axes = dialog.spectrum_axes_by_candidate[selected[0].candidate]
     failed_axes = dialog.spectrum_axes_by_candidate[selected[1].candidate]
-    assert failed_axes.get_title(loc="left") == selected[1].candidate.name
+    assert failed_axes.get_title(loc="left") == model_display_label(
+        selected[1].candidate
+    )
     assert any("Failed" in text.get_text() for text in failed_axes.texts)
     assert "Total fit" in {line.get_label() for line in successful_axes.lines}
     assert "Total fit" not in {line.get_label() for line in failed_axes.lines}

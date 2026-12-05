@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLayout,
+    QLineEdit,
     QMainWindow,
     QScrollArea,
     QSizePolicy,
@@ -129,7 +130,7 @@ from ezqens.gui.manual_fit_all_q import (
 from ezqens.gui.masking import MaskTaskDraft
 from ezqens.gui.q_dependence import ParameterViewer
 from ezqens.gui.q_rebin import QRebinDialog, QRebinPreview
-from ezqens.gui.result_presentation import lorentzian_slots
+from ezqens.gui.result_presentation import lorentzian_slots, model_display_label
 from ezqens.gui.theme import (
     DEFAULT_LAYOUT_TOKENS,
     Appearance,
@@ -327,6 +328,7 @@ class ManualFitSession:
         self.group_index = group_index
         self.result_workspace = FittingWorkspaceState()
         self.execution_by_group: dict[int, ManualFitExecutionState] = {}
+        self.tie_slots: dict[str, int] = {}
         self.context_for: Callable[[int], ManualFitContext | None] = lambda _index: None
         self.draft_available = True
         self.editor_expanded = True
@@ -357,6 +359,22 @@ class ManualFitSession:
     def draft(self, draft: ManualFitDraft) -> None:
         self.result_workspace = update_working_draft(self.result_workspace, draft)
         self._template = draft
+
+    def refresh_tie_slots(self) -> dict[str, int]:
+        ids: dict[str, None] = {}
+        for setup in self.draft.setups:
+            model = setup.model
+            if model is not None:
+                ids.update(dict.fromkeys(tie.group_id for tie in model.parameter_ties))
+                ids.update(dict.fromkeys(tie.group_id for tie in model.center_groups))
+        slots = {key: value for key, value in self.tie_slots.items() if key in ids}
+        used = set(slots.values())
+        available = (number for number in range(1, len(ids) + 1) if number not in used)
+        for key in ids:
+            if key not in slots:
+                slots[key] = next(available)
+        self.tie_slots = slots
+        return slots
 
     def display_status(self, group_index: int) -> ResultDisplayStatus:
         return result_q_display_status(
@@ -2783,9 +2801,9 @@ class MainWindow(QMainWindow):
             defaults: list[str] = []
             for item in selections:
                 base = (
-                    item.anchor_evidence.candidate.name
+                    model_display_label(item.anchor_evidence.candidate)
                     if isinstance(item, AutoFitCandidateBranchResult)
-                    else item.candidate.name
+                    else model_display_label(item.candidate)
                 )
                 name = base
                 suffix = 1
@@ -3377,6 +3395,7 @@ class MainWindow(QMainWindow):
                 intensity_unit=spectrum.intensity_unit,
             ),
             defaults=self._transfer_defaults,
+            tie_slots=session.refresh_tie_slots(),
             preview_conflicts=preview,
             q_values=q_values,
         )
@@ -3648,7 +3667,7 @@ class MainWindow(QMainWindow):
         session = self._active_manual_session
         if session is None or session.result_workspace.current_result is None:
             return
-        name, accepted = QInputDialog.getText(self, "Save Result As", "Result name")
+        name, accepted = self._prompt_result_name(session)
         name = name.strip()
         if not accepted or not name:
             return
@@ -3658,6 +3677,28 @@ class MainWindow(QMainWindow):
         )
         self.workspace.refresh_dataset_analysis(session.owner[0])
         self._refresh_manual_fit()
+
+    @staticmethod
+    def _current_result_model_label(session: ManualFitSession) -> str:
+        result = session.result_workspace.current_result
+        if result is None:
+            return ""
+        current = result.point(session.group_index).fit_result
+        if current is None:
+            current = next(
+                (point.fit_result for point in result.points if point.fit_result),
+                None,
+            )
+        return "" if current is None else model_display_label(current.configuration)
+
+    def _prompt_result_name(self, session: ManualFitSession) -> tuple[str, bool]:
+        return QInputDialog.getText(
+            self,
+            "Save Result As",
+            "Result name",
+            QLineEdit.EchoMode.Normal,
+            self._current_result_model_label(session),
+        )
 
     def _workspace_saved_results(
         self,
@@ -3708,7 +3749,9 @@ class MainWindow(QMainWindow):
         choices = [DialogChoice("Discard", "discard", destructive=True)]
         if item.has_result:
             choices.insert(0, DialogChoice("Save", "save"))
-            message = "Save the Untitled Result before replacing it?"
+            label = self._current_result_model_label(session)
+            detail = f" ({label})" if label else ""
+            message = f"Save the Untitled Result{detail} before replacing it?"
         else:
             message = (
                 "Discard the unfitted edits? Setups without a fit cannot be saved."
@@ -3723,7 +3766,7 @@ class MainWindow(QMainWindow):
         if choice == "cancel":
             return False
         if choice == "save":
-            name, accepted = QInputDialog.getText(self, "Save Result As", "Result name")
+            name, accepted = self._prompt_result_name(session)
             if not accepted or not name.strip():
                 return False
             session.result_workspace = save_current_result_as(
@@ -4375,71 +4418,82 @@ class MainWindow(QMainWindow):
         self._refresh_manual_fit()
 
     def _remove_manual_component(self, identity: ComponentIdentity) -> None:
-        self._apply_manual_component_removal(
-            identity,
-            error_title="Fitting Parameters",
+        index = self.dataset_view.current_group_index
+        self._apply_manual_component_removals(
+            ((index, identity),), error_title="Fitting Parameters"
         )
 
-    def _apply_manual_component_removal(
+    def _apply_manual_component_removals(
         self,
-        identity: ComponentIdentity,
+        removals: tuple[tuple[int, ComponentIdentity], ...],
         *,
         error_title: str,
     ) -> bool:
-        """Apply the one authoritative component-removal lifecycle."""
+        """Apply validated removals atomically and refresh the editor once."""
 
-        if self._fit_all_q_mutation_blocked():
+        session = self._active_manual_session
+        if session is None or self._fit_all_q_mutation_blocked():
             return False
         self._discard_pending_manual_interaction()
-        if self._manual_draft is None:
-            return False
+        updated = session.draft
         try:
-            updated = remove_manual_component(
-                self._manual_draft,
-                self.dataset_view.current_group_index,
-                identity,
-            )
+            for index, identity in removals:
+                updated = remove_manual_component(updated, index, identity)
         except WorkflowError as error:
             self._show_workflow_error(error_title, error)
             return False
-        else:
-            self._manual_draft = updated
-            self._invalidate_manual_fit()
+        self._manual_draft = updated
+        self._invalidate_manual_session(session, dict.fromkeys(i for i, _ in removals))
         self._refresh_manual_fit()
         return True
 
     def clear_manual_model(self, *, confirmed: bool = False) -> bool:
-        """Remove every component from only the current group-local Manual model."""
+        """Clear the models in the explicitly chosen Q scope."""
 
-        if self._fit_all_q_mutation_blocked() or self._manual_draft is None:
+        draft = self._manual_draft
+        if self._fit_all_q_mutation_blocked() or draft is None:
             return False
         group_index = self.dataset_view.current_group_index
-        model = self._manual_draft.setup(group_index).model
-        if model is None:
+        models = tuple(
+            (index, setup.model)
+            for index, setup in enumerate(draft.setups)
+            if setup.model is not None
+        )
+        if not models:
             return False
+        scope = "current"
         if not confirmed:
-            accepted = confirm_dialog(
+            scope = choose_dialog(
                 self,
                 "Clear Model",
-                "Clear all functions from the current Group?",
-                accept_text="Clear Model",
-                destructive=True,
+                "Clear the fitting model for the current Q or all Q? "
+                "This can't be undone.",
+                (
+                    DialogChoice(
+                        "Clear Current Q",
+                        "current",
+                        destructive=True,
+                        enabled=draft.setup(group_index).model is not None,
+                    ),
+                    DialogChoice("Clear All Q", "all", destructive=True),
+                    DialogChoice("Cancel", "cancel", default=True),
+                ),
+                cancel_value="cancel",
             )
-            if not accepted:
-                return False
-        identities: list[ComponentIdentity] = []
-        if model.elastic_area is not None:
-            identities.append(ELASTIC_COMPONENT)
-        identities.extend(item.identity for item in model.lorentzians)
-        if model.background is not BackgroundModel.NONE:
-            identities.append(BACKGROUND_COMPONENT)
-        for identity in identities:
-            if not self._apply_manual_component_removal(
-                identity,
-                error_title="Clear Model",
-            ):
-                return False
-        return True
+        if scope == "cancel":
+            return False
+        removals = []
+        for index, model in models:
+            if scope == "current" and index != group_index:
+                continue
+            if model.elastic_area is not None:
+                removals.append((index, ELASTIC_COMPONENT))
+            removals.extend((index, item.identity) for item in model.lorentzians)
+            if model.background is not BackgroundModel.NONE:
+                removals.append((index, BACKGROUND_COMPONENT))
+        return bool(removals) and self._apply_manual_component_removals(
+            tuple(removals), error_title="Clear Model"
+        )
 
     def _on_manual_fit_expanded_changed(self, expanded: bool) -> None:
         """Cancel only provisional interaction state when the editor collapses."""
@@ -4567,6 +4621,10 @@ class MainWindow(QMainWindow):
             series_slots=slots,
             diagnostic_q_bins=self._open_dataset.dataset.q_bins,
             result_point=result_point,
+            tie_slots=session.refresh_tie_slots(),
+            any_model=any(
+                setup.model is not None for setup in self._manual_draft.setups
+            ),
             swap_enabled=display_fit is not None
             and current_point is not None
             and current_point.working_state is model
@@ -5328,7 +5386,7 @@ class MainWindow(QMainWindow):
         self._set_mask_operation("exclude", True)
         self.mask_task_bar.show()
         self._refresh_context_label()
-        self.manual_fit_editor.set_run_primary(False)
+        self.manual_fit_editor.set_mask_open(True)
         self._sync_mask_controls()
         self._sync_export_actions()
 
@@ -5417,7 +5475,7 @@ class MainWindow(QMainWindow):
         self._mask_draft_owner = None
         self.mask_task_bar.hide()
         self._refresh_context_label()
-        self.manual_fit_editor.set_run_primary(True)
+        self.manual_fit_editor.set_mask_open(False)
         self._sync_mask_controls()
         self._refresh_manual_result_actions()
         self._sync_export_actions()

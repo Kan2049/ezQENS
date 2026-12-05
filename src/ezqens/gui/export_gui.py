@@ -95,7 +95,7 @@ def export_filename_part(name: str) -> str:
     return (
         "".join(
             "_" if char in '/\\:*?"<>|' or unicodedata.category(char) == "Cc" else char
-            for char in name
+            for char in name.replace("δ", "delta")
         ).rstrip(". ")
         or "_"
     )

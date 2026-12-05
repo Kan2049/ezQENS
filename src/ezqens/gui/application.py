@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication
 
 from ezqens.gui.main_window import MainWindow
 from ezqens.gui.theme import application_appearance_controller
+from ezqens.gui.typography import configure_typography
 from ezqens.gui.unexpected_error import install_unexpected_error_reporter
 
 
@@ -23,6 +24,7 @@ def create_application(argv: Sequence[str] | None = None) -> QApplication:
                 "QCoreApplication already owns this process."
             )
             raise RuntimeError(message)
+        configure_typography(existing)
         application_appearance_controller(existing)
         install_unexpected_error_reporter(existing)
         return existing
@@ -31,6 +33,7 @@ def create_application(argv: Sequence[str] | None = None) -> QApplication:
     QCoreApplication.setApplicationName("ezQENS")
     application = QApplication(list(argv) if argv is not None else sys.argv)
     application.setApplicationDisplayName("ezQENS")
+    configure_typography(application)
     application_appearance_controller(application)
     install_unexpected_error_reporter(application)
     return application

@@ -409,7 +409,8 @@ def test_active_entry_and_view_stay_distinct_during_multi_selection(
         rectangle = tree.visualItemRect(row)
         image = tree.viewport().grab().toImage()
         dpr = image.devicePixelRatio()
-        y = round(rectangle.center().y() * dpr)
+        # Sample the lower padding, clear of the row's font-dependent ink.
+        y = round((rectangle.bottom() - 2) * dpr)
         seam = tree.header().sectionViewportPosition(1)
         assert image.pixelColor(round((seam - 1) * dpr), y) == expected
         assert image.pixelColor(round(seam * dpr), y) == expected

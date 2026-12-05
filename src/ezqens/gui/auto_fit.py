@@ -64,7 +64,11 @@ from ezqens.fitting import (
 )
 from ezqens.gui.dialogs import RunEventQueue
 from ezqens.gui.display_format import format_number, format_unit
-from ezqens.gui.result_presentation import fit_lorentzian_slots, series_color
+from ezqens.gui.result_presentation import (
+    fit_lorentzian_slots,
+    model_display_label,
+    series_color,
+)
 from ezqens.gui.scientific_canvas import (
     SCIENTIFIC_BACKGROUND,
     SCIENTIFIC_BACKGROUND_COLOR,
@@ -445,14 +449,14 @@ class AutoFitCandidateDialog(QDialog):
             accessible_description = self._candidate_accessible_description(candidate)
             item.setData(
                 Qt.ItemDataRole.AccessibleTextRole,
-                candidate.candidate.name,
+                model_display_label(candidate.candidate),
             )
             item.setData(
                 Qt.ItemDataRole.AccessibleDescriptionRole,
                 accessible_description,
             )
             row_widget = _CandidateRow(
-                candidate.candidate.name,
+                model_display_label(candidate.candidate),
                 self._candidate_reduced_chi_square_text(candidate),
                 self._candidate_recommendation_text(candidate),
                 *self._candidate_execution_state(candidate),
@@ -460,7 +464,7 @@ class AutoFitCandidateDialog(QDialog):
                 recommended=recommended,
             )
             row_widget.set_accessible_content(
-                candidate.candidate.name,
+                model_display_label(candidate.candidate),
                 accessible_description,
             )
             row_widget.checked_changed.connect(
@@ -746,7 +750,7 @@ class AutoFitCandidateDialog(QDialog):
                     filter(
                         None,
                         (
-                            candidate.candidate.name,
+                            model_display_label(candidate.candidate),
                             self._candidate_recommendation_description(candidate),
                         ),
                     )
@@ -829,7 +833,7 @@ class AutoFitCandidateDialog(QDialog):
                 candidate
             )
             row.set_content(
-                name=candidate.candidate.name,
+                name=model_display_label(candidate.candidate),
                 reduced_chi_square=self._candidate_reduced_chi_square_text(candidate),
                 recommendation=self._candidate_recommendation_text(candidate),
                 execution_state=execution_state,
@@ -841,7 +845,7 @@ class AutoFitCandidateDialog(QDialog):
                 accessible_description,
             )
             row.set_accessible_content(
-                candidate.candidate.name,
+                model_display_label(candidate.candidate),
                 accessible_description,
             )
             item.setSizeHint(row.item_size_hint())
@@ -1138,7 +1142,9 @@ class AutoFitCandidateDialog(QDialog):
         """Draw one supplied candidate for compatibility with focused plot tests."""
 
         self.preview_title.setText(
-            "No candidate selected" if candidate is None else candidate.candidate.name
+            "No candidate selected"
+            if candidate is None
+            else model_display_label(candidate.candidate)
         )
         self.preview_selection_label.clear()
         compared: tuple[_ComparisonEntry, ...] = (
@@ -1306,7 +1312,7 @@ class AutoFitCandidateDialog(QDialog):
                     spine.set_color(SCIENTIFIC_UNCERTAINTY_COLOR)
                     spine.set_linewidth(1.05 if is_active else 0.8)
             spectrum_axes.set_title(
-                candidate.candidate.name,
+                model_display_label(candidate.candidate),
                 loc="left",
                 color=(
                     SCIENTIFIC_TOTAL_FIT_COLOR

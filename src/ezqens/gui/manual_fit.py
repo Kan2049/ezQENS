@@ -34,7 +34,6 @@ from ezqens.domain import QBins
 from ezqens.fitting import (
     BACKGROUND_COMPONENT,
     ELASTIC_COMPONENT,
-    BackgroundModel,
     ComponentIdentity,
     FitResult,
     ParameterDimension,
@@ -45,7 +44,11 @@ from ezqens.fitting import (
 )
 from ezqens.gui.display_format import format_group_context, format_number, format_unit
 from ezqens.gui.icons import IconName, apply_disclosure_icon, load_icon
-from ezqens.gui.result_presentation import fit_lorentzian_slots, outcome_diagnostic_text
+from ezqens.gui.result_presentation import (
+    fit_lorentzian_slots,
+    model_display_label,
+    outcome_diagnostic_text,
+)
 from ezqens.gui.scientific_canvas import SCIENTIFIC_LORENTZIAN_COLORS
 from ezqens.gui.theme import DEFAULT_LAYOUT_TOKENS
 from ezqens.workflow import (
@@ -294,6 +297,9 @@ class ManualFitEditor(QFrame):
         self._result_rows: dict[ParameterReference, _ResultParameterWidgets] = {}
         self._current_readiness: ManualWorkflowReadiness | None = None
         self._context_locked = False
+        self._mask_open = False
+        self._tie_slots: dict[str, int] = {}
+        self._any_model = False
         self._icon_colors = {
             "neutral": "#676764",
             "accent": "#496d91",
@@ -301,7 +307,7 @@ class ManualFitEditor(QFrame):
             "violet": "#8d819d",
         }
 
-        self.model_label = QLabel("N/A")
+        self.model_label = QLabel("None")
         self.model_label.setObjectName("manualModelSummary")
         self.add_button = self._component_icon_button(
             IconName.PROJECT, "Add a fitting function"
@@ -322,7 +328,7 @@ class ManualFitEditor(QFrame):
         self.clear_model_button = QToolButton()
         self.clear_model_button.setObjectName("manualModelClearButton")
         self.clear_model_button.setText("Clear")
-        self.clear_model_button.setToolTip("Clear all functions from this Group")
+        self.clear_model_button.setToolTip("Clear the fitting model for one or all Q")
         self.clear_model_button.setEnabled(False)
         self.clear_model_button.clicked.connect(self.clear_model_requested)
         self.status_label = QLabel()
@@ -562,6 +568,11 @@ class ManualFitEditor(QFrame):
         layout.setSpacing(6)
         add_inspector_disclosure(layout, self.collapse_button)
         add_inspector_section(layout, self.body)
+        divider = QFrame()
+        divider.setObjectName("manualFunctionsDivider")
+        divider.setFixedHeight(1)
+        layout.addWidget(divider)
+        layout.addSpacing(DEFAULT_LAYOUT_TOKENS.section_spacing)
 
     @property
     def parameter_controls(self) -> dict[ParameterReference, _ParameterControls]:
@@ -639,7 +650,7 @@ class ManualFitEditor(QFrame):
             color = (
                 "neutral"
                 if group_id is None
-                else manual_tie_color(self._model, group_id)
+                else manual_tie_color(self._model, group_id, self._tie_slots)
             )
             controls.chain.setIcon(load_icon(IconName.CHAIN, self._icon_colors[color]))
 
@@ -726,11 +737,14 @@ class ManualFitEditor(QFrame):
         swap_block_reason: str = "",
         diagnostic_q_bins: QBins | None = None,
         result_point: QResult | None = None,
+        any_model: bool | None = None,
+        tie_slots: dict[str, int] | None = None,
     ) -> None:
         """Render immutable workflow state without deriving scientific values."""
 
         with self.batch_refresh():
             self._model = model
+            self._tie_slots = tie_slots or {}
             self._series_slots = (
                 {identity: number - 1 for identity, number in model.lorentzian_numbers}
                 if model is not None
@@ -746,8 +760,8 @@ class ManualFitEditor(QFrame):
             self._controls = {}
             self._component_buttons = {}
             self._clear_sections()
-            self.model_label.setText(self._composition_summary(model))
-            self.clear_model_button.setEnabled(model is not None)
+            self.model_label.setText(model_display_label(model))
+            self._any_model = model is not None if any_model is None else any_model
             # Editable readiness/lifecycle does not replace immutable Result truth.
             rendered_fit = fit_result
             self._render_status(
@@ -763,16 +777,19 @@ class ManualFitEditor(QFrame):
                 saved_result_name,
                 result_point,
             )
-            self._add_fixed_section(
+            elastic_grid = self._add_fixed_section(
                 "δ",
                 ELASTIC_COMPONENT,
                 (ParameterFamily.AREA, ParameterFamily.CENTER),
             )
-            self._add_lorentzian_section()
-            self._add_fixed_section(
+            lorentzian_grid = self._add_lorentzian_section()
+            background_grid = self._add_fixed_section(
                 "Background",
                 BACKGROUND_COMPONENT,
                 (ParameterFamily.OFFSET, ParameterFamily.SLOPE),
+            )
+            self._align_parameter_columns(
+                elastic_grid, lorentzian_grid, background_grid
             )
             self._apply_context_lock()
 
@@ -788,11 +805,21 @@ class ManualFitEditor(QFrame):
         self.status_label.setText("Fitting…")
         self.run_button.setText("Fitting…")
         self.run_button.setEnabled(False)
+        self._sync_run_primary()
 
-    def set_run_primary(self, primary: bool) -> None:
-        """Give the active task the primary action when Mask is open."""
+    def set_mask_open(self, opened: bool) -> None:
+        self._mask_open = opened
+        self._sync_run_primary()
 
+    def _sync_run_primary(self) -> None:
         button = self.run_button
+        primary = (
+            not self._mask_open
+            and button.isEnabled()
+            and self.status_label.text() in {"Not fitted", "Refit needed"}
+        )
+        if button.property("primary") == primary:
+            return
         button.setProperty("primary", primary)
         style = button.style()
         style.unpolish(button)
@@ -810,11 +837,12 @@ class ManualFitEditor(QFrame):
             if removable
             else "No fitting functions to remove"
         )
-        self.clear_model_button.setEnabled(editable and self._model is not None)
+        self.clear_model_button.setEnabled(editable and self._any_model)
         self.apply_resolution_button.setEnabled(editable)
         self.sections.setEnabled(editable)
         if self._context_locked:
             self.run_button.setEnabled(False)
+        self._sync_run_primary()
 
     def set_result_actions(
         self,
@@ -846,6 +874,7 @@ class ManualFitEditor(QFrame):
         self.run_button.setEnabled(
             self.run_button.isEnabled() and not running and not self._context_locked
         )
+        self._sync_run_primary()
 
     def _component_menu(self) -> QMenu:
         menu = QMenu(self)
@@ -1065,9 +1094,10 @@ class ManualFitEditor(QFrame):
             details_parts: list[str] = []
             group_id = _result_group_id(result.configuration, reference)
             if group_id is not None:
-                details_parts.append(
-                    f"Chain {_result_group_index(result.configuration, group_id)}"
-                )
+                index = self._tie_slots.get(group_id)
+                if index is None:
+                    index = _result_group_index(result.configuration, group_id)
+                details_parts.append(f"Chain {index}")
             bounds: list[str] = []
             if estimate.active_lower_bound:
                 bounds.append("lower")
@@ -1194,38 +1224,17 @@ class ManualFitEditor(QFrame):
         )
         self.diagnostics_label.setVisible(expanded)
 
-    @staticmethod
-    def _composition_summary(model: ManualModelState | None) -> str:
-        if model is None:
-            return "N/A"
-        elastic = "δ" if model.elastic_area is not None else ""
-        lorentzians = f"{len(model.lorentzians)}L" if model.lorentzians else ""
-        background = ""
-        if model.background is BackgroundModel.CONSTANT:
-            background = "B0"
-        elif model.background is BackgroundModel.LINEAR:
-            slope = model.b1
-            background = (
-                "B0"
-                if slope is not None and not slope.free and slope.current_value == 0.0
-                else "B1"
-            )
-        return f"{elastic}{lorentzians}{background}" or "N/A"
-
     def _add_fixed_section(
         self,
         title: str,
         identity: ComponentIdentity,
         families: tuple[ParameterFamily, ...],
-    ) -> None:
+    ) -> QGridLayout:
         section = QFrame(self.sections)
         section.setObjectName("manualFunctionSection")
         section.setProperty("functionRole", title)
         section.setProperty("parameterColumnCount", 3)
-        layout = QGridLayout(section)
-        layout.setContentsMargins(0, 4, 0, 2)
-        layout.setHorizontalSpacing(2)
-        layout.setVerticalSpacing(2)
+        container, layout = self._component_grid(section)
         header = QWidget(section)
         header_layout = QHBoxLayout(header)
         header_layout.setContentsMargins(0, 0, 0, 0)
@@ -1264,21 +1273,20 @@ class ManualFitEditor(QFrame):
         action_button.setFixedSize(field_height, field_height)
         self._component_buttons[identity] = action_button
         header_layout.addWidget(action_button)
-        layout.addWidget(header, 0, 0, 1, 4)
+        container.addWidget(header)
+        container.addLayout(layout)
         layout.setColumnMinimumWidth(0, 32)
         for column in range(1, 4):
             layout.setColumnStretch(column, 1)
         self._sections_layout.addWidget(section)
         section.show()
+        return layout
 
-    def _add_lorentzian_section(self) -> None:
+    def _add_lorentzian_section(self) -> QGridLayout:
         section = QFrame(self.sections)
         section.setObjectName("manualLorentzianSection")
         section.setProperty("parameterColumnCount", 3)
-        layout = QGridLayout(section)
-        layout.setContentsMargins(0, 4, 0, 2)
-        layout.setHorizontalSpacing(2)
-        layout.setVerticalSpacing(2)
+        container, layout = self._component_grid(section)
         header = QWidget(section)
         header_layout = QHBoxLayout(header)
         header_layout.setContentsMargins(0, 0, 0, 0)
@@ -1301,7 +1309,24 @@ class ManualFitEditor(QFrame):
             self._component_emitter(ManualComponentKind.LORENTZIAN),
         )
         header_layout.addWidget(self.lorentzian_add_button)
-        layout.addWidget(header, 0, 0, 1, 4)
+        remove_button = self._component_icon_button(
+            IconName.REMOVE, "Remove Lorentzian"
+        )
+        remove_button.setObjectName("removeLorentzianButton")
+        remove_button.setProperty("componentSlot", True)
+        remove_button.setFixedSize(field_height, field_height)
+        menu = QMenu(remove_button)
+        for identity in self._lorentzian_identities():
+            item = menu.addAction(f"L{self._series_slots[identity] + 1}")
+            item.triggered.connect(self._component_removal_emitter(identity))
+        remove_button.setMenu(menu)
+        remove_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        remove_button.setEnabled(bool(menu.actions()))
+        if not menu.actions():
+            remove_button.setToolTip("No Lorentzians to remove")
+        header_layout.addWidget(remove_button)
+        container.addWidget(header)
+        container.addLayout(layout)
         families = (
             ParameterFamily.AREA,
             ParameterFamily.CENTER,
@@ -1317,7 +1342,12 @@ class ManualFitEditor(QFrame):
                 identity, f"L{self._series_slots[identity] + 1}"
             )
             self._component_buttons[identity] = button
-            layout.addWidget(button, row, 0)
+            row_label = QWidget(section)
+            row_label.setFixedWidth(button.width())
+            row_label_layout = QHBoxLayout(row_label)
+            row_label_layout.setContentsMargins(0, 0, 0, 0)
+            row_label_layout.addWidget(button)
+            layout.addWidget(row_label, row, 0)
             for column, family in enumerate(families, start=1):
                 layout.addWidget(
                     self._parameter_cell(self._reference(identity, family)),
@@ -1329,6 +1359,57 @@ class ManualFitEditor(QFrame):
             layout.setColumnStretch(column, 1)
         self._sections_layout.addWidget(section)
         section.show()
+        return layout
+
+    @staticmethod
+    def _component_grid(section: QFrame) -> tuple[QVBoxLayout, QGridLayout]:
+        container = QVBoxLayout(section)
+        container.setContentsMargins(0, 4, 0, 2)
+        container.setSpacing(2)
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(2)
+        for column in range(4):
+            anchor = QWidget(section)
+            anchor.setFixedHeight(0)
+            if column == 0:
+                anchor.setFixedWidth(32)
+            grid.addWidget(anchor, 0, column)
+        return container, grid
+
+    def _align_parameter_columns(self, *grids: QGridLayout) -> None:
+        families = (
+            (ParameterFamily.AREA, ParameterFamily.OFFSET),
+            (ParameterFamily.CENTER, ParameterFamily.SLOPE),
+            (ParameterFamily.FWHM,),
+        )
+        for column, slot in enumerate(families, 1):
+            controls = [
+                controls
+                for reference, controls in self._controls.items()
+                if reference.family in slot
+            ]
+            for name in ("current", "lower", "upper"):
+                edits = [getattr(row, name) for row in controls]
+                width = max((edit.minimumWidth() for edit in edits), default=0)
+                for edit in edits:
+                    edit.setMinimumWidth(width)
+            widgets = [
+                widget
+                for grid in grids
+                for row in range(1, grid.rowCount())
+                if (item := grid.itemAtPosition(row, column)) is not None
+                and (widget := item.widget()) is not None
+            ]
+            width = max(
+                (widget.minimumSizeHint().width() for widget in widgets), default=0
+            )
+            for widget in widgets:
+                policy = widget.sizePolicy()
+                policy.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+                widget.setSizePolicy(policy)
+            for grid in grids:
+                grid.setColumnMinimumWidth(column, width)
 
     def _kind_for_section(
         self,
@@ -1429,12 +1510,18 @@ class ManualFitEditor(QFrame):
             group_id = _shared_group_id(self._model, reference)
             if group_id is not None:
                 chain.setChecked(True)
-                tie_color = manual_tie_color(self._model, group_id)
+                tie_color = manual_tie_color(self._model, group_id, self._tie_slots)
                 chain.setProperty("tieColor", tie_color)
             chain.setIcon(load_icon(IconName.CHAIN, self._icon_colors[tie_color]))
-            chain.setToolTip(
-                "Leave tie group" if group_id is not None else "Join Chain 1"
-            )
+            matching = self._compatible_tie_ids(reference)
+            if group_id is not None:
+                label = manual_tie_label(self._model, group_id, self._tie_slots)
+                chain.setToolTip(f"Leave {label}")
+            elif matching:
+                label = manual_tie_label(self._model, matching[0], self._tie_slots)
+                chain.setToolTip(f"Join {label}")
+            else:
+                chain.setToolTip("New Tie Group")
             chain.clicked.connect(
                 lambda _checked=False, value=reference: self.chain_requested.emit(
                     value
@@ -1448,6 +1535,8 @@ class ManualFitEditor(QFrame):
         first.addWidget(fixed)
         if chain is not None:
             first.addWidget(chain)
+        else:
+            first.addSpacing(fixed.width() + first.spacing())
         second = QHBoxLayout()
         second.setContentsMargins(0, 0, 0, 0)
         second.setSpacing(1)
@@ -1581,18 +1670,12 @@ class ManualFitEditor(QFrame):
             return
         action = menu.addAction("New Tie Group")
         action.triggered.connect(self._new_tie_group_emitter(reference))
-        matching = [
-            group.group_id
-            for group in self._model.parameter_ties
-            if group.members[0].family is reference.family
-        ]
-        if reference.family is ParameterFamily.CENTER:
-            matching.extend(group.group_id for group in self._model.center_groups)
+        matching = self._compatible_tie_ids(reference)
         if matching:
             join = menu.addMenu("Join Tie Group")
             for group_id in matching:
                 item = join.addAction(
-                    f"Join Chain {_tie_group_index(self._model, group_id)}"
+                    f"Join {manual_tie_label(self._model, group_id, self._tie_slots)}"
                 )
                 item.triggered.connect(
                     self._join_tie_emitter(reference, group_id),
@@ -1601,6 +1684,19 @@ class ManualFitEditor(QFrame):
             menu.exec(button.mapToGlobal(position))
         finally:
             menu.deleteLater()
+
+    def _compatible_tie_ids(self, reference: ParameterReference) -> list[str]:
+        model = self._model
+        if model is None:
+            return []
+        matching = [
+            group.group_id
+            for group in model.parameter_ties
+            if group.members[0].family is reference.family
+        ]
+        if reference.family is ParameterFamily.CENTER:
+            matching.extend(group.group_id for group in model.center_groups)
+        return matching
 
     def _emit_parameter_edit(self, reference: ParameterReference) -> None:
         controls = self._controls[reference]
@@ -1681,17 +1777,21 @@ def _display_float(value: float | None, *, decimal_places: int) -> str:
     return decimal
 
 
-def manual_tie_color(model: ManualModelState, group_id: str) -> str:
-    """Map immutable tie-group order to the small shared presentation palette."""
+def manual_tie_color(
+    model: ManualModelState, group_id: str, slots: dict[str, int] | None = None
+) -> str:
+    """Map the visual chain number to the small shared presentation palette."""
 
-    index = _tie_group_index(model, group_id) - 1
+    index = _tie_group_index(model, group_id, slots) - 1
     return ("accent", "amber", "violet")[index % 3]
 
 
-def manual_tie_label(model: ManualModelState, group_id: str) -> str:
+def manual_tie_label(
+    model: ManualModelState, group_id: str, slots: dict[str, int] | None = None
+) -> str:
     """Use the Manual editor's visible number for a named relationship."""
 
-    return f"Chain {_tie_group_index(model, group_id)}"
+    return f"Chain {_tie_group_index(model, group_id, slots)}"
 
 
 def _shared_group_id(
@@ -1734,9 +1834,13 @@ def _result_group_index(model: SpectralModelDefinition, group_id: str) -> int:
     return group_ids.index(group_id) + 1
 
 
-def _tie_group_index(model: ManualModelState, group_id: str) -> int:
-    """Return one stable one-based visual chain index."""
+def _tie_group_index(
+    model: ManualModelState, group_id: str, slots: dict[str, int] | None = None
+) -> int:
+    """Return the session index, or the stored order for a standalone editor."""
 
+    if slots is not None and group_id in slots:
+        return slots[group_id]
     group_ids = (
         *(group.group_id for group in model.parameter_ties),
         *(group.group_id for group in model.center_groups),

@@ -40,6 +40,7 @@ from ezqens.gui.auto_fit import AutoFitCandidateDialog, ResultNamesDialog
 from ezqens.gui.dataset_view import ReducedDatasetView
 from ezqens.gui.main_window import ManualFitSession
 from ezqens.gui.manual_fit import ManualFitLifecycle
+from ezqens.gui.result_presentation import model_display_label
 from ezqens.gui.workspace import SAVED_RESULT_ENTRY_ROLE, DatasetState, ProjectState
 from ezqens.workflow import (
     AutoFitCandidateBranchResult,
@@ -399,7 +400,7 @@ def test_save_branches_is_atomic_and_preserves_existing_work(
 def test_save_default_names_use_first_free_suffix(
     problem: LifecycleProblem, qt_slot_errors: list[BaseException]
 ) -> None:
-    base = problem.candidates[0].candidate.name
+    base = model_display_label(problem.candidates[0].candidate)
     _seed_single(problem, base)
     problem.session.result_workspace = save_current_result_as(
         problem.session.result_workspace, base + " (2)"
@@ -467,7 +468,7 @@ def test_pending_save_prompt_discards_only_unrun_or_cancels(
         assert isinstance(naming, ResultNamesDialog)
         assert naming.windowTitle() == "Save Results"
         assert naming.save_button.text() == "Save"
-        assert naming.names == (problem.candidates[1].candidate.name,)
+        assert naming.names == (model_display_label(problem.candidates[1].candidate),)
         naming.save_button.click()
 
     QTimer.singleShot(0, choose)

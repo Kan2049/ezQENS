@@ -36,6 +36,7 @@ class DialogChoice:
     destructive: bool = False
     default: bool = False
     role: QDialogButtonBox.ButtonRole | None = None
+    enabled: bool = True
 
 
 def choose_resolution(parent: QWidget, names: tuple[str, ...]) -> int | None:
@@ -108,6 +109,7 @@ def choose_dialog(
     for choice in choices:
         button = QPushButton(choice.text)
         button.setProperty("destructive", choice.destructive)
+        button.setEnabled(choice.enabled)
         if choice.role is not None:
             role = choice.role
         elif choice.value == cancel_value and len(choices) > 1:

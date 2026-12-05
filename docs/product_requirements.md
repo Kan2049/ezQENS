@@ -568,6 +568,9 @@ Resolution is applied, AutoFit replaces Apply Resolution. Opening the Inspector
 on a fit-ready Sample opens Fitting Parameters. The Analysis menu also offers
 Fitting Parameters.
 
+Model labels in the GUI use δ for elastic, nL for Lorentzians and B0 or B1
+for background, joined with plus signs.
+
 Measured spectra use discrete markers and available error bars. The Sample view
 frames retained measurements in normal view and includes excluded points in
 Mask. The same points define the automatic energy range across all Y scales.

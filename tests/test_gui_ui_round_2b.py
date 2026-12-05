@@ -333,7 +333,8 @@ def test_mask_toolbar_gap_states_hysteresis_and_centred_block(case: Case) -> Non
         right = slot.x() + slot.width() if state >= 2 else frames[-1][1]
         assert abs(frames[0][0] + right - bar.width()) <= 2
         if state >= 2:
-            assert bar.tool_hint.mapTo(bar, QPoint()).x() - frames[-1][1] == 24
+            assert bar.tool_hint.mapTo(slot, QPoint()).x() == 24
+            assert abs(slot.x() - frames[-1][1]) <= 1
             assert right <= bar.width()
 
     base = tokens.toolbar_spacing

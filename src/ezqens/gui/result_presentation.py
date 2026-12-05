@@ -1,9 +1,46 @@
 """GUI-only names and colors for typed Result component identities."""
 
 from ezqens.domain import DiagnosticSeverity
-from ezqens.fitting import ComponentIdentity, FitResult
+from ezqens.fitting import (
+    BackgroundModel,
+    ComponentIdentity,
+    FitResult,
+    ParameterConfiguration,
+    SpectralModelDefinition,
+    StandardModelCandidate,
+)
 from ezqens.gui.scientific_canvas import SCIENTIFIC_LORENTZIAN_COLORS
 from ezqens.workflow import ManualModelState, QResult, UnifiedResult
+
+
+def model_display_label(
+    model: ManualModelState | SpectralModelDefinition | StandardModelCandidate | None,
+) -> str:
+    """Label the displayed model without changing its stored representation."""
+
+    if model is None:
+        return "None"
+    if isinstance(model, StandardModelCandidate):
+        elastic, count, fixed_zero_slope = True, model.lorentzian_count, False
+    else:
+        elastic, count = model.elastic_area is not None, len(model.lorentzians)
+        slope = model.b1
+        fixed_zero_slope = (
+            slope is not None
+            and not slope.free
+            and (
+                slope.initial_value
+                if isinstance(slope, ParameterConfiguration)
+                else slope.current_value
+            )
+            == 0.0
+        )
+    parts = ["δ"] if elastic else []
+    if count:
+        parts.append(f"{count}L")
+    if model.background is not BackgroundModel.NONE:
+        parts.append("B0" if fixed_zero_slope else model.background.value)
+    return "+".join(parts) or "None"
 
 
 def fit_lorentzian_slots(
