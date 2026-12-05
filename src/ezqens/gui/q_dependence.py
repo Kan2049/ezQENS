@@ -90,7 +90,7 @@ class ParameterViewer(QDialog):
         self.add_button = QToolButton()
         self.add_button.setText("+")
         self.add_button.setProperty("compactDisclosure", True)
-        self.add_button.setToolTip("Add a fitted parameter panel")
+        self.add_button.setToolTip("Add a panel")
         self.add_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.add_menu = QMenu(self.add_button)
         self.add_menu.aboutToShow.connect(self._populate_add_menu)
@@ -104,11 +104,19 @@ class ParameterViewer(QDialog):
             self.export_parameters_requested.emit
         )
         self.controls.addWidget(self.export_parameters_button)
+        self.flagged_marker_legend = QLabel("◇ Flagged value")
+        self.uncertainty_marker_legend = QLabel("× No uncertainty")
+        marker_legend = QHBoxLayout()
+        for legend in (self.flagged_marker_legend, self.uncertainty_marker_legend):
+            legend.setProperty("muted", True)
+            marker_legend.addWidget(legend)
+        marker_legend.addStretch()
         self.message = QLabel("No Result open")
         self.canvas = ScientificCanvas()
         self._panel_minimum_width = self.canvas.minimumWidth()
         layout = QVBoxLayout(self)
         layout.addLayout(self.controls)
+        layout.addLayout(marker_legend)
         layout.addWidget(self.message)
         layout.addWidget(self.canvas, 1)
         self.derived: DerivedUnifiedQENSResult | None = None
@@ -279,6 +287,8 @@ class ParameterViewer(QDialog):
         self.canvas.figure.clear()
         self.axes = {}
         self.hits, self.unavailable = [], []
+        self.flagged_marker_legend.hide()
+        self.uncertainty_marker_legend.hide()
         derived = self.derived
         panels = [
             name
@@ -456,7 +466,7 @@ class ParameterViewer(QDialog):
                     text = f"{label}: {format_number(value)}" + (
                         f" ± {format_number(error)}"
                         if error is not None
-                        else "\nUncertainty unavailable: " + uncertainty
+                        else "\nNo uncertainty: " + uncertainty
                     )
                     if parameter is not None:
                         text += f"\n{format_unit(parameter.unit)}"
@@ -494,7 +504,7 @@ class ParameterViewer(QDialog):
                             linestyle="none",
                             zorder=5,
                         )
-                        explanations["Derived warning"] = "D"
+                        self.flagged_marker_legend.show()
                     if error is None:
                         axes.plot(
                             [point.q_value],
@@ -505,7 +515,7 @@ class ParameterViewer(QDialog):
                             linestyle="none",
                             zorder=6,
                         )
-                        explanations["Uncertainty unavailable"] = "x"
+                        self.uncertainty_marker_legend.show()
                     self.hits.append((axes, group, point.q_value, value, text))
                 axes.plot(q_values, y, color=color, label=label)
             for group in order:

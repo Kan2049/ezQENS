@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from PySide6.QtCore import (
     QByteArray,
+    QEvent,
     QItemSelectionModel,
     QMimeData,
     QModelIndex,
@@ -67,6 +68,7 @@ from ezqens.domain import (
     ReducedDataset,
     SpectrumRole,
 )
+from ezqens.gui.display_format import dataset_units_are_unknown
 from ezqens.gui.icons import IconName, load_icon
 from ezqens.gui.masking import (
     create_auto_mask_state,
@@ -253,6 +255,15 @@ class SplitDataButton(QToolButton):
         return main_rect, menu_rect
 
 
+_WORKSPACE_ROW_STYLE_STATES = (
+    QStyle.StateFlag.State_Selected
+    | QStyle.StateFlag.State_HasFocus
+    | QStyle.StateFlag.State_KeyboardFocusChange
+    | QStyle.StateFlag.State_Sunken
+    | QStyle.StateFlag.State_MouseOver
+)
+
+
 class WorkspaceTree(QTreeWidget):
     """Native tree drag target for applying a reusable Q Method to a dataset."""
 
@@ -263,9 +274,25 @@ class WorkspaceTree(QTreeWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._selection_anchor = QPersistentModelIndex()
+        self._hovered_row = QPersistentModelIndex()
         self._handled_selection_press = False
         self.active_background = QColor(LIGHT_TOKENS.surface_selected)
         self.selection_background = QColor(LIGHT_TOKENS.workspace_selection)
+        self.hover_background = QColor(LIGHT_TOKENS.workspace_hover)
+        self.setMouseTracking(True)
+        self.entered.connect(self._set_hovered_row)
+        self.viewportEntered.connect(lambda: self._set_hovered_row(QModelIndex()))
+
+    def _set_hovered_row(self, index: QModelIndex) -> None:
+        row = QPersistentModelIndex(index.siblingAtColumn(0))
+        if row != self._hovered_row:
+            self._hovered_row = row
+            self.viewport().update()
+
+    def viewportEvent(self, event: QEvent) -> bool:  # noqa: N802 - Qt virtual.
+        if event.type() == QEvent.Type.Leave:
+            self._set_hovered_row(QModelIndex())
+        return super().viewportEvent(event)
 
     def drawRow(  # noqa: N802 - Qt virtual.
         self,
@@ -275,15 +302,24 @@ class WorkspaceTree(QTreeWidget):
     ) -> None:
         selected = self.selectionModel().isSelected(index)
         active = bool(index.data(ACTIVE_DATASET_ROLE))
-        if active or selected:
-            color = self.active_background if active else self.selection_background
+        hovered = index == self._hovered_row
+        if active or selected or hovered:
+            color = (
+                self.active_background
+                if active
+                else self.selection_background
+                if selected
+                else self.hover_background
+            )
             painter.save()
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(color)
             radius = DEFAULT_LAYOUT_TOKENS.control_radius
             painter.drawRoundedRect(option.rect.adjusted(1, 1, -1, -1), radius, radius)
             painter.restore()
-        super().drawRow(painter, option, index)
+        content = QStyleOptionViewItem(option)
+        content.state &= ~_WORKSPACE_ROW_STYLE_STATES
+        super().drawRow(painter, content, index)
 
     def drawBranches(  # noqa: N802 - Qt virtual.
         self, painter: QPainter, rect: QRect, index: QModelIndex | QPersistentModelIndex
@@ -533,12 +569,7 @@ class WorkspaceItemDelegate(QStyledItemDelegate):
         index: QModelIndex | QPersistentModelIndex,
     ) -> None:
         styled_option = QStyleOptionViewItem(option)
-        if index.data(ACTIVE_DATASET_ROLE) or (
-            styled_option.state & QStyle.StateFlag.State_Selected
-        ):
-            styled_option.state &= ~QStyle.StateFlag.State_MouseOver
-        styled_option.state &= ~QStyle.StateFlag.State_Selected
-        styled_option.state &= ~QStyle.StateFlag.State_HasFocus
+        styled_option.state &= ~_WORKSPACE_ROW_STYLE_STATES
         super().paint(painter, styled_option, index)
 
     def helpEvent(  # noqa: N802 - Qt virtual.
@@ -1294,12 +1325,14 @@ class WorkspaceSidebar(QWidget):
         *,
         active_background: str,
         selection_background: str,
+        hover_background: str,
         edited_color: str,
     ) -> None:
         """Apply centralized active and neutral-selection visual tokens."""
 
         self.tree.active_background = QColor(active_background)
         self.tree.selection_background = QColor(selection_background)
+        self.tree.hover_background = QColor(hover_background)
         self._edited_color = QColor(edited_color)
         for item in self._project_items:
             item.setForeground(1, self._edited_color)
@@ -1455,7 +1488,7 @@ class WorkspaceSidebar(QWidget):
             self.tree.setCurrentItem(item)
             project = self._projects[project_index]
             menu = QMenu(self)
-            action = menu.addAction("Rename")
+            action = menu.addAction("Rename…")
             action.triggered.connect(lambda: self._prompt_project_rename(project))
             close_action = menu.addAction("Close Project")
             close_action.setEnabled(self._can_close_project(project))
@@ -1538,11 +1571,11 @@ class WorkspaceSidebar(QWidget):
         if len(selected) > 1:
             self._add_export_actions(menu, project, selected)
             return menu
-        rename_action = menu.addAction("Rename")
+        rename_action = menu.addAction("Rename…")
         rename_action.triggered.connect(
             lambda: self._prompt_dataset_rename(project, dataset),
         )
-        units_action = menu.addAction("Units…")
+        units_action = menu.addAction("Set Units…")
         units_action.triggered.connect(
             lambda: self.units_requested.emit(project, dataset),
         )
@@ -1562,7 +1595,7 @@ class WorkspaceSidebar(QWidget):
             auto_fit_action.triggered.connect(
                 lambda: self.auto_fit_requested.emit(project, dataset),
             )
-            manual_fit_action = menu.addAction("Fitting Parameters…")
+            manual_fit_action = menu.addAction("Fitting Parameters")
             manual_fit_action.triggered.connect(
                 lambda: self.manual_fit_requested.emit(project, dataset),
             )
@@ -2037,10 +2070,6 @@ def result_coverage(snapshot: ResultSnapshot) -> tuple[int, int]:
     return result.fitted_count, counted
 
 
-def _unit_is_unknown(unit: str) -> bool:
-    return unit.strip().casefold() == "unknown"
-
-
 def dataset_analysis_state(
     dataset: ReducedDataset,
     *,
@@ -2060,19 +2089,7 @@ def dataset_analysis_state(
 
 
 def _dataset_information_is_incomplete(dataset: ReducedDataset) -> bool:
-    return dataset.q_bins is None or _dataset_units_are_unknown(dataset)
-
-
-def _dataset_units_are_unknown(dataset: ReducedDataset) -> bool:
-    return any(
-        _unit_is_unknown(unit)
-        for spectrum in dataset.spectra
-        for unit in (
-            spectrum.energy_unit,
-            spectrum.intensity_unit,
-            spectrum.uncertainty_unit,
-        )
-    )
+    return dataset.q_bins is None or dataset_units_are_unknown(dataset)
 
 
 def _dataset_status(dataset: ReducedDataset) -> str:
@@ -2081,7 +2098,7 @@ def _dataset_status(dataset: ReducedDataset) -> str:
         statuses.append("Resolution")
     if dataset.q_bins is None:
         statuses.append("Q required")
-    if _dataset_units_are_unknown(dataset):
+    if dataset_units_are_unknown(dataset):
         statuses.append("Units required")
     warning_count = sum(
         diagnostic.severity is DiagnosticSeverity.WARNING

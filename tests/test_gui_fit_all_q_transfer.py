@@ -196,7 +196,7 @@ def test_conflict_popup_explains_overwrites_above_table(
     _background_anchor_with_target(window)
 
     def inspect(popup: QDialog) -> None:
-        assert popup.windowTitle() == "Review target settings"
+        assert popup.windowTitle() == "Review Settings"
         layout = popup.layout()
         assert layout is not None
         introduction = (
@@ -431,7 +431,7 @@ def test_area_and_width_transfer_and_not_tied_removes_whole_target_tie(
 
     def interact(dialog: FitAllQTransferDialog) -> None:
         untied = dialog.rows[center[0]].tie
-        assert untied is not None and untied.text() == "Not tied"
+        assert untied is not None and untied.text() == "None"
         assert not untied.isChecked()
         QTest.keyClick(untied, Qt.Key.Key_Space)
         assert untied.isChecked()
@@ -470,14 +470,14 @@ def test_transfer_rows_precision_and_cleared_preferences(
         defaults=TransferDefaultsStore(settings),
     )
     dialog.show()
-    assert dialog.rows[_OFFSET].bounds.text() == "-1.23 – 2.35 counts"
-    assert dialog.rows[_OFFSET].fixed.text() == "-0.01 counts"
+    assert dialog.rows[_OFFSET].bounds.text() == "-1.23 – 2.35"
+    assert dialog.rows[_OFFSET].fixed.text() == "-0.01"
     assert not dialog.rows[_OFFSET].fixed.isChecked()
     assert all(dialog.rows[ref].tie is None for ref in (_OFFSET, _SLOPE))
-    assert sum(label.text() == "—" for label in dialog.findChildren(QLabel)) == 2
+    assert sum(label.text() == "None" for label in dialog.findChildren(QLabel)) == 2
     assert not dialog.rows[_refs(model, ParameterFamily.FWHM)[0]].bounds.isChecked()
     area = dialog.rows[_refs(model, ParameterFamily.AREA)[0]].tie
-    assert area is not None and area.text() == "Not tied" and not area.isChecked()
+    assert area is not None and area.text() == "None" and not area.isChecked()
     QTest.mouseClick(dialog.transfer_none_button, _LEFT)
     assert dialog.transfer_policy() == MultiQConstraintTransferPolicy(model)
     QTest.mouseClick(dialog.save_defaults_button, _LEFT)

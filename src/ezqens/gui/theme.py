@@ -102,6 +102,8 @@ class DesignTokens:
     surface_hover: str
     surface_selected: str
     workspace_selection: str
+    workspace_hover: str
+    welcome_wordmark: str
     surface_input: str
     text_primary: str
     text_secondary: str
@@ -113,6 +115,7 @@ class DesignTokens:
     success: str
     warning: str
     danger: str
+    metadata_warning: str
     disabled: str
     masked: str
     primary_fill: str
@@ -141,6 +144,8 @@ LIGHT_TOKENS = DesignTokens(
     surface_hover="#ececea",
     surface_selected="#e6edf5",
     workspace_selection="#d8d8d8",
+    workspace_hover="#e3e3df",
+    welcome_wordmark="#d6d6d1",
     surface_input="#ffffff",
     text_primary="#292928",
     text_secondary="#676764",
@@ -152,6 +157,7 @@ LIGHT_TOKENS = DesignTokens(
     success="#47785a",
     warning="#a56c1d",
     danger="#a54a4a",
+    metadata_warning="#885710",
     disabled="#aaa9a5",
     masked="#8d819d",
     primary_fill="#5f5e5a",
@@ -169,6 +175,8 @@ DARK_TOKENS = DesignTokens(
     surface_hover="#373735",
     surface_selected="#35404c",
     workspace_selection="#484848",
+    workspace_hover="#373735",
+    welcome_wordmark="#3f3f3c",
     surface_input="#20201e",
     text_primary="#ecece8",
     text_secondary="#b4b4ae",
@@ -180,6 +188,7 @@ DARK_TOKENS = DesignTokens(
     success="#74a887",
     warning="#d0a24f",
     danger="#d27b7b",
+    metadata_warning="#e3b454",
     disabled="#6b6b66",
     masked="#aa9db8",
     primary_fill="#c7c7c4",
@@ -507,6 +516,21 @@ QToolButton[controlKind="split"]::menu-arrow {{
 #inspectorSourceTitle, #inspectorSourceMetadata {{
     font-size: {TYPOGRAPHY.secondary_size}px;
 }}
+#datasetMetadataStatus[severity="warning"] {{
+    color: {tokens.metadata_warning};
+}}
+#datasetMetadataStatus[severity="blocked"] {{
+    color: {tokens.danger};
+}}
+#welcomeWordmark {{
+    color: {tokens.welcome_wordmark};
+}}
+#welcomeEntry {{
+    background: transparent;
+    border: 0;
+    min-height: 0;
+    padding: 0;
+}}
 #groupSpinBox {{
     background: {tokens.surface_input};
     color: {tokens.text_primary};
@@ -726,7 +750,11 @@ QTreeWidget::item:hover {{
     background: {tokens.surface_hover};
 }}
 QTreeWidget::item:focus {{
-    border: 1px solid {tokens.border_focus};
+    border: 0;
+}}
+#workspaceTree::item {{
+    background: transparent;
+    border: 0;
 }}
 QScrollBar {{
     background: {tokens.surface_input};
@@ -880,6 +908,7 @@ QToolTip {{
 }}
 #scientificCanvasSurface {{
     border: 1px solid {tokens.canvas_boundary};
+    border-top: 0;
 }}
 """
 

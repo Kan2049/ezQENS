@@ -10,23 +10,31 @@ from sys import platform
 from typing import Literal
 
 import numpy as np
+from matplotlib import rc_context
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import DrawEvent, MouseButton, MouseEvent
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
 from matplotlib.scale import SymmetricalLogTransform
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QKeySequence, QMouseEvent, QShortcut
 from PySide6.QtWidgets import QWidget
 
 from ezqens.domain import QBins
-from ezqens.fitting import ModelEvaluation
+from ezqens.fitting import FitResult, ModelEvaluation
 
 SCIENTIFIC_BACKGROUND = "#ffffff"
-SCIENTIFIC_MEASURED_COLOR = "#292928"
+SCIENTIFIC_MEASURED_COLOR = "#3a3a38"
+SCIENTIFIC_MEASURED_ALPHA = 0.5
+SCIENTIFIC_MARKER_DIAMETER = 5 * 72 / 96
+SCIENTIFIC_MEASURED_ZORDER = 6
 SCIENTIFIC_UNCERTAINTY_COLOR = "#727272"
-SCIENTIFIC_TOTAL_FIT_COLOR = "#314b63"
-SCIENTIFIC_FIT_LINEWIDTH = 1.7
+SCIENTIFIC_TOTAL_FIT_COLOR = "#1c1c1b"
+SCIENTIFIC_FIT_LINEWIDTH = 1.1 * 72 / 96
+SCIENTIFIC_FIT_ZORDER = 4
+SCIENTIFIC_COMPONENT_LINEWIDTH = 1.3 * 72 / 96
+SCIENTIFIC_PREVIEW_COLOR = "#b0b0ad"
 SCIENTIFIC_COMPONENT_LINESTYLE = "--"
 SCIENTIFIC_COMPONENT_ALPHA = 0.82
 SCIENTIFIC_UNCERTAINTY_LINEWIDTH = 0.8
@@ -41,7 +49,13 @@ SCIENTIFIC_LORENTZIAN_COLORS = (
     "#c75b9b",
 )
 SCIENTIFIC_BACKGROUND_COLOR = "#8a7564"
-SCIENTIFIC_RESIDUAL_COLOR = "#496d91"
+SCIENTIFIC_RESIDUAL_COLOR = SCIENTIFIC_MEASURED_COLOR
+SCIENTIFIC_RESIDUAL_LINEWIDTH = 1.2 * 72 / 96
+SCIENTIFIC_RESIDUAL_GUIDE_LINEWIDTH = 0.9 * 72 / 96
+SCIENTIFIC_RESIDUAL_GUIDE_DASHES = (6 * 72 / 96, 4 * 72 / 96)
+SCIENTIFIC_RESIDUAL_ZERO_COLOR = "#9c9c9a"
+SCIENTIFIC_RESIDUAL_GUIDE_COLOR = "#bdbdba"
+SCIENTIFIC_RESIDUAL_GRID_COLOR = "#ededed"
 
 
 def draw_measured_spectrum(
@@ -51,7 +65,7 @@ def draw_measured_spectrum(
     uncertainty: np.ndarray,
     *,
     label: str | None = None,
-    zorder: int = 2,
+    zorder: int = SCIENTIFIC_MEASURED_ZORDER,
 ) -> None:
     """Draw measured samples and their available uncertainties as discrete points."""
 
@@ -59,15 +73,56 @@ def draw_measured_spectrum(
         energy,
         intensity,
         yerr=uncertainty if np.any(np.isfinite(uncertainty)) else None,
-        fmt=".",
+        fmt="o",
+        markersize=SCIENTIFIC_MARKER_DIAMETER,
         linestyle="none",
+        alpha=SCIENTIFIC_MEASURED_ALPHA,
         color=SCIENTIFIC_MEASURED_COLOR,
-        ecolor=SCIENTIFIC_UNCERTAINTY_COLOR,
+        ecolor=SCIENTIFIC_MEASURED_COLOR,
         elinewidth=SCIENTIFIC_UNCERTAINTY_LINEWIDTH,
         capsize=SCIENTIFIC_UNCERTAINTY_CAPSIZE,
         label=label,
         zorder=zorder,
     )
+
+
+def draw_standardized_residual(axes: Axes, result: FitResult | None) -> Line2D | None:
+    """Draw the fit's residual and its visual reference lines."""
+
+    line = None
+    if result is not None:
+        (line,) = axes.plot(
+            result.evaluation.energy,
+            result.standardized_residuals,
+            scalex=False,
+            color=SCIENTIFIC_RESIDUAL_COLOR,
+            alpha=1.0,
+            linewidth=SCIENTIFIC_RESIDUAL_LINEWIDTH,
+            marker="None",
+            linestyle="-",
+            label="Std. residual",
+            zorder=3,
+        )
+    axes.axhline(
+        0.0,
+        color=SCIENTIFIC_RESIDUAL_ZERO_COLOR,
+        linewidth=0.7,
+        linestyle="-",
+        label="_residual_zero_reference",
+        zorder=2.2,
+    )
+    with rc_context({"lines.scale_dashes": False}):
+        for guide in (-1.0, 1.0):
+            axes.axhline(
+                guide,
+                color=SCIENTIFIC_RESIDUAL_GUIDE_COLOR,
+                linewidth=SCIENTIFIC_RESIDUAL_GUIDE_LINEWIDTH,
+                linestyle=(0, SCIENTIFIC_RESIDUAL_GUIDE_DASHES),
+                label=f"_residual_{guide:+g}_reference",
+                zorder=2,
+            )
+    axes.grid(True, color=SCIENTIFIC_RESIDUAL_GRID_COLOR, linewidth=0.5)
+    return line
 
 
 def display_q_cell_bounds(

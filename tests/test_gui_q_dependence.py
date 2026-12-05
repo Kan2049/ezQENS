@@ -11,7 +11,6 @@ import numpy as np
 import pytest
 from matplotlib.backend_bases import MouseButton, MouseEvent
 from matplotlib.container import ErrorbarContainer
-from matplotlib.lines import Line2D
 from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QContextMenuEvent, QPalette
 from PySide6.QtTest import QTest
@@ -289,7 +288,7 @@ def test_swap_uses_workflow_and_updates_all_identity_projections(
     assert menu is not None
     assert menu.toolTipsVisible()
     action = next(
-        action for action in menu.actions() if action.text() == "Swap position with L2"
+        action for action in menu.actions() if action.text() == "Swap Position with L2"
     )
     assert action.isEnabled()
     assert button.palette().color(QPalette.ColorRole.ButtonText).name() == series_color(
@@ -459,7 +458,7 @@ def test_failed_outcomes_are_gaps_and_unfitted_swap_is_disabled(
         and button.isVisibleTo(window.manual_fit_editor)
         and button.menu() is not None
         for action in button.menu().actions()
-        if "Swap position" in action.text()
+        if "Swap Position" in action.text()
     ]
     assert len(actions) == 2 and all(not action.isEnabled() for action in actions)
     assert view.derived is None
@@ -764,8 +763,11 @@ def test_marks_warning_ticks_visible_without_alias_hint(fitted: Problem) -> None
         legend = axes.get_legend()
         assert legend is not None
         labels = [label.get_text() for label in legend.get_texts()]
-        assert "Position swap" in labels and "Derived warning" in labels
-        assert "Uncertainty unavailable" in labels
+        assert "Position swap" in labels
+        assert "Flagged value" not in labels
+        assert "No uncertainty" not in labels
+    assert view.flagged_marker_legend.isVisibleTo(view)
+    assert view.uncertainty_marker_legend.isVisibleTo(view)
     for button in window.manual_fit_editor.findChildren(QToolButton):
         if button.objectName() == "manualComponentRowLabel":
             assert not button.toolTip()
@@ -784,7 +786,7 @@ def test_marks_warning_ticks_visible_without_alias_hint(fitted: Problem) -> None
         and button.isVisibleTo(window.manual_fit_editor)
         and button.menu() is not None
         for action in button.menu().actions()
-        if action.text().startswith("Swap position")
+        if action.text().startswith("Swap Position")
     ]
     assert len(visible) == 2
     assert all(not action.isEnabled() for action in visible)
@@ -1163,7 +1165,7 @@ def test_shared_center_estimate_is_listed_per_function_and_fixed_points_marked(
         )
         assert hit[3] == fit.parameter_by_reference(refs[0]).value
         assert "Tied parameter (shared estimate)" in hit[4]
-        assert "Uncertainty unavailable: Fixed parameter" in hit[4]
+        assert "No uncertainty: Fixed parameter" in hit[4]
         assert any(line.get_marker() == "x" for line in view.axes[name].lines)
     assert not qt_slot_errors
 
@@ -1220,12 +1222,11 @@ def test_semantic_series_and_annotation_colors_are_distinct_with_third_lorentzia
                 assert line.get_color() == SCIENTIFIC_UNCERTAINTY_COLOR
         legend = axes.get_legend()
         assert legend is not None
-        for label, handle in zip(
-            legend.get_texts(), legend.legend_handles, strict=True
-        ):
-            if label.get_text() in {"Derived warning", "Uncertainty unavailable"}:
-                assert isinstance(handle, Line2D)
-                assert handle.get_color() == SCIENTIFIC_UNCERTAINTY_COLOR
+        assert not {"Flagged value", "No uncertainty"} & {
+            label.get_text() for label in legend.get_texts()
+        }
+    assert view.flagged_marker_legend.isVisibleTo(view)
+    assert view.uncertainty_marker_legend.isVisibleTo(view)
     QApplication.processEvents()
     button = next(
         button

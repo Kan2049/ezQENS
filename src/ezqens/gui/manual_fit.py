@@ -343,9 +343,7 @@ class ManualFitEditor(QFrame):
         self.fit_all_q_button.setObjectName("manualFitAllQButton")
         self.fit_all_q_button.setText("Fit to All Q…")
         self.fit_all_q_button.setEnabled(False)
-        self.fit_all_q_button.setToolTip(
-            "Requires a successful Current Single-Q Result for this Group"
-        )
+        self.fit_all_q_button.setToolTip("Run Fit for this Group first")
         self.fit_all_q_button.clicked.connect(self.fit_all_q_requested)
         self.cancel_fit_all_q_button = QToolButton()
         self.cancel_fit_all_q_button.setObjectName("manualCancelFitAllQButton")
@@ -366,7 +364,7 @@ class ManualFitEditor(QFrame):
         self.save_result_as_button.clicked.connect(self.save_result_as_requested)
         self.diagnostics_button = QToolButton()
         self.diagnostics_button.setObjectName("manualDiagnosticsToggle")
-        self.diagnostics_button.setText("Diagnostics / readiness")
+        self.diagnostics_button.setText("Diagnostics")
         self.diagnostics_button.setCheckable(True)
         self.diagnostics_button.setToolButtonStyle(
             Qt.ToolButtonStyle.ToolButtonTextBesideIcon,
@@ -396,7 +394,7 @@ class ManualFitEditor(QFrame):
         result_layout.setSpacing(4)
         self.result_toggle_button = QToolButton(self.result_section)
         self.result_toggle_button.setObjectName("manualFitResultToggle")
-        self.result_toggle_button.setText("Fit Result")
+        self.result_toggle_button.setText("Result")
         self.result_toggle_button.setCheckable(True)
         self.result_toggle_button.setToolButtonStyle(
             Qt.ToolButtonStyle.ToolButtonTextBesideIcon,
@@ -454,7 +452,7 @@ class ManualFitEditor(QFrame):
         self.result_important_label.setWordWrap(True)
         self.result_diagnostics_button = QToolButton()
         self.result_diagnostics_button.setObjectName("manualResultDiagnosticsToggle")
-        self.result_diagnostics_button.setText("Result diagnostics")
+        self.result_diagnostics_button.setText("Fit Details")
         self.result_diagnostics_button.setCheckable(True)
         self.result_diagnostics_button.setToolButtonStyle(
             Qt.ToolButtonStyle.ToolButtonTextBesideIcon,
@@ -1020,7 +1018,7 @@ class ManualFitEditor(QFrame):
 
         self._clear_result_parameter_rows()
         heading = (
-            "Fit Result"
+            "Result"
             if outcome is None
             else f"Result · {outcome.status.value.replace('_', ' ').capitalize()}"
         )
@@ -1458,7 +1456,7 @@ class ManualFitEditor(QFrame):
             if other == identity:
                 continue
             swap = menu.addAction(
-                f"Swap position with L{self._series_slots[other] + 1}"
+                f"Swap Position with L{self._series_slots[other] + 1}"
             )
             swap.setEnabled(self._swap_enabled)
             swap.setToolTip(self._swap_block_reason)
@@ -1513,15 +1511,11 @@ class ManualFitEditor(QFrame):
                 tie_color = manual_tie_color(self._model, group_id, self._tie_slots)
                 chain.setProperty("tieColor", tie_color)
             chain.setIcon(load_icon(IconName.CHAIN, self._icon_colors[tie_color]))
-            matching = self._compatible_tie_ids(reference)
-            if group_id is not None:
-                label = manual_tie_label(self._model, group_id, self._tie_slots)
-                chain.setToolTip(f"Leave {label}")
-            elif matching:
-                label = manual_tie_label(self._model, matching[0], self._tie_slots)
-                chain.setToolTip(f"Join {label}")
-            else:
-                chain.setToolTip("New Tie Group")
+            chain.setToolTip(
+                "New Chain"
+                if group_id is None
+                else manual_tie_label(self._model, group_id, self._tie_slots)
+            )
             chain.clicked.connect(
                 lambda _checked=False, value=reference: self.chain_requested.emit(
                     value
@@ -1659,7 +1653,7 @@ class ManualFitEditor(QFrame):
         menu = QMenu(button)
         group_id = _shared_group_id(self._model, reference)
         if group_id is not None:
-            leave = menu.addAction("Leave Tie Group")
+            leave = menu.addAction("Leave Chain")
             leave.triggered.connect(
                 lambda _checked=False: self.chain_requested.emit(reference),
             )
@@ -1668,14 +1662,14 @@ class ManualFitEditor(QFrame):
             finally:
                 menu.deleteLater()
             return
-        action = menu.addAction("New Tie Group")
+        action = menu.addAction("New Chain")
         action.triggered.connect(self._new_tie_group_emitter(reference))
         matching = self._compatible_tie_ids(reference)
         if matching:
-            join = menu.addMenu("Join Tie Group")
+            join = menu.addMenu("Join Chain")
             for group_id in matching:
                 item = join.addAction(
-                    f"Join {manual_tie_label(self._model, group_id, self._tie_slots)}"
+                    manual_tie_label(self._model, group_id, self._tie_slots)
                 )
                 item.triggered.connect(
                     self._join_tie_emitter(reference, group_id),

@@ -303,9 +303,10 @@ initial, or fitted values are execution state rather than reusable Method
 content; a fixed value remains part of its fixed constraint. Target-local
 scientific/core constraints are always recomputed and remain authoritative.
 Manual Fit to All Q takes composition and identities from the anchor. It
-matches target Bounds, Fixed and Tie settings by visible parameter slot.
+matches target Bounds, Fixed and Chain settings by visible parameter slot.
+The settings table uses a separate Unit column.
 Unchecked items keep the target setting if present; checked items overwrite
-it, including with No limit, Free or Not tied. A keep-existing choice preserves
+it, including with No limit, Free or None. A keep-existing choice preserves
 a differing active target setting. When checked settings would replace differing
 active target settings, a confirmation defaults to Use anchor for each item.
 Cancel returns to the transfer dialog with its selections unchanged and does not
@@ -561,7 +562,8 @@ AutoFit previews, open Mask drafts, pending Manual interactions, execution
 indicators and application preferences stay outside the file.
 
 
-With no dataset open the view header has no analysis controls. An open Sample
+With no dataset open the Inspector defaults to collapsed, and its toggle
+remains available in the view header. An open Sample
 without an applied Resolution offers Apply Resolution and the Inspector toggle.
 Apply Resolution is unavailable if the Project has no Resolution. Once a
 Resolution is applied, AutoFit replaces Apply Resolution. Opening the Inspector
@@ -570,6 +572,11 @@ Fitting Parameters.
 
 Model labels in the GUI use δ for elastic, nL for Lorentzians and B0 or B1
 for background, joined with plus signs.
+
+The S(Q,E) Heatmap shows a color scale. Masked cells use a translucent gray
+fill and opaque diagonal hatching, with a lighter fill in Mask. The expanded
+header shows the warning count below the Group navigator. Assign Q… and Set
+Units… appear in the stage controls while that information is missing.
 
 Measured spectra use discrete markers and available error bars. The Sample view
 frames retained measurements in normal view and includes excluded points in
@@ -630,8 +637,9 @@ function. No values are derived or converted in these panels.
 Stored Results are never reordered. Available error bars have
 caps and hollow point markers, without enlarging scientific errors. Missing
 uncertainty is marked and explained with its core uncertainty status, never
-synthesized. Position-swap, warning and uncertainty-unavailable
-markers are explained in the legend. EISF/δ use elastic colors, Background uses
+synthesized. The row below the panel controls shows Flagged value and No
+uncertainty when those markers are present. Series legends stay in the plots.
+Position-swap markers remain explained in the plot legend. EISF/δ use elastic colors, Background uses
 its scientific color and Lorentzians their shared series palette. Warning and
 uncertainty-unavailable markers share a neutral color distinct from series and
 the current-Q marker. `Unavailable series at Q` have subtle axis ticks and
@@ -647,7 +655,7 @@ per Q and includes every Lorentzian. AutoFit order is adopted as-is from its
 submitted working configuration, not paired with a previous fit or renumbered
 by fitted linewidth. Branch targets follow the anchor's order.
 For a fitted-current Q with two or more Lorentzians, each component menu offers
-`Swap position with Lk`. This invokes the workflow position swap at that Q,
+`Swap Position with Lk`. This invokes the workflow position swap at that Q,
 without refitting or changing FitResult evidence, and modifies only the active
 working copy. Other Qs retain their numbers. The GUI performs no correspondence,
 derived-value calculation or cross-Result component matching.

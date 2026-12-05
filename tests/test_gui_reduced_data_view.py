@@ -298,7 +298,7 @@ def test_overview_visibility_preserves_current_group_and_expands_spectrum(
     assert view.navigator_axes is not None
     assert view.group_spinbox.value() == 2
     assert view.group_spinbox.geometry().top() == navigation_top
-    assert view.overview_toggle_button.text() == "S(Q,E) heatmap"
+    assert view.overview_toggle_button.text() == "S(Q,E) Heatmap"
     assert not view.overview_toggle_button.isChecked()
     assert view.overview_toggle_button.toolTip() == "Show S(Q,E) heatmap"
     application.processEvents()
@@ -310,7 +310,7 @@ def test_overview_visibility_preserves_current_group_and_expands_spectrum(
     assert view.overview_axes is not None
     assert view.current_group_index == 1
     assert _highlight_x_bounds(window) == view.overview_x_cell_bounds[1]
-    assert view.overview_toggle_button.text() == "S(Q,E) heatmap"
+    assert view.overview_toggle_button.text() == "S(Q,E) Heatmap"
     assert view.overview_toggle_button.isChecked()
     assert view.overview_toggle_button.toolTip() == "Hide S(Q,E) heatmap"
     window.close()
@@ -348,6 +348,9 @@ def test_heatmap_and_navigator_share_one_band_with_right_side_controls(
         + view.content_layout.spacing()
     )
 
+    view.metadata_status_label.setText("2 warnings")
+    view.metadata_status_label.show()
+    application.processEvents()
     right_controls = (
         view.metadata_status_label,
         view.overview_toggle_button,
@@ -369,7 +372,7 @@ def test_heatmap_and_navigator_share_one_band_with_right_side_controls(
     )
     assert (
         expanded_positions[view.metadata_status_label].y()
-        < expanded_positions[view.previous_button].y()
+        > expanded_positions[view.previous_button].y()
     )
     assert (
         expanded_positions[view.overview_toggle_button].y()
@@ -388,20 +391,12 @@ def test_heatmap_and_navigator_share_one_band_with_right_side_controls(
     application.processEvents()
     assert view.navigator_axes is not None
     assert view.controls_container.height() == view.overview_canvas.height()
-    collapsed_positions = {
-        control: control.mapTo(view, QPoint(0, 0)) for control in right_controls
-    }
+    center_y = view.overview_toggle_button.mapTo(
+        view, view.overview_toggle_button.rect().center()
+    ).y()
     assert all(
-        abs(
-            collapsed_positions[control].y()
-            - collapsed_positions[view.overview_toggle_button].y()
-        )
-        <= 5
+        abs(control.mapTo(view, control.rect().center()).y() - center_y) <= 5
         for control in right_controls
-    )
-    assert (
-        collapsed_positions[view.overview_toggle_button].x()
-        == expanded_positions[view.overview_toggle_button].x()
     )
     assert (
         view.overview_toggle_button.mapTo(
@@ -1052,8 +1047,9 @@ def test_no_q_dataset_uses_group_and_unknown_units_stay_truthful(
     assert view.overview_q_axis is None
     assert view.spectrum_axes.get_xlabel() == "Energy"
     assert "meV" not in view.spectrum_axes.get_xlabel()
-    assert "Q required" in view.metadata_status_label.text()
-    assert "Units required" in view.metadata_status_label.text()
+    assert window.assign_q_button.isVisibleTo(window)
+    assert window.set_units_button.isVisibleTo(window)
+    assert "required" not in view.metadata_status_label.text()
     window.close()
 
 
@@ -1885,7 +1881,7 @@ def test_dataset_rename_changes_only_workspace_display_name(
     assert "wide_multiple_pairs.txt" in dataset_item.toolTip(0)
     menu = window.workspace._create_context_menu(dataset_item)
     assert menu is not None
-    assert menu.actions()[0].text() == "Rename"
+    assert menu.actions()[0].text() == "Rename…"
     window.close()
 
 
@@ -1912,7 +1908,7 @@ def test_project_rename_updates_open_context_without_changing_view_state(
     menu = window.workspace._create_context_menu(project_item)
     assert menu is not None
     assert [action.text() for action in menu.actions()] == [
-        "Rename",
+        "Rename…",
         "Close Project",
     ]
     window.close()

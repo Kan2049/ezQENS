@@ -19,6 +19,7 @@ from PySide6.QtCore import (
     QByteArray,
     QEvent,
     QObject,
+    QPoint,
     QRect,
     QSettings,
     QSignalBlocker,
@@ -49,9 +50,11 @@ from PySide6.QtWidgets import (
     QLayout,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QScrollArea,
     QSizePolicy,
     QSplitter,
+    QStackedLayout,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -97,7 +100,7 @@ from ezqens.gui.dialogs import (
     confirm_dialog,
     show_message_dialog,
 )
-from ezqens.gui.display_format import format_number
+from ezqens.gui.display_format import dataset_units_are_unknown, format_number
 from ezqens.gui.export_gui import (
     ExportDialog,
     ExportFile,
@@ -128,6 +131,7 @@ from ezqens.gui.manual_fit_all_q import (
     TransferDefaultsStore,
 )
 from ezqens.gui.masking import MaskTaskDraft
+from ezqens.gui.project_menu import WelcomeEntry, WelcomePane, fit_recent_popup
 from ezqens.gui.q_dependence import ParameterViewer
 from ezqens.gui.q_rebin import QRebinDialog, QRebinPreview
 from ezqens.gui.result_presentation import lorentzian_slots, model_display_label
@@ -675,16 +679,13 @@ class _InspectorResolutionRow(QWidget):
 
 
 _MASK_TOOL_HINTS = {
-    "boundary": (
-        "Boundary: drag a dashed line,",
-        "or click its number to type a value",
-    ),
-    "rectangle": ("Rectangle: drag a box", "to exclude points"),
-    "rectangle-restore": ("Rectangle: drag a box", "to restore points"),
-    "lasso": ("Lasso: draw around points", "to exclude them"),
-    "lasso-restore": ("Lasso: draw around points", "to restore them"),
-    "zoom": ("Box Zoom: drag a box to zoom in;", "double-click to reset"),
-    "pan": ("Pan: drag to move the view;", "double-click to reset"),
+    "boundary": ("Drag a dashed boundary line.", "Click its number to type a value."),
+    "rectangle": ("Drag a box", "to exclude points."),
+    "rectangle-restore": ("Drag a box", "to restore points."),
+    "lasso": ("Draw around points", "to exclude them."),
+    "lasso-restore": ("Draw around points", "to restore them."),
+    "zoom": ("Drag a box to zoom in.", "Double-click to reset."),
+    "pan": ("Drag to move the view.", "Double-click to reset."),
 }
 
 
@@ -1128,6 +1129,7 @@ class MainWindow(QMainWindow):
     def set_scientific_figure_visible(self, visible: bool) -> None:
         """Reveal the white Matplotlib surface only for an actual scientific view."""
         self.scientific_canvas_container.setVisible(visible)
+        self._sync_empty_workspace()
 
     def _toggle_inspector(self, visible: bool) -> None:
         if (
@@ -1259,7 +1261,7 @@ class MainWindow(QMainWindow):
             lambda _checked=False: self.show_q_rebin(),
         )
 
-        self.manual_fit_action = QAction("Fitting Parameters…", self)
+        self.manual_fit_action = QAction("Fitting Parameters", self)
         self.manual_fit_action.setEnabled(False)
         self.manual_fit_action.triggered.connect(
             lambda _checked=False: self.show_manual_fit(),
@@ -1329,7 +1331,10 @@ class MainWindow(QMainWindow):
         recent_menu = file_menu.addMenu("Open Recent")
         assert recent_menu is not None
         self.open_recent_menu = recent_menu
+        self.empty_recent_menu = QMenu(self)
         recent_menu.setEnabled(False)
+        self.empty_recent_menu.setToolTipsVisible(True)
+        self.empty_recent_menu.setEnabled(False)
         with suppress(Exception):
             self._refresh_recent_projects()
         file_menu.addSeparator()
@@ -1392,7 +1397,17 @@ class MainWindow(QMainWindow):
         )
         self.project_context_label.setTextFormat(Qt.TextFormat.PlainText)
         self.project_context_label.setObjectName("projectContextLabel")
+        title_policy = self.project_context_label.sizePolicy()
+        title_policy.setRetainSizeWhenHidden(True)
+        self.project_context_label.setSizePolicy(title_policy)
         self.project_context_label.setVisible(False)
+
+        self.assign_q_button = QToolButton()
+        self.assign_q_button.setText("Assign Q…")
+        self.assign_q_button.clicked.connect(lambda: self.show_q_editor())
+        self.set_units_button = QToolButton()
+        self.set_units_button.setText("Set Units…")
+        self.set_units_button.clicked.connect(lambda: self.show_units_editor())
 
         self.apply_resolution_button = QToolButton()
         self.apply_resolution_button.setText("Apply Resolution…")
@@ -1428,6 +1443,8 @@ class MainWindow(QMainWindow):
         header_layout.setContentsMargins(12, 5, 8, 5)
         header_layout.setSpacing(8)
         header_layout.addWidget(self.project_context_label, 1)
+        header_layout.addWidget(self.assign_q_button)
+        header_layout.addWidget(self.set_units_button)
         header_layout.addWidget(self.apply_resolution_button)
         header_layout.addWidget(self.auto_fit_button)
         header_layout.addWidget(self.parameter_viewer_button)
@@ -1454,12 +1471,62 @@ class MainWindow(QMainWindow):
         layout.setSpacing(0)
         layout.addWidget(central_header, alignment=Qt.AlignmentFlag.AlignTop)
         layout.addWidget(canvas_container, 1)
+        self.empty_workspace = self._build_empty_workspace()
+        layout.addWidget(self.empty_workspace, 1)
 
         self.central_header = central_header
         self.scientific_canvas_container = canvas_container
         self.scientific_canvas_container.hide()
         self._sync_inspector_controls(False)
         return central_workspace
+
+    def _build_empty_workspace(self) -> QWidget:
+        empty = QWidget()
+        self._empty_workspace_stack = QStackedLayout(empty)
+        self.empty_welcome = QWidget()
+        welcome = QVBoxLayout(self.empty_welcome)
+        welcome.setSpacing(0)
+        wordmark = QLabel(
+            '<b><span style="font-size:28px">ezQENS</span>&nbsp; '
+            '<span style="font-size:16px">v1.0</span></b>'
+        )
+        wordmark.setObjectName("welcomeWordmark")
+        wordmark.setAccessibleName("ezQENS v1.0")
+        welcome.addWidget(wordmark, alignment=Qt.AlignmentFlag.AlignHCenter)
+        welcome.addSpacing(24)
+        entries = QWidget()
+        entry_layout = QVBoxLayout(entries)
+        entry_layout.setContentsMargins(0, 0, 0, 0)
+        entry_layout.setSpacing(6)
+        open_button = WelcomeEntry(
+            self.open_project_action.text(),
+            IconName.FOLDER_OPEN,
+            self._appearance_controller,
+        )
+        open_button.clicked.connect(self.open_project_action.trigger)
+        self.empty_recent_button = WelcomeEntry(
+            "Open Recent", IconName.CLOCK, self._appearance_controller, submenu=True
+        )
+        self.empty_recent_button.clicked.connect(self._show_empty_recent_menu)
+        for button in (open_button, self.empty_recent_button):
+            entry_layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+        welcome.addWidget(entries, alignment=Qt.AlignmentFlag.AlignHCenter)
+        self._welcome_pane = WelcomePane(self.empty_welcome)
+        self._empty_workspace_stack.addWidget(self._welcome_pane)
+        self.empty_dataset_message = QLabel(
+            "Import data or select a dataset in the Workspace"
+        )
+        self.empty_dataset_message.setProperty("muted", True)
+        self.empty_dataset_message.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty_workspace_stack.addWidget(self.empty_dataset_message)
+        return empty
+
+    def _sync_empty_workspace(self) -> None:
+        has_project = bool(self.workspace.projects)
+        self.empty_workspace.setVisible(self.scientific_canvas_container.isHidden())
+        self._empty_workspace_stack.setCurrentWidget(
+            self.empty_dataset_message if has_project else self._welcome_pane
+        )
 
     def _build_mask_task_bar(self) -> _MaskToolbar:
         """Create the compact local controls for the Mask editing task."""
@@ -1519,7 +1586,7 @@ class MainWindow(QMainWindow):
         self.mask_disable_auto_button = QToolButton()
         self.mask_disable_auto_button.setText("Disable AutoMask")
         self.mask_disable_auto_button.setToolTip(
-            "Restore all valid AutoMask points in this draft",
+            "Include every point AutoMask excluded",
         )
         self.mask_disable_auto_button.clicked.connect(self._disable_auto_mask)
         self.mask_reset_group_button = QToolButton()
@@ -1837,7 +1904,7 @@ class MainWindow(QMainWindow):
             self._appearance_controller.current_scheme,
         ).text_secondary
         self.inspector_button.setIcon(load_icon(icon_name, icon_color))
-        self.inspector_button.setText("" if visible else "More info")
+        self.inspector_button.setText("" if visible else "More Info")
         self.inspector_button.setFixedWidth(
             DEFAULT_LAYOUT_TOKENS.control_height
             if visible
@@ -1862,6 +1929,7 @@ class MainWindow(QMainWindow):
         self.close_project_action.setEnabled(
             project is not None and self._can_close_project(project)
         )
+        self._sync_empty_workspace()
 
     def _project_contents(self, project: ProjectState) -> _ProjectContents:
         return _ProjectContents(
@@ -1925,20 +1993,41 @@ class MainWindow(QMainWindow):
         return value if isinstance(value, str) else ""
 
     def _refresh_recent_projects(self) -> None:
-        menu = self.open_recent_menu
-        menu.clear()
         paths = self._recent_projects()
-        menu.setEnabled(bool(paths))
-        for path in paths:
-            action = menu.addAction(path.replace("&", "&&"))
-            action.triggered.connect(
-                lambda _checked=False, path=path: self.open_project(
-                    Path(path), recent=True
+        self.empty_recent_button.setEnabled(bool(paths))
+        for menu in (self.open_recent_menu, self.empty_recent_menu):
+            menu.clear()
+            menu.setEnabled(bool(paths))
+            for path in paths:
+                action = menu.addAction(path.replace("&", "&&"))
+                if menu is self.empty_recent_menu:
+                    action.setData(path)
+                    action.setToolTip(path)
+                action.triggered.connect(
+                    lambda _checked=False, path=path: self.open_project(
+                        Path(path), recent=True
+                    )
                 )
-            )
-        if paths:
-            menu.addSeparator()
-            menu.addAction("Clear Menu", self._clear_recent_projects)
+            if paths:
+                menu.addSeparator()
+                menu.addAction("Clear Menu", self._clear_recent_projects)
+
+    def _show_empty_recent_menu(self) -> None:
+        button = self.empty_recent_button
+        menu = self.empty_recent_menu
+        bounds = QRect(self.mapToGlobal(QPoint()), self.size())
+        available = bounds.intersected(button.screen().availableGeometry())
+        if not available.isEmpty():
+            bounds = available
+        width_cap = min(560, int(0.7 * self.central_workspace.width()), bounds.width())
+        size = fit_recent_popup(menu, width_cap)
+        below = button.mapToGlobal(QPoint(button.width() // 2, button.height() + 6))
+        left = max(
+            bounds.left(),
+            min(below.x() - size.width() // 2, bounds.right() + 1 - size.width()),
+        )
+        top = max(bounds.top(), min(below.y(), bounds.bottom() + 1 - size.height()))
+        menu.popup(QPoint(left, top))
 
     def _clear_recent_projects(self) -> None:
         with suppress(Exception):
@@ -4838,10 +4927,10 @@ class MainWindow(QMainWindow):
                 working.lorentzian_number(second),
             )
         except WorkflowError as error:
-            self._show_workflow_error("Swap positions", error)
+            self._show_workflow_error("Swap Positions", error)
             return
         except ValueError as error:
-            show_message_dialog(self, "Swap positions", str(error))
+            show_message_dialog(self, "Swap Positions", str(error))
             return
         self._discard_pending_manual_interaction()
         session.result_workspace = state
@@ -5105,6 +5194,7 @@ class MainWindow(QMainWindow):
         self.workspace.clear_active_dataset()
         self._open_project = None
         self._open_dataset = None
+        self.set_inspector_visible(False)
         self._refresh_parameter_viewer()
         self.edit_mask_action.setEnabled(False)
         self._sync_manual_fit_entry()
@@ -5333,7 +5423,7 @@ class MainWindow(QMainWindow):
             show_message_dialog(
                 self,
                 "Q Method",
-                "This Q Method does not match the dataset Group count.",
+                "This Q Method has a different number of Groups than the dataset.",
             )
             return False
         editing_open_dataset = (
@@ -5494,8 +5584,8 @@ class MainWindow(QMainWindow):
             accepted = confirm_dialog(
                 self,
                 "Run AutoMask",
-                "Replace the existing AutoMask proposal and all manual mask edits "
-                "with a newly computed AutoMask proposal?",
+                "Run AutoMask again? This replaces the current AutoMask result and "
+                "all manual Mask edits.",
                 accept_text="Run AutoMask",
                 destructive=True,
             )
@@ -5632,6 +5722,18 @@ class MainWindow(QMainWindow):
             )
             has_result = bool(self._export_result_items(project, dataset))
 
+        for button, required in (
+            (
+                self.assign_q_button,
+                dataset is not None and dataset.dataset.q_bins is None,
+            ),
+            (
+                self.set_units_button,
+                dataset is not None and dataset_units_are_unknown(dataset.dataset),
+            ),
+        ):
+            button.setVisible(required)
+            button.setEnabled(required and not self._fit_all_q_mutation_blocked())
         self.apply_resolution_button.setVisible(sample and not resolution_applied)
         self.apply_resolution_button.setEnabled(
             has_resolution and not self._fit_all_q_mutation_blocked()
@@ -5643,7 +5745,6 @@ class MainWindow(QMainWindow):
         )
         self.auto_fit_button.setVisible(resolution_applied)
         self.parameter_viewer_button.setVisible(has_result)
-        self.inspector_button.setVisible(dataset is not None)
 
     def _set_mask_tool(self, tool: str, enabled: bool) -> None:
         if self._fit_all_q_mutation_blocked() or self._mask_draft is None:
@@ -5921,9 +6022,8 @@ class MainWindow(QMainWindow):
         if self._mask_draft.has_manual_edits and not confirmed:
             accepted = confirm_dialog(
                 self,
-                "Reset All Groups",
-                "Discard manual mask edits in every Group and restore the existing "
-                "AutoMask proposal?",
+                "Reset All",
+                "Discard all manual Mask edits and restore the AutoMask result?",
                 accept_text="Reset All",
                 destructive=True,
             )
@@ -6541,6 +6641,7 @@ class MainWindow(QMainWindow):
         self.workspace.set_tree_state_colors(
             active_background=tokens.surface_selected,
             selection_background=tokens.workspace_selection,
+            hover_background=tokens.workspace_hover,
             edited_color=tokens.text_secondary,
         )
         self.workspace.set_dataset_state_colors(

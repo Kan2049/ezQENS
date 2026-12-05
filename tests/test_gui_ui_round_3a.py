@@ -84,16 +84,7 @@ def test_fonts_render_glyphs_and_survive_vector_export(case: Case) -> None:
     assert {"Regular", "Medium", "SemiBold", "Bold"} <= set(
         QFontDatabase.styles("Inter")
     )
-    layout = QTextLayout("δτÅ⁻ 日本語", application.font())
-    layout.beginLayout()
-    layout.createLine()
-    layout.endLayout()
-    glyphs = layout.glyphRuns()
-    assert all(glyph != 0 for run in glyphs for glyph in run.glyphIndexes())
-    assert any(run.rawFont().familyName() == "Inter" for run in glyphs)
-    assert any(run.rawFont().familyName() != "Inter" for run in glyphs)
-
-    assert rcParams["font.sans-serif"] == ["Arial", "Helvetica", "DejaVu Sans"]
+    assert rcParams["font.sans-serif"][:3] == ["Arial", "Helvetica", "DejaVu Sans"]
     path = findfont(FontProperties(family=list(rcParams["font.family"])))
     font = FT2Font(path)
     assert rcParams["mathtext.rm"] == font.family_name
@@ -112,6 +103,21 @@ def test_fonts_render_glyphs_and_survive_vector_export(case: Case) -> None:
     figure.savefig(svg, format="svg")
     assert b"<text" in svg.getvalue()
     assert font.family_name.encode() in svg.getvalue()
+
+
+def test_qt_cjk_fallback_when_installed(case: Case) -> None:
+    application = QApplication.instance()
+    assert isinstance(application, QApplication)
+    if not QFontDatabase.families(QFontDatabase.WritingSystem.Japanese):
+        pytest.skip("No Japanese-capable Qt font is installed")
+    layout = QTextLayout("δτÅ⁻ 日本語", application.font())
+    layout.beginLayout()
+    layout.createLine()
+    layout.endLayout()
+    glyphs = layout.glyphRuns()
+    assert all(glyph != 0 for run in glyphs for glyph in run.glyphIndexes())
+    assert any(run.rawFont().familyName() == "Inter" for run in glyphs)
+    assert any(run.rawFont().familyName() != "Inter" for run in glyphs)
 
 
 def test_shared_parameter_columns_and_lorentzian_remove(case: Case) -> None:

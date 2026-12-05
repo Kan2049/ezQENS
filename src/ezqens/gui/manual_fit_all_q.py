@@ -59,8 +59,7 @@ from ezqens.workflow import (
 )
 
 _TIE_REPLACEMENT_NOTE = (
-    "Checking a Tie item replaces, at every other Q, any tie that includes "
-    "that parameter, for all its members."
+    "A checked Chain replaces any chain on that parameter at every other Q."
 )
 
 
@@ -182,12 +181,11 @@ class FitAllQTransferDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(8)
-        heading = QLabel("Transfer constraints")
+        heading = QLabel("Settings to Copy")
         heading.setObjectName("fitAllQTransferTitle")
         explanation = QLabel(
-            "Fit to All Q uses the anchor model and sequential fitted starts; "
-            "checked settings replace matching target settings, and unchecked "
-            "settings keep the target's own settings where possible."
+            "Fits every Q starting from this Q's model. Checked settings are copied "
+            "to every Q; unchecked settings keep each Q's own value."
         )
         explanation.setWordWrap(True)
         explanation.setProperty("secondary", True)
@@ -203,7 +201,9 @@ class FitAllQTransferDialog(QDialog):
         grid.setContentsMargins(0, 4, 0, 4)
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(4)
-        for column, text in enumerate(("Parameter", "Bounds", "Fixed", "Tie")):
+        for column, text in enumerate(
+            ("Parameter", "Bounds", "Unit", "Fixed", "Chain")
+        ):
             label = QLabel(text)
             label.setProperty("secondary", True)
             grid.addWidget(label, 0, column)
@@ -225,7 +225,7 @@ class FitAllQTransferDialog(QDialog):
             slot = semantic_parameter_slot(self.model, reference)
             bounds_constraint = bounds[reference]
             lower, upper = bounds_constraint.lower, bounds_constraint.upper
-            bounds_checkbox = QCheckBox(_bounds_text(lower, upper, unit))
+            bounds_checkbox = QCheckBox(_bounds_text(lower, upper, ""))
             bounds_checkbox.setChecked(
                 (lower is not None or upper is not None)
                 and self.defaults.selected("bounds", slot)
@@ -236,8 +236,10 @@ class FitAllQTransferDialog(QDialog):
             )
             grid.addWidget(bounds_checkbox, row_index, 1, Qt.AlignmentFlag.AlignLeft)
 
+            grid.addWidget(QLabel(format_unit(unit)), row_index, 2)
+
             fixed_state = fixed[reference]
-            fixed_checkbox = QCheckBox(_fixed_text(fixed_state, unit))
+            fixed_checkbox = QCheckBox(_fixed_text(fixed_state, ""))
             fixed_checkbox.setChecked(
                 fixed_state is not None and self.defaults.selected("fixed", slot)
             )
@@ -245,14 +247,14 @@ class FitAllQTransferDialog(QDialog):
             fixed_checkbox.setAccessibleName(
                 f"{parameter.text()} Fixed: {fixed_checkbox.text()}"
             )
-            grid.addWidget(fixed_checkbox, row_index, 2, Qt.AlignmentFlag.AlignLeft)
+            grid.addWidget(fixed_checkbox, row_index, 3, Qt.AlignmentFlag.AlignLeft)
 
             tie_constraint = tie_for_member.get(reference)
             tie_checkbox: QCheckBox | None = None
             if tie_constraint is not None:
                 group_id = tie_constraint.identity.group_id
                 tie_checkbox = QCheckBox(
-                    "Shared center"
+                    "Chain 1"
                     if group_id is None
                     else manual_tie_label(self.model, group_id, self._tie_slots)
                 )
@@ -268,18 +270,18 @@ class FitAllQTransferDialog(QDialog):
                     tie_checkbox
                 )
             elif reference in self.active.not_tied:
-                tie_checkbox = QCheckBox("Not tied")
+                tie_checkbox = QCheckBox("None")
                 self._not_tied_checkboxes[reference] = tie_checkbox
             if tie_checkbox is None:
-                dash = QLabel("—")
+                dash = QLabel("None")
                 dash.setProperty("secondary", True)
-                grid.addWidget(dash, row_index, 3)
+                grid.addWidget(dash, row_index, 4)
             else:
                 tie_checkbox.setToolTip(_TIE_REPLACEMENT_NOTE)
                 tie_checkbox.setAccessibleName(
-                    f"{parameter.text()} Tie: {tie_checkbox.text()}"
+                    f"{parameter.text()} Chain: {tie_checkbox.text()}"
                 )
-                grid.addWidget(tie_checkbox, row_index, 3, Qt.AlignmentFlag.AlignLeft)
+                grid.addWidget(tie_checkbox, row_index, 4, Qt.AlignmentFlag.AlignLeft)
             self.rows[reference] = TransferRowWidgets(
                 parameter,
                 bounds_checkbox,
@@ -299,9 +301,9 @@ class FitAllQTransferDialog(QDialog):
         layout.addWidget(grid_widget)
 
         bulk = QHBoxLayout()
-        self.transfer_all_button = QPushButton("Transfer all")
-        self.transfer_none_button = QPushButton("Transfer none")
-        self.save_defaults_button = QPushButton("Save transfer defaults")
+        self.transfer_all_button = QPushButton("Copy All")
+        self.transfer_none_button = QPushButton("Copy None")
+        self.save_defaults_button = QPushButton("Save as Default")
         self.transfer_all_button.clicked.connect(lambda: self._set_all(True))
         self.transfer_none_button.clicked.connect(lambda: self._set_all(False))
         self.save_defaults_button.clicked.connect(self.save_defaults)
@@ -428,7 +430,7 @@ class FitAllQTransferDialog(QDialog):
         if key.category is TransferCategory.TIE:
             memberships = cast(tuple[frozenset[ParameterSlot], ...], state)
             if not memberships:
-                return "Not tied"
+                return "None"
             labels = {
                 metadata.reference.family: metadata.display_label
                 for metadata in self.metadata.values()
@@ -478,7 +480,7 @@ class _TransferConflictDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("fitAllQConflictDialog")
-        self.setWindowTitle("Review target settings")
+        self.setWindowTitle("Review Settings")
         self.setWindowModality(Qt.WindowModality.WindowModal)
         self._choices: dict[TransferItemKey, tuple[QRadioButton, QRadioButton]] = {}
         layout = QVBoxLayout(self)

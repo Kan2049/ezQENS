@@ -946,7 +946,7 @@ Open assigns a fresh Project id throughout the reconstructed document and
 retains Dataset ids. Workflow issuers restore issued Result records. Fit-time
 inputs in `FitContextBinding` are restored without rebinding; the existing
 per-Q evidence check determines status against the active context. A stale
-Result still opens. The per-Q display shows Needs fit where applicable, and
+Result still opens. The per-Q display shows Refit needed where applicable, and
 the Fitting Parameters Fit row shows Refit needed when refitting is available.
 A different app version alone never invalidates a Result. Unknown file formats
 or versions are rejected, without migration or partial restore.
@@ -954,7 +954,7 @@ or versions are rejected, without migration or partial restore.
 The opening app recomputes invalid and fitting masks from stored data and
 selections. Before changing mask derivation, a later version must compare each
 fit's stored points against the active retained points per Q, so older files
-show Needs fit rather than incorrectly appearing current.
+show Refit needed rather than incorrectly appearing current.
 
 Any later change to the stored records bumps `format_version`. Later versions
 keep opening v1 files; the checked-in v1 fixture is never regenerated.

@@ -6,7 +6,7 @@ import re
 from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from math import isfinite
 
-from ezqens.domain import QBins
+from ezqens.domain import QBins, ReducedDataset
 
 _ARBITRARY_UNITS = re.compile(r"\b(?:arbitrary units?|arb\. units?)\b", re.IGNORECASE)
 
@@ -41,3 +41,16 @@ def format_group_context(index: int, q_bins: QBins | None) -> str:
     if q_bins is not None and 0 <= index < q_bins.group_count:
         group += f" · Q = {format_number(q_bins.q_values[index])}"
     return group
+
+
+def dataset_units_are_unknown(dataset: ReducedDataset) -> bool:
+    """Identify unset source units for the workspace and stage controls."""
+    return any(
+        unit.strip().casefold() == "unknown"
+        for spectrum in dataset.spectra
+        for unit in (
+            spectrum.energy_unit,
+            spectrum.intensity_unit,
+            spectrum.uncertainty_unit,
+        )
+    )

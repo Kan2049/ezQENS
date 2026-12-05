@@ -2125,7 +2125,7 @@ def test_reset_all_requires_confirmation_and_preserves_existing_proposal(
     )
 
     assert not window._reset_mask_all()
-    assert dialog_titles == ["Reset All Groups"]
+    assert dialog_titles == ["Reset All"]
     assert window._mask_draft.selection.manual_exclusion_mask(0)[2]
     assert window._reset_mask_all(confirmed=True)
     assert not window._mask_draft.has_manual_edits
@@ -2151,7 +2151,7 @@ def test_reset_all_button_absorbs_checked_and_uses_real_confirmation(
     def confirm_reset() -> None:
         dialog = application.activeModalWidget()
         assert isinstance(dialog, QDialog)
-        assert dialog.windowTitle() == "Reset All Groups"
+        assert dialog.windowTitle() == "Reset All"
         seen_dialogs.append(dialog)
         button = next(
             item

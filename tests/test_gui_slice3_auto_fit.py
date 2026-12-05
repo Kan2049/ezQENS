@@ -694,7 +694,7 @@ def test_candidate_status_coverage_and_checked_group_counts_use_cached_results(
         draft=session.draft,
     )
     _select_only(dialog, (first, second))
-    assert dialog.progress_label.text() == "Calculated groups: 2 / 20"
+    assert dialog.progress_label.text() == "Calculated: 2 of 20 Groups"
 
     partial = _candidate_branch(
         first,
@@ -710,13 +710,13 @@ def test_candidate_status_coverage_and_checked_group_counts_use_cached_results(
         dialog._candidate_rows[first_row].status_dot.property("executionState")
         == "orange"
     )
-    assert dialog.progress_label.text() == "Calculated groups: 4 / 20"
+    assert dialog.progress_label.text() == "Calculated: 4 of 20 Groups"
 
     second_row = tuple(outcome.recommendation.candidate_results).index(second)
     assert dialog.set_candidate_checked(second_row, False)
-    assert dialog.progress_label.text() == "Calculated groups: 3 / 10"
+    assert dialog.progress_label.text() == "Calculated: 3 of 10 Groups"
     assert dialog.set_candidate_checked(second_row, True)
-    assert dialog.progress_label.text() == "Calculated groups: 4 / 20"
+    assert dialog.progress_label.text() == "Calculated: 4 of 20 Groups"
     dialog.close()
 
 
@@ -2140,10 +2140,10 @@ def test_live_selected_progress_deduplicates_terminal_slots_and_checked_aggregat
     dialog._run_generation = 7
     dialog._active_run_generation = 7
 
-    assert dialog.progress_label.text() == "Calculated groups: 2 / 20"
+    assert dialog.progress_label.text() == "Calculated: 2 of 20 Groups"
     anchor = _selected_progress_event(first, 0, MultiQFitStatus.SUCCESS)
     dialog._execution_progress(7, anchor)
-    assert dialog.progress_label.text() == "Calculated groups: 2 / 20"
+    assert dialog.progress_label.text() == "Calculated: 2 of 20 Groups"
 
     for expected, event in (
         (3, _selected_progress_event(first, 1, MultiQFitStatus.SUCCESS)),
@@ -2153,21 +2153,21 @@ def test_live_selected_progress_deduplicates_terminal_slots_and_checked_aggregat
         (7, _selected_progress_event(second, 1, MultiQFitStatus.SUCCESS)),
     ):
         dialog._execution_progress(7, event)
-        assert dialog.progress_label.text() == f"Calculated groups: {expected} / 20"
+        assert dialog.progress_label.text() == f"Calculated: {expected} of 20 Groups"
 
     dialog._execution_progress(7, anchor)
-    assert dialog.progress_label.text() == "Calculated groups: 7 / 20"
+    assert dialog.progress_label.text() == "Calculated: 7 of 20 Groups"
     dialog._execution_progress(
         6,
         _selected_progress_event(first, 5, MultiQFitStatus.SUCCESS),
     )
-    assert dialog.progress_label.text() == "Calculated groups: 7 / 20"
+    assert dialog.progress_label.text() == "Calculated: 7 of 20 Groups"
 
     second_row = tuple(outcome.recommendation.candidate_results).index(second)
     assert dialog.set_candidate_checked(second_row, False)
-    assert dialog.progress_label.text() == "Calculated groups: 5 / 10"
+    assert dialog.progress_label.text() == "Calculated: 5 of 10 Groups"
     assert dialog.set_candidate_checked(second_row, True)
-    assert dialog.progress_label.text() == "Calculated groups: 7 / 20"
+    assert dialog.progress_label.text() == "Calculated: 7 of 20 Groups"
 
     dialog._executed_branches[second.candidate] = _candidate_branch(
         second,
@@ -2176,12 +2176,12 @@ def test_live_selected_progress_deduplicates_terminal_slots_and_checked_aggregat
         processed_groups=3,
     )
     dialog._update_calculated_groups()
-    assert dialog.progress_label.text() == "Calculated groups: 8 / 20"
+    assert dialog.progress_label.text() == "Calculated: 8 of 20 Groups"
     dialog._execution_progress(
         7,
         _selected_progress_event(second, 2, MultiQFitStatus.SUCCESS),
     )
-    assert dialog.progress_label.text() == "Calculated groups: 8 / 20"
+    assert dialog.progress_label.text() == "Calculated: 8 of 20 Groups"
 
     dialog._running = False
     dialog._active_run_generation = None
@@ -2212,7 +2212,7 @@ def test_terminal_branch_reconciliation_replaces_live_progress_and_ignores_late_
             3,
             _selected_progress_event(first, group_index, MultiQFitStatus.SUCCESS),
         )
-    assert dialog.progress_label.text() == "Calculated groups: 5 / 10"
+    assert dialog.progress_label.text() == "Calculated: 5 of 10 Groups"
 
     partial = _candidate_branch(
         first,
@@ -2226,16 +2226,16 @@ def test_terminal_branch_reconciliation_replaces_live_progress_and_ignores_late_
         (partial,),
     )
     dialog._execution_completed(result)
-    assert dialog.progress_label.text() == "Calculated groups: 2 / 10"
+    assert dialog.progress_label.text() == "Calculated: 2 of 10 Groups"
     assert not dialog._live_processed_groups
 
     dialog._execution_progress(
         3,
         _selected_progress_event(first, 5, MultiQFitStatus.SUCCESS),
     )
-    assert dialog.progress_label.text() == "Calculated groups: 2 / 10"
+    assert dialog.progress_label.text() == "Calculated: 2 of 10 Groups"
     dialog._execution_thread_finished()
-    assert dialog.progress_label.text() == "Calculated groups: 2 / 10"
+    assert dialog.progress_label.text() == "Calculated: 2 of 10 Groups"
     dialog.close()
 
 
@@ -2317,7 +2317,7 @@ def test_active_candidate_note_uses_only_candidate_specific_core_evidence(
 
     dialog.candidate_list.setCurrentRow(neutral_row)
     application.processEvents()
-    assert dialog.candidate_note_label.text() == "No candidate-specific AutoFit note."
+    assert dialog.candidate_note_label.text() == "No notes for this candidate."
     dialog.close()
 
 
@@ -2377,11 +2377,11 @@ def test_selected_candidates_run_in_background_cache_and_navigate_together(
     )
     assert dialog.run_selected_across_q()
     assert dialog.is_running
-    assert dialog.progress_label.text() == "Calculated groups: 3 / 30"
+    assert dialog.progress_label.text() == "Calculated: 3 of 30 Groups"
     assert not dialog.progress_bar.isHidden()
     _wait_until(application, lambda: not dialog.is_running)
     assert calls == [expected_order]
-    assert dialog.progress_label.text() == "Calculated groups: 30 / 30"
+    assert dialog.progress_label.text() == "Calculated: 30 of 30 Groups"
     assert len(dialog.executed_branches) == 3
     for candidate in selected:
         row = tuple(outcome.recommendation.candidate_results).index(candidate)
@@ -2426,9 +2426,9 @@ def test_selected_candidates_run_in_background_cache_and_navigate_together(
 
     first_row = tuple(outcome.recommendation.candidate_results).index(selected[0])
     assert dialog.set_candidate_checked(first_row, False)
-    assert dialog.progress_label.text() == "Calculated groups: 20 / 20"
+    assert dialog.progress_label.text() == "Calculated: 20 of 20 Groups"
     assert dialog.set_candidate_checked(first_row, True)
-    assert dialog.progress_label.text() == "Calculated groups: 30 / 30"
+    assert dialog.progress_label.text() == "Calculated: 30 of 30 Groups"
     assert not dialog.run_selected_button.isEnabled()
     assert not dialog.run_selected_across_q()
     assert calls == [expected_order]
@@ -2441,12 +2441,12 @@ def test_selected_candidates_run_in_background_cache_and_navigate_together(
         == "orange"
     )
     assert dialog._candidate_rows[not_run_row].status_dot.toolTip() == "Anchor ready"
-    assert dialog.progress_label.text() == "Calculated groups: 31 / 40"
-    assert "1 not run" in dialog.selection_status_label.text()
+    assert dialog.progress_label.text() == "Calculated: 31 of 40 Groups"
+    assert "1 not fitted" in dialog.selection_status_label.text()
     assert dialog.run_selected_button.isEnabled()
     assert dialog.primary_button.text() == "Save"
     assert dialog.set_candidate_checked(not_run_row, False)
-    assert dialog.progress_label.text() == "Calculated groups: 30 / 30"
+    assert dialog.progress_label.text() == "Calculated: 30 of 30 Groups"
     assert dialog.primary_button.text() == "Save"
     assert dialog.primary_button.isEnabled()
     assert tuple(item.candidate for item in dialog.executed_branches) == expected_order
@@ -2521,7 +2521,7 @@ def test_selected_candidate_cancel_uses_core_contract_and_keeps_prefix(
     _wait_until(application, worker_started.is_set)
     _wait_until(
         application,
-        lambda: dialog.progress_label.text() == "Calculated groups: 3 / 20",
+        lambda: dialog.progress_label.text() == "Calculated: 3 of 20 Groups",
     )
     ui_tick: list[bool] = []
     QTimer.singleShot(0, lambda: ui_tick.append(True))
@@ -2535,8 +2535,8 @@ def test_selected_candidate_cancel_uses_core_contract_and_keeps_prefix(
     assert selected[1].candidate not in {
         item.candidate for item in dialog.executed_branches
     }
-    assert dialog.progress_label.text() == "Calculated groups: 3 / 20"
-    assert "cancelled" in dialog.selection_status_label.text().lower()
+    assert dialog.progress_label.text() == "Calculated: 3 of 20 Groups"
+    assert "canceled" in dialog.selection_status_label.text().lower()
     partial_row = tuple(outcome.recommendation.candidate_results).index(selected[0])
     assert (
         dialog._candidate_rows[partial_row].status_dot.property("executionState")

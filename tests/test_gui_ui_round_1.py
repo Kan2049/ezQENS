@@ -196,7 +196,7 @@ def test_header_tracks_sample_stage_and_opens_parameters(tmp_path: Path) -> None
             )
         )
 
-    assert visible() == (False, False, False, False)
+    assert visible() == (False, False, True, False)
     project = window.workspace.new_project()
     sample = window.workspace.add_dataset(project, _sample())
     assert window.open_dataset(project, sample)
@@ -238,9 +238,9 @@ def test_manual_and_autofit_use_shared_measured_and_fit_style(
     fit = preview["Total fit"]
     assert fit.get_color() == SCIENTIFIC_TOTAL_FIT_COLOR
     assert all(
-        line.get_linewidth() == fit.get_linewidth()
-        for label, line in preview.items()
-        if not str(label).startswith("_") and label != "Measured"
+        line.get_linewidth() == canvas_style.SCIENTIFIC_COMPONENT_LINEWIDTH
+        for line in preview.values()
+        if line.get_linestyle() == "--"
     )
     view = problem.window.dataset_view
     view.set_manual_fit_result(candidate.fit)
@@ -255,7 +255,11 @@ def test_manual_and_autofit_use_shared_measured_and_fit_style(
         or line.get_linestyle() == "--"
     ]
     assert len(model) > 1
-    assert all(line.get_linewidth() == fit.get_linewidth() for line in model)
+    assert all(
+        line.get_linewidth() == canvas_style.SCIENTIFIC_COMPONENT_LINEWIDTH
+        for line in model
+        if line.get_linestyle() == "--"
+    )
     assert fit.get_linewidth() == canvas_style.SCIENTIFIC_FIT_LINEWIDTH
 
 
@@ -536,7 +540,8 @@ def test_header_controls_are_inside_visible_parent_area(
     def audit_dataset_controls() -> None:
         for expanded in (False, True):
             view.set_overview_visible(expanded)
-            view.metadata_status_label.setText("Units required · 12 warnings")
+            view.metadata_status_label.setText("12 warnings")
+            view.metadata_status_label.show()
             assert_visible_frames(
                 view.previous_button,
                 view.group_navigation_label,

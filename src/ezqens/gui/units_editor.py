@@ -29,7 +29,7 @@ class SourceUnitsDialog(QDialog):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setObjectName("sourceUnitsDialog")
-        self.setWindowTitle("Source Units")
+        self.setWindowTitle("Set Units")
         self._apply_handler: Callable[[str, str], bool] | None = None
         spectrum = dataset.spectra[0]
         self.energy_unit_combo = QComboBox()

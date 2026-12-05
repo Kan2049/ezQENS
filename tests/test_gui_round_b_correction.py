@@ -265,7 +265,7 @@ def test_auto_user_action_delivers_completion_and_preserves_outcome(
     assert dialog.executed_branches == result.branches
     assert not dialog.is_running
     assert dialog.cancel_button.text() == "Cancel"
-    assert "cancelled" not in dialog.selection_status_label.text().lower()
+    assert "canceled" not in dialog.selection_status_label.text().lower()
     assert saved == ([True] if save_after else [])
     naming.reject()
     naming.deleteLater()
@@ -453,7 +453,7 @@ def test_auto_live_cancel_keeps_partial_outcome(
     dialog._save_after_run = True
     assert dialog.request_cancel()
     assert not dialog._save_after_run
-    assert dialog.cancel_button.text() == "Cancelling…"
+    assert dialog.cancel_button.text() == "Canceling…"
     loop = QEventLoop()
     thread = dialog._worker_thread
     assert thread is not None
@@ -462,7 +462,7 @@ def test_auto_live_cancel_keeps_partial_outcome(
     loop.exec()
     assert dialog._run_result is result
     assert dialog.executed_branches == result.branches
-    assert "cancelled" in dialog.selection_status_label.text()
+    assert "canceled" in dialog.selection_status_label.text()
     dialog.deleteLater()
 
 
@@ -572,7 +572,7 @@ def test_presented_running_action_keeps_completed_branches_open(
     assert results[0].status is MultiQExecutionStatus.COMPLETED
     assert dialog._run_result is None and dialog.is_running
     assert dialog.isVisible() and dialog.cancel_button.isEnabled()
-    assert dialog.cancel_button.text() == "Cancel run"
+    assert dialog.cancel_button.text() == "Cancel Run"
     blocker.close()
     blocker.deleteLater()
     assert dialog.is_running  # No event pumping between dismissal and action.
@@ -609,7 +609,7 @@ def test_presented_running_action_keeps_completed_branches_open(
     assert not dialog.is_running and dialog._run_result is results[0]
     assert dialog.executed_branches == results[0].branches
     assert len(naming) == int(save_after)
-    assert "Cancelling…" not in texts
+    assert "Canceling…" not in texts
     assert dialog.cancel_button.text() == "Cancel"
     assert not dialog._run_events.pending
     dialog.reject()  # A subsequent idle dismiss still closes normally.
@@ -631,7 +631,7 @@ def test_presented_live_cancel_retains_existing_behaviour(
     dialog._save_after_run = save_after
     _presented_auto_action(dialog, action)
     assert dialog.isVisible() and dialog.is_running
-    assert dialog.cancel_button.text() == "Cancelling…"
+    assert dialog.cancel_button.text() == "Canceling…"
     assert dialog._cancel_event is not None and dialog._cancel_event.is_set()
     assert not dialog._save_after_run
     release.set()

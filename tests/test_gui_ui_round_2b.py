@@ -368,20 +368,20 @@ def test_mask_toolbar_hints_keep_positions_for_every_tool_and_operation(
     for button, first, second in (
         (
             window.mask_boundary_button,
-            "Boundary: drag a dashed line,",
-            "or click its number to type a value",
+            "Drag a dashed boundary line.",
+            "Click its number to type a value.",
         ),
-        (window.mask_rectangle_button, "Rectangle: drag a box", "to exclude points"),
-        (window.mask_lasso_button, "Lasso: draw around points", "to exclude them"),
+        (window.mask_rectangle_button, "Drag a box", "to exclude points."),
+        (window.mask_lasso_button, "Draw around points", "to exclude them."),
         (
             window.dataset_view.box_zoom_button,
-            "Box Zoom: drag a box to zoom in;",
-            "double-click to reset",
+            "Drag a box to zoom in.",
+            "Double-click to reset.",
         ),
         (
             window.dataset_view.pan_button,
-            "Pan: drag to move the view;",
-            "double-click to reset",
+            "Drag to move the view.",
+            "Double-click to reset.",
         ),
     ):
         button.click()

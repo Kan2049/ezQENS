@@ -16,6 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np
 import pytest
 from matplotlib.backend_bases import KeyEvent, MouseButton, MouseEvent
+from matplotlib.lines import Line2D
 from PySide6.QtCore import QEvent, QLocale, QPoint, QSettings, Qt, QTimer
 from PySide6.QtGui import QColor, QFocusEvent
 from PySide6.QtTest import QTest
@@ -75,6 +76,10 @@ from ezqens.gui.manual_fit_all_q import (
     semantic_parameter_slot,
 )
 from ezqens.gui.result_presentation import series_color
+from ezqens.gui.scientific_canvas import (
+    SCIENTIFIC_COMPONENT_LINESTYLE,
+    SCIENTIFIC_MEASURED_COLOR,
+)
 from ezqens.gui.theme import indicator_tokens_for, tokens_for
 from ezqens.gui.workspace import (
     DatasetAnalysisState,
@@ -141,6 +146,17 @@ def _current_fit(
 ) -> FitResult | None:
     current = session.result_workspace.current_result
     return None if current is None else current.point(group_index).fit_result
+
+
+def _model_lines(window: MainWindow) -> tuple[Line2D, ...]:
+    axes = window.dataset_view.spectrum_axes
+    assert axes is not None
+    return tuple(
+        line
+        for line in axes.lines
+        if line.get_zorder() >= 3
+        and line.get_linestyle() in ("-", SCIENTIFIC_COMPONENT_LINESTYLE)
+    )
 
 
 def _current_matches_branch(
@@ -3825,9 +3841,7 @@ def test_clear_model_confirms_current_group_only_and_keeps_manual_task_open(
     assert window.dataset_view._manual_fit_result is None
     assert window.dataset_view.spectrum_axes is not None
     assert window.dataset_view._manual_display_evaluation() is None
-    assert all(
-        line.get_zorder() < 3 for line in window.dataset_view.spectrum_axes.lines
-    )
+    assert not _model_lines(window)
 
     window.dataset_view.set_current_group(1)
     assert window._manual_preview is not None
@@ -3836,9 +3850,7 @@ def test_clear_model_confirms_current_group_only_and_keeps_manual_task_open(
     assert window._manual_preview is None
     assert window.dataset_view.spectrum_axes is not None
     assert window.dataset_view._manual_display_evaluation() is None
-    assert all(
-        line.get_zorder() < 3 for line in window.dataset_view.spectrum_axes.lines
-    )
+    assert not _model_lines(window)
 
     add_elastic = editor.findChild(QToolButton, "addElasticButton")
     assert add_elastic is not None
@@ -3883,9 +3895,7 @@ def test_clear_model_converges_on_repeated_component_removal_lifecycle(
     window._refresh_manual_fit()
 
     assert window.dataset_view.spectrum_axes is not None
-    assert any(
-        line.get_zorder() >= 3 for line in window.dataset_view.spectrum_axes.lines
-    )
+    assert _model_lines(window)
     identities = (
         ELASTIC_COMPONENT,
         model.lorentzians[0].identity,
@@ -3905,11 +3915,7 @@ def test_clear_model_converges_on_repeated_component_removal_lifecycle(
         window._manual_fit_lifecycle,
         window.dataset_view._manual_display_evaluation(),
         window.dataset_view.residual_axes,
-        tuple(
-            line.get_zorder()
-            for line in window.dataset_view.spectrum_axes.lines
-            if line.get_zorder() >= 3
-        ),
+        tuple(line.get_zorder() for line in _model_lines(window)),
     )
 
     window._manual_draft = window._manual_draft.with_model(0, model)
@@ -3926,11 +3932,7 @@ def test_clear_model_converges_on_repeated_component_removal_lifecycle(
         window._manual_fit_lifecycle,
         window.dataset_view._manual_display_evaluation(),
         window.dataset_view.residual_axes,
-        tuple(
-            line.get_zorder()
-            for line in window.dataset_view.spectrum_axes.lines
-            if line.get_zorder() >= 3
-        ),
+        tuple(line.get_zorder() for line in _model_lines(window)),
     )
     assert clear_state == individual_state
     assert (
@@ -3943,9 +3945,7 @@ def test_clear_model_converges_on_repeated_component_removal_lifecycle(
     window.dataset_view.set_current_group(0)
     assert window.dataset_view._manual_display_evaluation() is None
     assert window.dataset_view.spectrum_axes is not None
-    assert all(
-        line.get_zorder() < 3 for line in window.dataset_view.spectrum_axes.lines
-    )
+    assert not _model_lines(window)
 
     window.dataset_view.set_current_group(1)
     assert window.clear_manual_model(confirmed=True)
@@ -3988,9 +3988,7 @@ def test_visible_clear_and_real_confirmation_remove_rendered_model(
     assert window._manual_fit_result is not None
     assert window.dataset_view.residual_axes is not None
     assert window.dataset_view.spectrum_axes is not None
-    assert any(
-        line.get_zorder() >= 3 for line in window.dataset_view.spectrum_axes.lines
-    )
+    assert _model_lines(window)
 
     window.show()
     window.set_inspector_visible(True)
@@ -4033,11 +4031,10 @@ def test_visible_clear_and_real_confirmation_remove_rendered_model(
     assert window.manual_fit_editor.result_section.isHidden()
     assert window.dataset_view.spectrum_axes is not None
     assert any(
-        line.get_zorder() < 3 for line in window.dataset_view.spectrum_axes.lines
+        line.get_color() == SCIENTIFIC_MEASURED_COLOR
+        for line in window.dataset_view.spectrum_axes.lines
     )
-    assert all(
-        line.get_zorder() < 3 for line in window.dataset_view.spectrum_axes.lines
-    )
+    assert not _model_lines(window)
 
     window.dataset_view.set_current_group(1)
     assert window._manual_preview is not None
@@ -4045,9 +4042,7 @@ def test_visible_clear_and_real_confirmation_remove_rendered_model(
     assert window._manual_preview is None
     assert window.dataset_view._manual_display_evaluation() is None
     assert window.dataset_view.spectrum_axes is not None
-    assert all(
-        line.get_zorder() < 3 for line in window.dataset_view.spectrum_axes.lines
-    )
+    assert not _model_lines(window)
     window.close()
 
 
@@ -4283,7 +4278,7 @@ def test_workspace_manual_model_progress_and_inspector_heading(
     window.show_manual_fit(project, sample)
     assert window.manual_fit_editor.collapse_button.text() == "Fitting Parameters"
     assert window.inspector_button.text() == ""
-    assert window.manual_fit_action.text() == "Fitting Parameters…"
+    assert window.manual_fit_action.text() == "Fitting Parameters"
     assert window.manual_fit_editor.add_button.toolTip() == "Add a fitting function"
     assert (
         workspace.dataset_analysis_state_for(project, sample)
@@ -4560,11 +4555,7 @@ def test_log_masks_nonpositive_manual_curves_without_scientific_mutation(
     assert window._workflow_project_for(project) is workflow
     assert window.dataset_view.selection is selection
     assert window.dataset_view.spectrum_axes is not None
-    model_lines = tuple(
-        line
-        for line in window.dataset_view.spectrum_axes.lines
-        if line.get_zorder() >= 3
-    )
+    model_lines = _model_lines(window)
     assert model_lines
     assert all(
         np.ma.getmaskarray(np.ma.asarray(line.get_ydata())).all()
@@ -4661,9 +4652,9 @@ def test_fit_all_q_transfer_dialog_uses_active_metadata_and_atomic_ties(
     elastic_area = ParameterReference(ELASTIC_COMPONENT, ParameterFamily.AREA)
     offset = ParameterReference(BACKGROUND_COMPONENT, ParameterFamily.OFFSET)
     assert dialog.rows[elastic_area].bounds is not None
-    assert dialog.rows[elastic_area].bounds.text() == "0 – 2 counts·meV"
+    assert dialog.rows[elastic_area].bounds.text() == "0 – 2"
     assert dialog.rows[offset].fixed is not None
-    assert dialog.rows[offset].fixed.text() == "-0.02 counts"
+    assert dialog.rows[offset].fixed.text() == "-0.02"
     fwhm = next(
         reference
         for reference in model.parameter_references()
@@ -4761,7 +4752,7 @@ def test_fit_all_q_tie_colors_reuse_manual_model_owned_order(
         for reference in (first_center, second_center):
             check = dialog.rows[reference].tie
             assert check is not None
-            assert check.text() == "Not tied" and not check.isChecked()
+            assert check.text() == "None" and not check.isChecked()
         assert not dialog.transfer_policy().ties
         dialog.save_defaults()
         assert set(settings.allKeys()) == set(singleton_keys)
@@ -5525,7 +5516,7 @@ def test_fit_all_q_stale_completion_cannot_replace_invalidated_context(
     assert _current_fit(session) is previous
     assert session.execution_state(0).fit_result is previous
     assert session.execution_state(1).fit_result is None
-    assert window.dataset_view.fit_status_descriptions == ("Needs fit", "Not fitted")
+    assert window.dataset_view.fit_status_descriptions == ("Refit needed", "Not fitted")
     window.close()
 
 

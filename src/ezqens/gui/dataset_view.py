@@ -6,6 +6,7 @@ from contextlib import suppress
 from typing import Any, cast
 
 import numpy as np
+from matplotlib import rc_context
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import (
     DrawEvent,
@@ -14,13 +15,14 @@ from matplotlib.backend_bases import (
     MouseEvent,
     RendererBase,
 )
-from matplotlib.collections import PathCollection, QuadMesh
-from matplotlib.colors import ListedColormap, LogNorm, Normalize
+from matplotlib.collections import PatchCollection, PathCollection, QuadMesh
+from matplotlib.colors import LogNorm, Normalize, to_rgba
 from matplotlib.font_manager import FontProperties
 from matplotlib.lines import Line2D
 from matplotlib.offsetbox import AnnotationBbox, DrawingArea
 from matplotlib.patches import Rectangle
 from matplotlib.text import Annotation, Text
+from matplotlib.ticker import LogLocator, MaxNLocator
 from matplotlib.transforms import Bbox
 from PySide6.QtCore import QEvent, QObject, QPoint, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import (
@@ -53,12 +55,18 @@ from PySide6.QtWidgets import (
 from ezqens.batch import MultiQFitStatus
 from ezqens.domain import DiagnosticSeverity, ReducedDataset, Spectrum
 from ezqens.fitting import (
+    ComponentFamily,
     ComponentIdentity,
     FitResult,
     ManualModelPreview,
     ModelEvaluation,
 )
-from ezqens.gui.display_format import format_group_context, format_number, format_unit
+from ezqens.gui.display_format import (
+    dataset_units_are_unknown,
+    format_group_context,
+    format_number,
+    format_unit,
+)
 from ezqens.gui.icons import IconName, icon_tool_button, load_icon
 from ezqens.gui.q_editor import QAssignmentEditor
 from ezqens.gui.result_presentation import fit_lorentzian_slots, series_color
@@ -67,8 +75,11 @@ from ezqens.gui.scientific_canvas import (
     SCIENTIFIC_BACKGROUND_COLOR,
     SCIENTIFIC_COMPONENT_ALPHA,
     SCIENTIFIC_COMPONENT_LINESTYLE,
+    SCIENTIFIC_COMPONENT_LINEWIDTH,
     SCIENTIFIC_ELASTIC_COLOR,
     SCIENTIFIC_FIT_LINEWIDTH,
+    SCIENTIFIC_FIT_ZORDER,
+    SCIENTIFIC_PREVIEW_COLOR,
     SCIENTIFIC_TOTAL_FIT_COLOR,
     ScientificCanvas,
     center_cell_edges,
@@ -76,6 +87,7 @@ from ezqens.gui.scientific_canvas import (
     current_symlog_linthresh,
     display_q_cell_bounds,
     draw_measured_spectrum,
+    draw_standardized_residual,
     log_display_values,
     spectrum_y_limits,
     symlog_linthresh,
@@ -101,6 +113,10 @@ OVERVIEW_COLORMAP = "jet"
 OVERVIEW_ACCENT_COLOR = "#496d91"
 OVERVIEW_ACTIVE_COLOR = "#ffffff"
 OVERVIEW_ACTIVE_ALPHA = 0.26
+HEATMAP_MASK_FILL = "#dcdcd8"
+HEATMAP_INSPECTION_MASK_FILL = "#e7e7e3"
+HEATMAP_MASK_ALPHA = 0.65
+HEATMAP_MASK_HATCH = "#9c9c96"
 NAVIGATOR_INACTIVE_COLOR = "#8d969d"
 SPECTRUM_ZOOM_DRAG_THRESHOLD_PX = 4.0
 BOUNDARY_HIT_RADIUS_LOGICAL_PX = 8.0
@@ -115,7 +131,7 @@ def _fit_status_description(status: FitDisplayStatus) -> str:
         MultiQFitStatus.BLOCKED: "Blocked",
         MultiQFitStatus.EXCLUDED: "Excluded",
         ResultDisplayStatus.FITTED_CURRENT: "Success",
-        ResultDisplayStatus.NEEDS_FIT: "Needs fit",
+        ResultDisplayStatus.NEEDS_FIT: "Refit needed",
         ResultDisplayStatus.NOT_FITTED: "Not fitted",
         ResultDisplayStatus.FAILED: "Failed",
         ResultDisplayStatus.BLOCKED: "Blocked",
@@ -290,7 +306,6 @@ class ReducedDatasetView(QWidget):
         self._overview_text = "#292928"
         self._overview_border = "#deded9"
         self._overview_accent = OVERVIEW_ACCENT_COLOR
-        self._overview_masked = "#8d819d"
         self._fit_status_success = "#159447"
         self._fit_status_warning = "#e87800"
         self._fit_status_danger = "#dc2626"
@@ -299,7 +314,7 @@ class ReducedDatasetView(QWidget):
         self.previous_button = QToolButton()
         self.previous_button.setObjectName("previousGroupButton")
         self.previous_button.setText("‹")
-        self.previous_button.setToolTip("Previous group")
+        self.previous_button.setToolTip("Previous Group")
         self.previous_button.clicked.connect(self.previous_group)
 
         self.group_navigation_label = QLabel("Group")
@@ -319,7 +334,7 @@ class ReducedDatasetView(QWidget):
         self.next_button = QToolButton()
         self.next_button.setObjectName("nextGroupButton")
         self.next_button.setText("›")
-        self.next_button.setToolTip("Next group")
+        self.next_button.setToolTip("Next Group")
         self.next_button.clicked.connect(self.next_group)
 
         self.reset_view_button = icon_tool_button("Reset View")
@@ -347,8 +362,6 @@ class ReducedDatasetView(QWidget):
 
         self.metadata_status_label = QLabel()
         self.metadata_status_label.setObjectName("datasetMetadataStatus")
-        self.metadata_status_label.setProperty("muted", True)
-        self.metadata_status_label.setWordWrap(True)
         self.metadata_status_label.setMaximumWidth(150)
         self.metadata_status_label.setSizePolicy(
             QSizePolicy.Policy.Preferred,
@@ -358,6 +371,9 @@ class ReducedDatasetView(QWidget):
         self.overview_toggle_button = QToolButton()
         self.overview_toggle_button.setObjectName("overviewToggleButton")
         self.overview_toggle_button.setCheckable(True)
+        self.overview_toggle_button.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
+        )
         self.overview_toggle_button.clicked.connect(self._toggle_overview)
         self.series_slots: dict[ComponentIdentity, int] = {}
 
@@ -1092,7 +1108,9 @@ class ReducedDatasetView(QWidget):
             )
         overview_figure.set_facecolor(self._overview_surface)
         if self.overview_visible:
-            self.overview_axes = overview_figure.add_subplot(111)
+            layout = overview_figure.add_gridspec(1, 2, width_ratios=(1, 0.023))
+            self.overview_axes = overview_figure.add_subplot(layout[0, 0])
+            colorbar_axes = overview_figure.add_subplot(layout[0, 1])
             self.navigator_axes = None
             self.navigator_active_highlight = None
             self.overview_axes.set_facecolor(self._overview_surface)
@@ -1100,6 +1118,7 @@ class ReducedDatasetView(QWidget):
                 self.overview_source_dataset or dataset,
                 dataset,
                 self.overview_axes,
+                colorbar_axes,
             )
         else:
             self.overview_axes = None
@@ -1226,20 +1245,10 @@ class ReducedDatasetView(QWidget):
         if result is None:
             return
         axes.set_facecolor(SCIENTIFIC_BACKGROUND)
-        (self.standardized_residual_line,) = axes.plot(
-            result.evaluation.energy,
-            result.standardized_residuals,
-            color="#496d91",
-            linewidth=0.9,
-            marker=".",
-            markersize=3.0,
-            zorder=3,
-        )
-        axes.axhline(0.0, color="#727272", linewidth=0.7, alpha=0.7, zorder=2)
+        self.standardized_residual_line = draw_standardized_residual(axes, result)
         spectrum = dataset.spectra[self.current_group_index]
         axes.set_xlabel(axis_label("Energy", spectrum.energy_unit))
         axes.set_ylabel("Std. residual")
-        axes.grid(True, color="#ededed", linewidth=0.5)
         if self.spectrum_axes is not None:
             self.spectrum_axes.set_xlabel("")
             self.spectrum_axes.tick_params(axis="x", labelbottom=False)
@@ -1264,22 +1273,17 @@ class ReducedDatasetView(QWidget):
         ):
             self._actions_layout.removeWidget(widget)
         if self.overview_visible:
+            self._actions_layout.addWidget(self.overview_toggle_button, 0, 0)
+            self._actions_layout.addWidget(self.navigation_widget, 1, 0)
             self._actions_layout.addWidget(
                 self.metadata_status_label,
-                0,
-                0,
-                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-            )
-            self._actions_layout.addWidget(self.overview_toggle_button, 0, 1)
-            self._actions_layout.addWidget(
-                self.navigation_widget,
-                1,
-                0,
-                1,
                 2,
-                Qt.AlignmentFlag.AlignRight,
+                0,
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop,
             )
+            self._actions_layout.setRowStretch(2, 1)
         else:
+            self._actions_layout.setRowStretch(2, 1)
             self._actions_layout.addWidget(
                 self.metadata_status_label,
                 0,
@@ -1483,14 +1487,21 @@ class ReducedDatasetView(QWidget):
             and evaluation is self._manual_fit_result.evaluation
             else self.series_slots
         )
+        provisional = (
+            self._manual_pending_evaluation is evaluation
+            and self._manual_interaction_start is not None
+            and self._manual_component_kind is ManualComponentKind.LORENTZIAN
+        )
         axes.plot(
             evaluation.energy,
             self._log_display_values(evaluation.total),
             scalex=False,
             scaley=False,
-            color=SCIENTIFIC_TOTAL_FIT_COLOR,
+            color=SCIENTIFIC_PREVIEW_COLOR
+            if provisional
+            else SCIENTIFIC_TOTAL_FIT_COLOR,
             linewidth=SCIENTIFIC_FIT_LINEWIDTH,
-            zorder=4,
+            zorder=SCIENTIFIC_FIT_ZORDER,
         )
         for curve in evaluation.component_curves:
             emphasized = curve.component in self._manual_emphasized_components
@@ -1502,9 +1513,11 @@ class ReducedDatasetView(QWidget):
                 scaley=False,
                 color=series_color(slot)
                 if slot is not None
+                else SCIENTIFIC_PREVIEW_COLOR
+                if provisional and curve.component.family is ComponentFamily.LORENTZIAN
                 else SCIENTIFIC_ELASTIC_COLOR,
                 label=f"L{slot + 1}" if slot is not None else None,
-                linewidth=SCIENTIFIC_FIT_LINEWIDTH,
+                linewidth=SCIENTIFIC_COMPONENT_LINEWIDTH,
                 linestyle=SCIENTIFIC_COMPONENT_LINESTYLE,
                 alpha=1.0 if emphasized else SCIENTIFIC_COMPONENT_ALPHA,
                 zorder=4 if emphasized else 3,
@@ -1515,7 +1528,8 @@ class ReducedDatasetView(QWidget):
             scalex=False,
             scaley=False,
             color=SCIENTIFIC_BACKGROUND_COLOR,
-            linewidth=SCIENTIFIC_FIT_LINEWIDTH,
+            linewidth=SCIENTIFIC_COMPONENT_LINEWIDTH,
+            linestyle=SCIENTIFIC_COMPONENT_LINESTYLE,
             alpha=SCIENTIFIC_COMPONENT_ALPHA,
             zorder=3,
         )
@@ -1740,6 +1754,7 @@ class ReducedDatasetView(QWidget):
         source_dataset: ReducedDataset,
         navigation_dataset: ReducedDataset,
         axes: Axes,
+        colorbar_axes: Axes,
     ) -> None:
         coordinates = self._overview_x_coordinates(navigation_dataset)
         self.overview_x_cell_bounds = _overview_x_cell_bounds(
@@ -1776,6 +1791,18 @@ class ReducedDatasetView(QWidget):
             if mesh is not None:
                 meshes.append(mesh)
         self.overview_meshes = tuple(meshes)
+        if meshes:
+            logarithmic = isinstance(norm, LogNorm)
+            colorbar = axes.figure.colorbar(
+                meshes[0],
+                cax=colorbar_axes,
+                ticks=LogLocator(numticks=3) if logarithmic else MaxNLocator(nbins=3),
+            )
+            colorbar.ax.tick_params(labelsize=7, length=2, colors=self._overview_text)
+            colorbar.ax.minorticks_off()
+            colorbar.outline.set_edgecolor(self._overview_border)
+        else:
+            colorbar_axes.set_visible(False)
         if self.selection is not None and source_dataset is navigation_dataset:
             for bounds, group_index, spectrum in zip(
                 self.overview_x_cell_bounds,
@@ -1788,8 +1815,9 @@ class ReducedDatasetView(QWidget):
                     bounds,
                     spectrum.energy,
                     self.selection.excluded_mask(group_index),
-                    color=self._overview_masked,
-                    alpha=0.76 if self.mask_inspection_mode else 0.42,
+                    color=HEATMAP_INSPECTION_MASK_FILL
+                    if self.mask_inspection_mode
+                    else HEATMAP_MASK_FILL,
                 )
         current_bounds = self.overview_x_cell_bounds[self.current_group_index]
         self.overview_active_highlight = axes.axvspan(
@@ -2284,32 +2312,22 @@ class ReducedDatasetView(QWidget):
         blocker = QSignalBlocker(self.group_spinbox)
         self.group_spinbox.setValue(self.current_group_index + 1)
         del blocker
-        self.group_spinbox.setToolTip("Click: select Group")
+        self.group_spinbox.setToolTip("Click to select a Group")
         self._update_overview_toggle()
 
     def _update_metadata_status(self) -> None:
         dataset = self._require_dataset()
-        statuses: list[str] = []
-        if dataset.q_bins is None:
-            statuses.append("Q required")
-        if any(
-            unit.strip().casefold() == "unknown"
-            for spectrum in dataset.spectra
-            for unit in (
-                spectrum.energy_unit,
-                spectrum.intensity_unit,
-                spectrum.uncertainty_unit,
-            )
-        ):
-            statuses.append("Units required")
+        blocker = dataset.q_bins is None or dataset_units_are_unknown(dataset)
         warning_count = sum(
             diagnostic.severity is DiagnosticSeverity.WARNING
             for diagnostic in dataset.diagnostics
         )
-        if warning_count:
-            suffix = "warning" if warning_count == 1 else "warnings"
-            statuses.append(f"{warning_count} {suffix}")
-        self.metadata_status_label.setText(" · ".join(statuses))
+        suffix = "warning" if warning_count == 1 else "warnings"
+        status = self.metadata_status_label
+        status.setText(f"{warning_count} {suffix}" if warning_count else "")
+        status.setVisible(bool(warning_count))
+        status.setProperty("severity", "blocked" if blocker else "warning")
+        self._refresh_dynamic_style(status)
         group_indices: dict[str, int | None] = {}
         for spectrum in dataset.spectra:
             label = spectrum.group_label
@@ -3288,7 +3306,7 @@ class ReducedDatasetView(QWidget):
 
     def _update_overview_toggle(self) -> None:
         action = "Hide" if self.overview_visible else "Show"
-        self.overview_toggle_button.setText("S(Q,E) heatmap")
+        self.overview_toggle_button.setText("S(Q,E) Heatmap")
         self.overview_toggle_button.setToolTip(f"{action} S(Q,E) heatmap")
         blocker = QSignalBlocker(self.overview_toggle_button)
         self.overview_toggle_button.setChecked(self.overview_visible)
@@ -3708,7 +3726,6 @@ def _draw_mask_overlay_column(
     excluded_mask: np.ndarray,
     *,
     color: str,
-    alpha: float,
 ) -> None:
     """Overlay excluded cells without changing their source intensity values."""
 
@@ -3722,21 +3739,31 @@ def _draw_mask_overlay_column(
     excluded = excluded[order]
     if coordinates.size > 1 and np.any(np.diff(coordinates) <= 0.0):
         return
-    overlay = np.ma.array(
-        np.ones((coordinates.size, 1)),
-        mask=(~excluded).reshape(-1, 1),
-    )
-    axes.pcolormesh(
-        np.asarray(x_bounds),
-        center_cell_edges(coordinates),
-        overlay,
-        cmap=ListedColormap([color]),
-        shading="flat",
-        edgecolors="none",
-        antialiased=False,
-        alpha=alpha,
-        zorder=4,
-    )
+    edges = center_cell_edges(coordinates)
+    indices = np.flatnonzero(excluded)
+    if not indices.size:
+        return
+    starts = np.r_[0, np.flatnonzero(np.diff(indices) != 1) + 1]
+    stops = np.r_[starts[1:] - 1, indices.size - 1]
+    left, right = x_bounds
+    patches = [
+        Rectangle(
+            (left, edges[indices[start]]),
+            right - left,
+            edges[indices[stop] + 1] - edges[indices[start]],
+        )
+        for start, stop in zip(starts, stops, strict=True)
+    ]
+    with rc_context({"hatch.color": HEATMAP_MASK_HATCH}):
+        overlay = PatchCollection(
+            patches,
+            facecolor=to_rgba(color, HEATMAP_MASK_ALPHA),
+            edgecolor=HEATMAP_MASK_HATCH,
+            linewidth=0,
+            hatch="///",
+            zorder=4.1,
+        )
+    axes.add_collection(overlay, autolim=False)
 
 
 def _visible_masked_points(

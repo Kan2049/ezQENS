@@ -143,12 +143,12 @@ def test_more_info_is_one_responsive_sidebar_control(
     window.show()
     application.processEvents()
     button = window.inspector_button
-    assert button.text() == "More info"
+    assert button.text() == "More Info"
     assert button.layoutDirection() is Qt.LayoutDirection.RightToLeft
     assert not button.icon().isNull()
     assert button.toolTip() == "Show more info"
     assert button.width() > DEFAULT_LAYOUT_TOKENS.control_height
-    assert button.isHidden()
+    assert button.isVisible() and button.isEnabled()
     assert not window.findChildren(type(button), "centralManualFitButton")
     closed_width = button.width()
 
@@ -167,7 +167,7 @@ def test_more_info_is_one_responsive_sidebar_control(
     application.processEvents()
     assert window.inspector.isHidden()
     assert not button.isChecked()
-    assert button.text() == "More info"
+    assert button.text() == "More Info"
     assert button.width() == closed_width
     assert button.toolTip() == "Show more info"
     window.close()

@@ -20,6 +20,8 @@ class IconName(Enum):
     PROJECT = "plus"
     REMOVE = "minus"
     IMPORT = "folder-input"
+    FOLDER_OPEN = "folder-open"
+    CLOCK = "clock"
     UNDO = "undo-2"
     REDO = "redo-2"
     INSPECTOR_SHOW = "panel-right-open"

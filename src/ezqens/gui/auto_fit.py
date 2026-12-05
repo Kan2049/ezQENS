@@ -74,8 +74,10 @@ from ezqens.gui.scientific_canvas import (
     SCIENTIFIC_BACKGROUND_COLOR,
     SCIENTIFIC_COMPONENT_ALPHA,
     SCIENTIFIC_COMPONENT_LINESTYLE,
+    SCIENTIFIC_COMPONENT_LINEWIDTH,
     SCIENTIFIC_ELASTIC_COLOR,
     SCIENTIFIC_FIT_LINEWIDTH,
+    SCIENTIFIC_FIT_ZORDER,
     SCIENTIFIC_LORENTZIAN_COLORS,
     SCIENTIFIC_MEASURED_COLOR,
     SCIENTIFIC_RESIDUAL_COLOR,
@@ -86,6 +88,7 @@ from ezqens.gui.scientific_canvas import (
     current_symlog_linthresh,
     display_q_cell_bounds,
     draw_measured_spectrum,
+    draw_standardized_residual,
     log_display_values,
     spectrum_y_limits,
     symlog_linthresh,
@@ -133,7 +136,7 @@ class ResultNamesDialog(QDialog):
         buttons.addStretch(1)
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.reject)
-        self.save_button = QPushButton("Save As" if save_as else "Save")
+        self.save_button = QPushButton("Save As…" if save_as else "Save")
         self.save_button.setDefault(True)
         self.save_button.clicked.connect(self.accept)
         buttons.addWidget(cancel)
@@ -171,7 +174,7 @@ class _CandidateRow(QWidget):
         self.checkbox.setObjectName("autoFitCandidateCheckbox")
         self.checkbox.setEnabled(eligible)
         self.checkbox.setToolTip(
-            "Select this candidate for comparison and All-Q execution"
+            "Select to compare and to fit across all Q"
             if eligible
             else "This candidate has no usable successful fit"
         )
@@ -541,13 +544,13 @@ class AutoFitCandidateDialog(QDialog):
         self.preview_selection_label.setProperty("secondary", True)
         self.previous_group_button = QPushButton("‹")
         self.previous_group_button.setObjectName("autoFitPreviousGroupButton")
-        self.previous_group_button.setToolTip("Previous Q group")
+        self.previous_group_button.setToolTip("Previous Group")
         self.previous_group_button.clicked.connect(
             lambda: self.set_current_group(self.current_group_index - 1)
         )
         self.next_group_button = QPushButton("›")
         self.next_group_button.setObjectName("autoFitNextGroupButton")
-        self.next_group_button.setToolTip("Next Q group")
+        self.next_group_button.setToolTip("Next Group")
         self.next_group_button.clicked.connect(
             lambda: self.set_current_group(self.current_group_index + 1)
         )
@@ -696,7 +699,7 @@ class AutoFitCandidateDialog(QDialog):
         return True
 
     def reject(self) -> None:
-        """Cancel running work, or close without retaining a final choice."""
+        """Cancel Running work, or close without retaining a final choice."""
 
         presented_running = self._running
         self._run_events.flush()
@@ -870,8 +873,8 @@ class AutoFitCandidateDialog(QDialog):
         )
         if checked:
             self.selection_status_label.setText(
-                f"{len(checked)} selected · {executed_checked} executed · "
-                f"{len(pending)} not run"
+                f"{len(checked)} selected · {executed_checked} fitted · "
+                f"{len(pending)} not fitted"
             )
         else:
             self.selection_status_label.setText("Select candidates to compare")
@@ -919,7 +922,7 @@ class AutoFitCandidateDialog(QDialog):
 
     def _update_calculated_groups(self) -> None:
         calculated, total = self._calculated_group_counts()
-        self.progress_label.setText(f"Calculated groups: {calculated} / {total}")
+        self.progress_label.setText(f"Calculated: {calculated} of {total} Groups")
         self.progress_label.show()
 
     def _update_active_candidate_note(self) -> None:
@@ -928,7 +931,7 @@ class AutoFitCandidateDialog(QDialog):
 
     def _candidate_note(self, candidate: CandidateFitResult | None) -> str:
         if candidate is None:
-            return "No candidate-specific AutoFit note."
+            return "No notes for this candidate."
         recommendation = self.outcome.recommendation
         messages: list[str] = []
         assessments = (
@@ -954,7 +957,7 @@ class AutoFitCandidateDialog(QDialog):
         return (
             "\n".join(f"• {message}" for message in unique_messages)
             if unique_messages
-            else "No candidate-specific AutoFit note."
+            else "No notes for this candidate."
         )
 
     def set_y_scale(self, scale: str) -> bool:
@@ -1333,7 +1336,6 @@ class AutoFitCandidateDialog(QDialog):
                 intensity[measured_points],
                 uncertainty[measured_points],
                 label="Measured",
-                zorder=3,
             )
             spectrum_axes.autoscale_view()
             spectrum_axes.set_autoscale_on(False)
@@ -1347,7 +1349,7 @@ class AutoFitCandidateDialog(QDialog):
                     color=SCIENTIFIC_TOTAL_FIT_COLOR,
                     linewidth=SCIENTIFIC_FIT_LINEWIDTH,
                     label="Total fit",
-                    zorder=4,
+                    zorder=SCIENTIFIC_FIT_ZORDER,
                 )
                 for curve in fit.evaluation.component_curves:
                     if curve.component.family is ComponentFamily.BACKGROUND:
@@ -1363,7 +1365,7 @@ class AutoFitCandidateDialog(QDialog):
                         scalex=False,
                         scaley=False,
                         color=color,
-                        linewidth=SCIENTIFIC_FIT_LINEWIDTH,
+                        linewidth=SCIENTIFIC_COMPONENT_LINEWIDTH,
                         linestyle=SCIENTIFIC_COMPONENT_LINESTYLE,
                         alpha=SCIENTIFIC_COMPONENT_ALPHA,
                         label=label,
@@ -1377,21 +1379,12 @@ class AutoFitCandidateDialog(QDialog):
                         scalex=False,
                         scaley=False,
                         color=SCIENTIFIC_BACKGROUND_COLOR,
-                        linewidth=SCIENTIFIC_FIT_LINEWIDTH,
+                        linewidth=SCIENTIFIC_COMPONENT_LINEWIDTH,
+                        linestyle=SCIENTIFIC_COMPONENT_LINESTYLE,
                         alpha=SCIENTIFIC_COMPONENT_ALPHA,
                         label="Background",
                         zorder=2,
                     )
-                residual_axes.plot(
-                    fit.evaluation.energy,
-                    fit.standardized_residuals,
-                    scalex=False,
-                    color=SCIENTIFIC_RESIDUAL_COLOR,
-                    linewidth=1.0,
-                    marker=".",
-                    markersize=2.5,
-                    label="Std. residual",
-                )
             else:
                 spectrum_axes.text(
                     0.5,
@@ -1434,22 +1427,7 @@ class AutoFitCandidateDialog(QDialog):
                     color="#676764",
                     fontsize=9,
                 )
-            residual_axes.axhline(
-                0.0,
-                color=SCIENTIFIC_UNCERTAINTY_COLOR,
-                linewidth=0.8,
-                alpha=0.75,
-                label="_residual_zero_reference",
-            )
-            for guide in (-1.0, 1.0):
-                residual_axes.axhline(
-                    guide,
-                    color=SCIENTIFIC_UNCERTAINTY_COLOR,
-                    linewidth=0.6,
-                    linestyle="--",
-                    alpha=0.48,
-                    label=f"_residual_{guide:+g}_reference",
-                )
+            draw_standardized_residual(residual_axes, fit)
             energy_unit = (
                 fit.provenance.energy_unit
                 if fit is not None
@@ -1459,7 +1437,6 @@ class AutoFitCandidateDialog(QDialog):
             )
             residual_axes.set_xlabel(f"Energy ({format_unit(energy_unit)})")
             residual_axes.set_ylabel("Std. residual" if leftmost_column else "")
-            residual_axes.grid(True, color="#ededed", linewidth=0.5)
             self.spectrum_axes_by_candidate[candidate.candidate] = spectrum_axes
             self.residual_axes_by_candidate[candidate.candidate] = residual_axes
             if derived is not None:
@@ -1932,7 +1909,7 @@ class AutoFitCandidateDialog(QDialog):
         self._cancel_event = Event()
         self.progress_label.show()
         self.progress_bar.show()
-        self.cancel_button.setText("Cancel run")
+        self.cancel_button.setText("Cancel Run")
         self._sync_controls()
 
         thread = QThread(self)
@@ -1972,7 +1949,7 @@ class AutoFitCandidateDialog(QDialog):
             return False
         self._save_after_run = False
         self._cancel_event.set()
-        self.cancel_button.setText("Cancelling…")
+        self.cancel_button.setText("Canceling…")
         self.cancel_button.setEnabled(False)
         return True
 
@@ -2014,7 +1991,7 @@ class AutoFitCandidateDialog(QDialog):
         self._live_processed_groups.clear()
         self._update_calculated_groups()
         self.selection_status_label.setText(
-            "Run cancelled; completed and partial branches were retained."
+            "Run canceled. Finished candidates were kept."
             if result.status is MultiQExecutionStatus.CANCELLED
             else "Selected candidates are available across Q."
         )
@@ -2053,7 +2030,7 @@ class AutoFitCandidateDialog(QDialog):
             self.selection_status_label.setText(f"Run failed: {self._run_error}")
         elif self._run_result is not None:
             self.selection_status_label.setText(
-                "Run cancelled; completed and partial branches were retained."
+                "Run canceled. Finished candidates were kept."
                 if self._run_result.status is MultiQExecutionStatus.CANCELLED
                 else "Selected candidates are available across Q."
             )
