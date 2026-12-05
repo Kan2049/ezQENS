@@ -27,13 +27,16 @@ from ezqens.fitting import FitResult, ModelEvaluation
 SCIENTIFIC_BACKGROUND = "#ffffff"
 SCIENTIFIC_MEASURED_COLOR = "#3a3a38"
 SCIENTIFIC_MEASURED_ALPHA = 0.5
-SCIENTIFIC_MARKER_DIAMETER = 5 * 72 / 96
-SCIENTIFIC_MEASURED_ZORDER = 6
+SCIENTIFIC_MARKER_DIAMETER_PX = 5.0
+# Above the grid (1.5), with room for errorbar's marker offset (+0.1)
+# below the lowest component curve (2).
+SCIENTIFIC_MEASURED_ZORDER = 1.75
 SCIENTIFIC_UNCERTAINTY_COLOR = "#727272"
-SCIENTIFIC_TOTAL_FIT_COLOR = "#1c1c1b"
-SCIENTIFIC_FIT_LINEWIDTH = 1.1 * 72 / 96
-SCIENTIFIC_FIT_ZORDER = 4
-SCIENTIFIC_COMPONENT_LINEWIDTH = 1.3 * 72 / 96
+SCIENTIFIC_FOCUS_COLOR = "#1c1c1b"
+SCIENTIFIC_TOTAL_FIT_COLOR = "#f5c518"
+SCIENTIFIC_FIT_LINEWIDTH_PX = 2.0
+SCIENTIFIC_FIT_ZORDER = 7
+SCIENTIFIC_COMPONENT_LINEWIDTH_PX = 1.8
 SCIENTIFIC_PREVIEW_COLOR = "#b0b0ad"
 SCIENTIFIC_COMPONENT_LINESTYLE = "--"
 SCIENTIFIC_COMPONENT_ALPHA = 0.82
@@ -50,12 +53,18 @@ SCIENTIFIC_LORENTZIAN_COLORS = (
 )
 SCIENTIFIC_BACKGROUND_COLOR = "#8a7564"
 SCIENTIFIC_RESIDUAL_COLOR = SCIENTIFIC_MEASURED_COLOR
-SCIENTIFIC_RESIDUAL_LINEWIDTH = 1.2 * 72 / 96
-SCIENTIFIC_RESIDUAL_GUIDE_LINEWIDTH = 0.9 * 72 / 96
-SCIENTIFIC_RESIDUAL_GUIDE_DASHES = (6 * 72 / 96, 4 * 72 / 96)
+SCIENTIFIC_RESIDUAL_LINEWIDTH_PX = 1.5
+SCIENTIFIC_RESIDUAL_GUIDE_LINEWIDTH_PX = 0.9
 SCIENTIFIC_RESIDUAL_ZERO_COLOR = "#9c9c9a"
 SCIENTIFIC_RESIDUAL_GUIDE_COLOR = "#bdbdba"
 SCIENTIFIC_RESIDUAL_GRID_COLOR = "#ededed"
+
+
+def plot_points(axes: Axes, logical_pixels: float) -> float:
+    """Convert logical on-screen pixels to points at the figure's current DPI."""
+
+    figure = axes.figure
+    return logical_pixels * 72 * figure.canvas.device_pixel_ratio / figure.dpi
 
 
 def draw_measured_spectrum(
@@ -65,7 +74,7 @@ def draw_measured_spectrum(
     uncertainty: np.ndarray,
     *,
     label: str | None = None,
-    zorder: int = SCIENTIFIC_MEASURED_ZORDER,
+    zorder: float = SCIENTIFIC_MEASURED_ZORDER,
 ) -> None:
     """Draw measured samples and their available uncertainties as discrete points."""
 
@@ -74,7 +83,7 @@ def draw_measured_spectrum(
         intensity,
         yerr=uncertainty if np.any(np.isfinite(uncertainty)) else None,
         fmt="o",
-        markersize=SCIENTIFIC_MARKER_DIAMETER,
+        markersize=plot_points(axes, SCIENTIFIC_MARKER_DIAMETER_PX),
         linestyle="none",
         alpha=SCIENTIFIC_MEASURED_ALPHA,
         color=SCIENTIFIC_MEASURED_COLOR,
@@ -97,7 +106,7 @@ def draw_standardized_residual(axes: Axes, result: FitResult | None) -> Line2D |
             scalex=False,
             color=SCIENTIFIC_RESIDUAL_COLOR,
             alpha=1.0,
-            linewidth=SCIENTIFIC_RESIDUAL_LINEWIDTH,
+            linewidth=plot_points(axes, SCIENTIFIC_RESIDUAL_LINEWIDTH_PX),
             marker="None",
             linestyle="-",
             label="Std. residual",
@@ -116,8 +125,8 @@ def draw_standardized_residual(axes: Axes, result: FitResult | None) -> Line2D |
             axes.axhline(
                 guide,
                 color=SCIENTIFIC_RESIDUAL_GUIDE_COLOR,
-                linewidth=SCIENTIFIC_RESIDUAL_GUIDE_LINEWIDTH,
-                linestyle=(0, SCIENTIFIC_RESIDUAL_GUIDE_DASHES),
+                linewidth=plot_points(axes, SCIENTIFIC_RESIDUAL_GUIDE_LINEWIDTH_PX),
+                linestyle=(0, (plot_points(axes, 6), plot_points(axes, 4))),
                 label=f"_residual_{guide:+g}_reference",
                 zorder=2,
             )

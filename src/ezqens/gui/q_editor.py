@@ -465,8 +465,11 @@ class QAssignmentEditor(QFrame):
             else stored_values
         )
         if representation == Q_CENTER:
-            if values.size != len(dataset.spectra):
-                raise ValueError("Q Center count must match the dataset Group count")
+            count = len(dataset.spectra)
+            if values.size != count:
+                raise ValueError(
+                    f"The number of Q values must match the number of Groups ({count})."
+                )
             if self._edited_representation != Q_CENTER and self._edges is not None:
                 q_bins = QBins(q_values=values, edges=self._edges)
             else:
@@ -818,8 +821,11 @@ class QAssignmentEditor(QFrame):
         return not np.allclose(centered.edges, q_bins.edges, rtol=0.0, atol=0.0)
 
     def _validate_count(self, q_bins: QBins) -> None:
-        if q_bins.group_count != self._group_count():
-            raise ValueError("Q assignment count must match the dataset Group count")
+        count = self._group_count()
+        if q_bins.group_count != count:
+            raise ValueError(
+                f"The number of Q values must match the number of Groups ({count})."
+            )
 
     def _group_count(self) -> int:
         return len(self._require_dataset().spectra)

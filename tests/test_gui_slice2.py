@@ -477,7 +477,22 @@ def test_q_editor_validates_pasted_count_before_emitting_any_assignment(
 
     assert not editor.apply()
     assert emitted == []
-    assert "count" in editor.status_label.text().casefold()
+    assert editor.status_label.text() == (
+        "The number of Q values must match the number of Groups (2)."
+    )
+    editor.close()
+
+
+def test_q_editor_reports_the_group_count_for_a_mismatched_q_assignment(
+    application: QApplication,
+) -> None:
+    editor = QAssignmentEditor()
+    editor.open_for_dataset(_dataset())
+    with pytest.raises(
+        ValueError,
+        match=r"The number of Q values must match the number of Groups \(2\)\.",
+    ):
+        editor.load_q_bins_draft(QBins.from_q_values([0.42]))
     editor.close()
 
 

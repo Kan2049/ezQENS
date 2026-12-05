@@ -540,6 +540,18 @@ matches a double-click on the spectrum. Box Zoom is the default left-drag
 tool. Pan keeps the manual view, subject to the same Lock Y and Group
 navigation rules as Box Zoom. Escape cancels an active drag.
 
+Automatic spectrum framing uses finite retained measurements and their error
+bars. In Mask it also includes the excluded markers. The intensity range
+includes the curves currently drawn, including previews, within measured
+energy support. On Log, the lowest positive plotted value is clamped to at
+least P10 of the positive measurements in view divided by 100, using the same
+point set and linear interpolation, before the axis margin. Opening a view,
+changing Groups, accepting a scrub on a new Group, resetting (including a
+double-click), and changing Y scale reframe the view, subject to Lock Y for
+Group navigation. Mask edits, entering or leaving Mask, live previews, Run Fit,
+AutoFit Apply, Fit to All Q progress and completion, and component changes keep
+the current view.
+
 Opening Mask selects Boundary. Box Zoom, Pan, Rectangle, Lasso and Boundary
 are mutually exclusive. Rectangle and Lasso start in Exclude and offer
 Restore. Apply to All Q copies the current energy boundary to every Q.
@@ -578,23 +590,12 @@ fill and opaque diagonal hatching, with a lighter fill in Mask. The expanded
 header shows the warning count below the Group navigator. Assign Q… and Set
 Units… appear in the stage controls while that information is missing.
 
-Measured spectra use discrete markers and available error bars. The Sample view
-frames retained measurements in normal view and includes excluded points in
-Mask. The same points define the automatic energy range across all Y scales.
-Log hides nonpositive markers at those energies. The intensity range also
-includes the displayed fitted total and components within
-measured energy support. In Log the range starts at the lowest positive
-plotted value, clamped to at least one hundredth of the 10th percentile of
-visible positive measurements, using linear interpolation. The usual axis
-margin is then applied. Linear and SymLog
-include signed values. AutoFit uses the same rule across all displayed candidates
-when computing one shared intensity range. Mask edits, entering or leaving Mask,
-Manual component changes, live previews and fit completion keep the current
-view. Mask shading for runs adjacent to a dashed boundary extends to that line.
-The Y limits and scale transform stay fixed during a
-scrub. Accepting a scrub on a new Group or changing Groups with a discrete
-action recomputes the Y range and transform, unless Lock Y is enabled in the
-Dataset View.
+Measured spectra use discrete markers and available error bars. Log hides
+nonpositive values at the measured energies. Linear and SymLog include signed
+values. AutoFit uses the same framing rule across all displayed candidates
+when computing one shared intensity range. Mask shading for runs adjacent
+to a dashed boundary extends to that line. The Y limits and scale transform
+stay fixed during a scrub.
 
 Window geometry and splitter sizes are stored in application preferences. The
 first layout uses 260 px for the Workspace and 420 px for the Inspector,

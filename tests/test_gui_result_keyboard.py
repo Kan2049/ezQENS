@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QInputDialog,
     QLineEdit,
+    QTreeWidgetItem,
 )
 from test_gui_result_multiselection import _click, _edit, _row, _selected
 from test_gui_result_multiselection import state as state
@@ -21,7 +22,100 @@ from ezqens.gui.workspace import (
     ITEM_KIND_ROLE,
     SAVED_RESULT_ENTRY_ROLE,
 )
-from ezqens.workflow import rename_saved_result
+from ezqens.workflow import rename_saved_result, run_single_q_auto_fit
+
+
+@pytest.mark.parametrize("mode", ["view", "mask", "fit-all-q", "autofit"])
+@pytest.mark.parametrize("kind", ["dataset", "saved_result"])
+def test_workspace_enter_and_return_use_the_single_click_path(
+    state: Problem, monkeypatch: pytest.MonkeyPatch, mode: str, kind: str
+) -> None:
+    window, project, sample, session = state
+    entry = session.result_workspace.saved_results[-1]
+    dialog = None
+    if mode == "mask":
+        window.enter_mask_task()
+    elif mode == "fit-all-q":
+        monkeypatch.setattr(window, "_active_fit_all_q_generation", 1)
+    elif mode == "autofit":
+        workflow = window._workflow_project_for(project)
+        outcome = run_single_q_auto_fit(workflow, session.draft, 0)
+        dialog = window._create_auto_fit_dialog(
+            project, sample, workflow, session.draft, outcome
+        )
+        dialog.open()
+    tree = window.workspace.tree
+    calls: list[tuple[object, ...]] = []
+    selections: list[list[QTreeWidgetItem]] = []
+    signal = (
+        window.workspace.dataset_open_requested
+        if kind == "dataset"
+        else window.workspace.saved_result_open_requested
+    )
+    signal.connect(lambda *args: calls.append(args))
+    tree.itemClicked.connect(lambda *_args: selections.append(tree.selectedItems()))
+
+    def row() -> QTreeWidgetItem:
+        result = _row(state, entry)
+        if kind == "saved_result":
+            return result
+        parent = result.parent()
+        assert parent is not None
+        return parent
+
+    try:
+        # Compare at the click dispatch boundary even while AutoFit is modal.
+        tree.itemClicked.emit(row(), 0)
+        assert len(calls) == 1
+        expected = calls[0]
+        for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            target = row()
+            parent = target.parent()
+            assert parent is not None
+            sibling = next(
+                item
+                for index in range(parent.childCount())
+                if (item := parent.child(index)) is not None
+                and item is not target
+                and item.data(0, ITEM_KIND_ROLE) == kind
+            )
+            tree.setCurrentItem(target)
+            sibling.setSelected(True)
+            assert len(tree.selectedItems()) == 2
+            calls.clear()
+            selections.clear()
+            QTest.keyClick(tree, key)
+            assert calls == [expected]
+            assert selections == [[row()]]
+    finally:
+        if dialog is not None:
+            dialog.reject()
+            dialog.deleteLater()
+
+
+def test_workspace_arrows_keep_qt_selection_and_disclosure(state: Problem) -> None:
+    window, _project, _sample, session = state
+    a, b, *_ = session.result_workspace.saved_results
+    tree = window.workspace.tree
+    parent = _row(state, a).parent()
+    assert parent is not None
+    openings: list[tuple[object, ...]] = []
+    window.workspace.saved_result_open_requested.connect(
+        lambda *args: openings.append(args)
+    )
+    window.workspace.dataset_open_requested.connect(lambda *args: openings.append(args))
+    tree.setCurrentItem(parent)
+    parent.setExpanded(True)
+    QTest.keyClick(tree, Qt.Key.Key_Left)
+    assert not parent.isExpanded()
+    QTest.keyClick(tree, Qt.Key.Key_Right)
+    assert parent.isExpanded()
+    tree.setCurrentItem(_row(state, a))
+    QTest.keyClick(tree, Qt.Key.Key_Down)
+    assert tree.currentItem() is _row(state, b)
+    QTest.keyClick(tree, Qt.Key.Key_Up)
+    assert tree.currentItem() is _row(state, a)
+    assert not openings
 
 
 @pytest.mark.parametrize("key", (Qt.Key.Key_Delete, Qt.Key.Key_Backspace))

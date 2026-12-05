@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
@@ -298,7 +298,7 @@ class ManualFitEditor(QFrame):
         self._current_readiness: ManualWorkflowReadiness | None = None
         self._context_locked = False
         self._mask_open = False
-        self._tie_slots: dict[str, int] = {}
+        self._tie_slots: TieSlots = {}
         self._any_model = False
         self._icon_colors = {
             "neutral": "#676764",
@@ -736,7 +736,7 @@ class ManualFitEditor(QFrame):
         diagnostic_q_bins: QBins | None = None,
         result_point: QResult | None = None,
         any_model: bool | None = None,
-        tie_slots: dict[str, int] | None = None,
+        tie_slots: TieSlots | None = None,
     ) -> None:
         """Render immutable workflow state without deriving scientific values."""
 
@@ -1771,8 +1771,24 @@ def _display_float(value: float | None, *, decimal_places: int) -> str:
     return decimal
 
 
+type TieSlots = dict[str | None, int]
+
+
+def allocate_tie_slots(slots: TieSlots, group_ids: Iterable[str | None]) -> None:
+    """Assign unused display numbers in order, preserving existing ones."""
+
+    used = set(slots.values())
+    available = 1
+    for group_id in group_ids:
+        if group_id not in slots:
+            while available in used:
+                available += 1
+            slots[group_id] = available
+            used.add(available)
+
+
 def manual_tie_color(
-    model: ManualModelState, group_id: str, slots: dict[str, int] | None = None
+    model: ManualModelState, group_id: str | None, slots: TieSlots | None = None
 ) -> str:
     """Map the visual chain number to the small shared presentation palette."""
 
@@ -1781,7 +1797,7 @@ def manual_tie_color(
 
 
 def manual_tie_label(
-    model: ManualModelState, group_id: str, slots: dict[str, int] | None = None
+    model: ManualModelState, group_id: str | None, slots: TieSlots | None = None
 ) -> str:
     """Use the Manual editor's visible number for a named relationship."""
 
@@ -1829,7 +1845,7 @@ def _result_group_index(model: SpectralModelDefinition, group_id: str) -> int:
 
 
 def _tie_group_index(
-    model: ManualModelState, group_id: str, slots: dict[str, int] | None = None
+    model: ManualModelState, group_id: str | None, slots: TieSlots | None = None
 ) -> int:
     """Return the session index, or the stored order for a standalone editor."""
 
@@ -1838,5 +1854,6 @@ def _tie_group_index(
     group_ids = (
         *(group.group_id for group in model.parameter_ties),
         *(group.group_id for group in model.center_groups),
+        None,
     )
     return group_ids.index(group_id) + 1

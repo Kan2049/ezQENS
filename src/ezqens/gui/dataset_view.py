@@ -75,10 +75,11 @@ from ezqens.gui.scientific_canvas import (
     SCIENTIFIC_BACKGROUND_COLOR,
     SCIENTIFIC_COMPONENT_ALPHA,
     SCIENTIFIC_COMPONENT_LINESTYLE,
-    SCIENTIFIC_COMPONENT_LINEWIDTH,
+    SCIENTIFIC_COMPONENT_LINEWIDTH_PX,
     SCIENTIFIC_ELASTIC_COLOR,
-    SCIENTIFIC_FIT_LINEWIDTH,
+    SCIENTIFIC_FIT_LINEWIDTH_PX,
     SCIENTIFIC_FIT_ZORDER,
+    SCIENTIFIC_MEASURED_ZORDER,
     SCIENTIFIC_PREVIEW_COLOR,
     SCIENTIFIC_TOTAL_FIT_COLOR,
     ScientificCanvas,
@@ -89,6 +90,7 @@ from ezqens.gui.scientific_canvas import (
     draw_measured_spectrum,
     draw_standardized_residual,
     log_display_values,
+    plot_points,
     spectrum_y_limits,
     symlog_linthresh,
     zoom_limits,
@@ -1329,10 +1331,12 @@ class ReducedDatasetView(QWidget):
         uncertainty = np.where(
             spectrum.invalid_uncertainty_mask, np.nan, spectrum.uncertainty
         )
+        evaluation = self._manual_display_evaluation()
         self._frame_spectrum_view(
             axes,
             spectrum,
             uncertainty,
+            evaluation,
             x_limits=self._spectrum_x_limits,
             y_limits=self._spectrum_y_limits or self._locked_y_limits,
         )
@@ -1346,7 +1350,7 @@ class ReducedDatasetView(QWidget):
         axes.set_ylabel(axis_label("Intensity", spectrum.intensity_unit))
         toolbar_height = self.spectrum_view_tools.sizeHint().height()
         gap = DEFAULT_LAYOUT_TOKENS.toolbar_spacing
-        points_per_pixel = self.canvas.display_pixels(72) / axes.figure.dpi
+        points_per_pixel = plot_points(axes, 1)
         # Reserve a title row in constrained layout for the overlaid Qt controls.
         axes.add_artist(
             AnnotationBbox(
@@ -1371,7 +1375,7 @@ class ReducedDatasetView(QWidget):
         )
         self.spectrum_q_title = title if dataset.q_bins is not None else None
         if self.y_scale == "log" and not self._log_display_has_positive_value(
-            spectrum.intensity[visible_points | masked_points]
+            spectrum.intensity[visible_points | masked_points], evaluation
         ):
             self.spectrum_log_empty_message = axes.text(
                 0.5,
@@ -1401,10 +1405,11 @@ class ReducedDatasetView(QWidget):
                     marker="x",
                     s=24,
                     alpha=0.52,
-                    zorder=3,
+                    zorder=SCIENTIFIC_MEASURED_ZORDER - 0.1,
                 )
             self._draw_mask_boundary_handles(axes)
-        self._draw_manual_preview(axes)
+        if evaluation is not None:
+            self._draw_manual_preview(axes, evaluation)
 
     def recompute_spectrum_y_view(self) -> None:
         """Fit Y to the opened Group after the application projects its Result."""
@@ -1424,6 +1429,7 @@ class ReducedDatasetView(QWidget):
             self.spectrum_axes,
             spectrum,
             uncertainty,
+            self._manual_display_evaluation(),
             x_limits=self.spectrum_axes.get_xlim(),
             y_limits=None,
         )
@@ -1435,11 +1441,12 @@ class ReducedDatasetView(QWidget):
         axes: Axes,
         spectrum: Spectrum,
         uncertainty: np.ndarray,
+        evaluation: ModelEvaluation | None,
         *,
         x_limits: tuple[float, float] | None,
         y_limits: tuple[float, float] | None,
     ) -> None:
-        """Set the view from measurements and the fitted curves, or reuse its limits."""
+        """Set the view from measurements and drawn curves, or reuse its limits."""
 
         excluded = self._effective_excluded_mask(spectrum.energy.size)
         points = np.isfinite(spectrum.energy) & np.isfinite(spectrum.intensity)
@@ -1460,13 +1467,12 @@ class ReducedDatasetView(QWidget):
         axes.set_xlim(x_limits)
 
         if y_limits is None:
-            fit = self._manual_fit_result
             y_limits = spectrum_y_limits(
                 axes,
                 spectrum.energy[points],
                 spectrum.intensity[points],
                 uncertainty[points],
-                () if fit is None else (fit.evaluation,),
+                () if evaluation is None else (evaluation,),
                 x_limits=x_limits,
             )
         if y_limits is None:
@@ -1475,12 +1481,9 @@ class ReducedDatasetView(QWidget):
             y_limits = axes.get_ylim()
         axes.set_ylim(y_limits)
 
-    def _draw_manual_preview(self, axes: Axes) -> None:
+    def _draw_manual_preview(self, axes: Axes, evaluation: ModelEvaluation) -> None:
         """Overlay the typed core preview without evaluating a scientific model here."""
 
-        evaluation = self._manual_display_evaluation()
-        if evaluation is None:
-            return
         slots = (
             self._manual_result_slots
             if self._manual_fit_result is not None
@@ -1500,7 +1503,7 @@ class ReducedDatasetView(QWidget):
             color=SCIENTIFIC_PREVIEW_COLOR
             if provisional
             else SCIENTIFIC_TOTAL_FIT_COLOR,
-            linewidth=SCIENTIFIC_FIT_LINEWIDTH,
+            linewidth=plot_points(axes, SCIENTIFIC_FIT_LINEWIDTH_PX),
             zorder=SCIENTIFIC_FIT_ZORDER,
         )
         for curve in evaluation.component_curves:
@@ -1517,7 +1520,7 @@ class ReducedDatasetView(QWidget):
                 if provisional and curve.component.family is ComponentFamily.LORENTZIAN
                 else SCIENTIFIC_ELASTIC_COLOR,
                 label=f"L{slot + 1}" if slot is not None else None,
-                linewidth=SCIENTIFIC_COMPONENT_LINEWIDTH,
+                linewidth=plot_points(axes, SCIENTIFIC_COMPONENT_LINEWIDTH_PX),
                 linestyle=SCIENTIFIC_COMPONENT_LINESTYLE,
                 alpha=1.0 if emphasized else SCIENTIFIC_COMPONENT_ALPHA,
                 zorder=4 if emphasized else 3,
@@ -1528,7 +1531,7 @@ class ReducedDatasetView(QWidget):
             scalex=False,
             scaley=False,
             color=SCIENTIFIC_BACKGROUND_COLOR,
-            linewidth=SCIENTIFIC_COMPONENT_LINEWIDTH,
+            linewidth=plot_points(axes, SCIENTIFIC_COMPONENT_LINEWIDTH_PX),
             linestyle=SCIENTIFIC_COMPONENT_LINESTYLE,
             alpha=SCIENTIFIC_COMPONENT_ALPHA,
             zorder=3,
@@ -1552,12 +1555,13 @@ class ReducedDatasetView(QWidget):
             return values
         return log_display_values(values)
 
-    def _log_display_has_positive_value(self, measured: np.ndarray) -> bool:
+    def _log_display_has_positive_value(
+        self, measured: np.ndarray, evaluation: ModelEvaluation | None
+    ) -> bool:
         """Return whether any measured or Manual display layer can appear on Log."""
 
         if np.any(np.isfinite(measured) & (measured > 0.0)):
             return True
-        evaluation = self._manual_display_evaluation()
         if evaluation is None:
             return False
         arrays = (
@@ -1593,7 +1597,7 @@ class ReducedDatasetView(QWidget):
                 color="#496d91",
                 linewidth=1.1,
                 linestyle="--",
-                zorder=5,
+                zorder=SCIENTIFIC_FIT_ZORDER + 1,
             )
             self._boundary_handle_artists[side] = line
             self._boundary_handle_positions[side] = value
@@ -1615,7 +1619,7 @@ class ReducedDatasetView(QWidget):
                 },
                 annotation_clip=False,
                 clip_on=False,
-                zorder=7,
+                zorder=SCIENTIFIC_FIT_ZORDER + 3,
             )
             label.set_in_layout(False)
             label.previous = self._boundary_labels.get("left")
@@ -2630,7 +2634,7 @@ class ReducedDatasetView(QWidget):
                 edgecolor=_mask_operation_color(self._effective_mask_operation()),
                 alpha=0.18,
                 linewidth=1.0,
-                zorder=6,
+                zorder=SCIENTIFIC_FIT_ZORDER + 2,
             )
             axes.add_artist(self._mask_preview_rectangle)
         else:
@@ -2639,7 +2643,7 @@ class ReducedDatasetView(QWidget):
                 [event.ydata],
                 color=_mask_operation_color(self._effective_mask_operation()),
                 linewidth=1.0,
-                zorder=6,
+                zorder=SCIENTIFIC_FIT_ZORDER + 2,
             )
             axes.add_artist(self._mask_preview_line)
         self._set_mask_operation_feedback(

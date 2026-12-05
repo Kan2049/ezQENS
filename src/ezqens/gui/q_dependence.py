@@ -33,8 +33,8 @@ from ezqens.gui.result_presentation import outcome_diagnostic_text, series_color
 from ezqens.gui.scientific_canvas import (
     SCIENTIFIC_BACKGROUND_COLOR,
     SCIENTIFIC_ELASTIC_COLOR,
+    SCIENTIFIC_FOCUS_COLOR,
     SCIENTIFIC_RESIDUAL_COLOR,
-    SCIENTIFIC_TOTAL_FIT_COLOR,
     SCIENTIFIC_UNCERTAINTY_COLOR,
     ScientificCanvas,
     clamped_axes_data_point,
@@ -604,7 +604,7 @@ class ParameterViewer(QDialog):
             0,
             0,
             facecolor=SCIENTIFIC_RESIDUAL_COLOR,
-            edgecolor=SCIENTIFIC_TOTAL_FIT_COLOR,
+            edgecolor=SCIENTIFIC_FOCUS_COLOR,
             alpha=0.16,
             linewidth=1,
             zorder=7,

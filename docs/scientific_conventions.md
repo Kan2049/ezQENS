@@ -581,10 +581,10 @@ its own user-bound state; when on, the source Method's user bounds overwrite the
 target state. Group-local scientific/core constraints are always recomputed and
 remain authoritative.
 
-Manual Fit to All Q resolves Bounds, Fixed and Tie independently of Method
+Manual Fit to All Q resolves Bounds, Fixed and Chain independently of Method
 application. Target settings match by visible slot, not component identity.
 Unchecked items keep their own setting if present; checked items overwrite
-with the anchor setting (including No limit, Free or Not tied) unless the
+with the anchor setting (including No limit, Free or None) unless the
 keep-existing choice preserves a differing active own setting. Ties resolve
 as whole relationships; a target with infeasible resolved constraints is
 blocked rather than changing them.

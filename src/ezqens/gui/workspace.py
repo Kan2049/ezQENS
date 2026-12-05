@@ -538,11 +538,25 @@ class WorkspaceTree(QTreeWidget):
         event.ignore()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
-        """Route focused removal keys through the existing object/Result paths."""
+        """Route activation and removal keys through the existing row actions."""
 
         if self.state() is QAbstractItemView.State.EditingState:
             super().keyPressEvent(event)
             return
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            item = self.currentItem()
+            if item is not None and item.data(0, ITEM_KIND_ROLE) in {
+                "dataset",
+                "saved_result",
+            }:
+                column = self.currentColumn()
+                self._selection_anchor = QPersistentModelIndex(self.indexFromItem(item))
+                self.setCurrentItem(
+                    item, column, QItemSelectionModel.SelectionFlag.ClearAndSelect
+                )
+                self.itemClicked.emit(item, column)
+                event.accept()
+                return
         if event.key() in {Qt.Key.Key_Delete, Qt.Key.Key_Backspace}:
             rows = tuple(self.selectedItems())
             if self.hasFocus() and rows:

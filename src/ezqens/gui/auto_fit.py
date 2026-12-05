@@ -74,10 +74,11 @@ from ezqens.gui.scientific_canvas import (
     SCIENTIFIC_BACKGROUND_COLOR,
     SCIENTIFIC_COMPONENT_ALPHA,
     SCIENTIFIC_COMPONENT_LINESTYLE,
-    SCIENTIFIC_COMPONENT_LINEWIDTH,
+    SCIENTIFIC_COMPONENT_LINEWIDTH_PX,
     SCIENTIFIC_ELASTIC_COLOR,
-    SCIENTIFIC_FIT_LINEWIDTH,
+    SCIENTIFIC_FIT_LINEWIDTH_PX,
     SCIENTIFIC_FIT_ZORDER,
+    SCIENTIFIC_FOCUS_COLOR,
     SCIENTIFIC_LORENTZIAN_COLORS,
     SCIENTIFIC_MEASURED_COLOR,
     SCIENTIFIC_RESIDUAL_COLOR,
@@ -90,6 +91,7 @@ from ezqens.gui.scientific_canvas import (
     draw_measured_spectrum,
     draw_standardized_residual,
     log_display_values,
+    plot_points,
     spectrum_y_limits,
     symlog_linthresh,
     zoom_limits,
@@ -699,7 +701,7 @@ class AutoFitCandidateDialog(QDialog):
         return True
 
     def reject(self) -> None:
-        """Cancel Running work, or close without retaining a final choice."""
+        """Cancel running work, or close without retaining a final choice."""
 
         presented_running = self._running
         self._run_events.flush()
@@ -1318,9 +1320,7 @@ class AutoFitCandidateDialog(QDialog):
                 model_display_label(candidate.candidate),
                 loc="left",
                 color=(
-                    SCIENTIFIC_TOTAL_FIT_COLOR
-                    if is_active
-                    else SCIENTIFIC_MEASURED_COLOR
+                    SCIENTIFIC_FOCUS_COLOR if is_active else SCIENTIFIC_MEASURED_COLOR
                 ),
                 fontweight="bold" if is_active else "normal",
                 fontsize=9.5,
@@ -1337,6 +1337,13 @@ class AutoFitCandidateDialog(QDialog):
                 uncertainty[measured_points],
                 label="Measured",
             )
+            # Hiding nonpositive markers on Log must not crop the measured
+            # energy support or candidate curves that reach its ends.
+            if self.y_scale == "log":
+                spectrum_axes.update_datalim(
+                    np.column_stack((energy[retained], intensity[retained])),
+                    updatey=False,
+                )
             spectrum_axes.autoscale_view()
             spectrum_axes.set_autoscale_on(False)
             if fit is not None:
@@ -1347,7 +1354,7 @@ class AutoFitCandidateDialog(QDialog):
                     scalex=False,
                     scaley=False,
                     color=SCIENTIFIC_TOTAL_FIT_COLOR,
-                    linewidth=SCIENTIFIC_FIT_LINEWIDTH,
+                    linewidth=plot_points(spectrum_axes, SCIENTIFIC_FIT_LINEWIDTH_PX),
                     label="Total fit",
                     zorder=SCIENTIFIC_FIT_ZORDER,
                 )
@@ -1365,7 +1372,9 @@ class AutoFitCandidateDialog(QDialog):
                         scalex=False,
                         scaley=False,
                         color=color,
-                        linewidth=SCIENTIFIC_COMPONENT_LINEWIDTH,
+                        linewidth=plot_points(
+                            spectrum_axes, SCIENTIFIC_COMPONENT_LINEWIDTH_PX
+                        ),
                         linestyle=SCIENTIFIC_COMPONENT_LINESTYLE,
                         alpha=SCIENTIFIC_COMPONENT_ALPHA,
                         label=label,
@@ -1379,7 +1388,9 @@ class AutoFitCandidateDialog(QDialog):
                         scalex=False,
                         scaley=False,
                         color=SCIENTIFIC_BACKGROUND_COLOR,
-                        linewidth=SCIENTIFIC_COMPONENT_LINEWIDTH,
+                        linewidth=plot_points(
+                            spectrum_axes, SCIENTIFIC_COMPONENT_LINEWIDTH_PX
+                        ),
                         linestyle=SCIENTIFIC_COMPONENT_LINESTYLE,
                         alpha=SCIENTIFIC_COMPONENT_ALPHA,
                         label="Background",
@@ -2270,7 +2281,7 @@ class AutoFitCandidateDialog(QDialog):
             0.0,
             0.0,
             facecolor=SCIENTIFIC_RESIDUAL_COLOR,
-            edgecolor=SCIENTIFIC_TOTAL_FIT_COLOR,
+            edgecolor=SCIENTIFIC_FOCUS_COLOR,
             alpha=0.16,
             linewidth=1.0,
             zorder=7,

@@ -12,13 +12,13 @@ import pytest
 from matplotlib import rcParams
 from matplotlib.axes import Axes
 from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.collections import PatchCollection
+from matplotlib.collections import PatchCollection, PathCollection
 from matplotlib.colors import LogNorm, to_hex, to_rgb, to_rgba
 from matplotlib.container import ErrorbarContainer
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
-from PySide6.QtCore import QPoint, QRect, Qt
-from PySide6.QtGui import QAction, QImage, QPainter, QTextDocument
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QImage, QPainter, QTextDocument
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -30,48 +30,119 @@ from PySide6.QtWidgets import (
     QTreeWidget,
     QTreeWidgetItem,
 )
-from test_gui_canvas_gestures import _move, _paint, _position, _press
+from test_gui_canvas_gestures import _move, _paint, _position, _press, _release
 from test_gui_export import Case
 from test_gui_export import case as case
 from test_gui_slice3_manual_fit import _transfer_metadata
 
 from ezqens.domain import DiagnosticSeverity, ImportDiagnostic
+from ezqens.gui import project_menu
 from ezqens.gui.dataset_view import _draw_mask_overlay_column
 from ezqens.gui.icons import IconName
 from ezqens.gui.main_window import MainWindow
 from ezqens.gui.manual_fit_all_q import FitAllQTransferDialog, TransferDefaultsStore
 from ezqens.gui.q_dependence import ParameterViewer
+from ezqens.gui.scientific_canvas import (
+    SCIENTIFIC_BACKGROUND_COLOR,
+    SCIENTIFIC_TOTAL_FIT_COLOR,
+)
 from ezqens.gui.theme import Appearance, tokens_for
 from ezqens.workflow import ManualComponentKind, run_single_q_auto_fit
 
 
 def _check_fit_artists(axes: Axes) -> None:
+    dpi = axes.figure.dpi / axes.figure.canvas.device_pixel_ratio
     measured = next(
         item for item in axes.containers if isinstance(item, ErrorbarContainer)
     )
-    data, _caps, bars = measured.lines
+    data, caps, bars = measured.lines
     assert data.get_color() == "#3a3a38"
     assert data.get_alpha() == 0.5
-    assert data.get_markersize() * 96 / 72 == pytest.approx(5)
+    assert data.get_markersize() * dpi / 72 == pytest.approx(5)
     assert all(
         np.array_equal(np.asarray(bar.get_colors())[0], to_rgba("#3a3a38", 0.5))
         for bar in bars
     )
-    fit = next(line for line in axes.lines if line.get_color() == "#1c1c1b")
-    assert fit.get_zorder() < data.get_zorder()
-    assert fit.get_linewidth() * 96 / 72 == pytest.approx(1.1)
+    fit = next(
+        line for line in axes.lines if line.get_color() == SCIENTIFIC_TOTAL_FIT_COLOR
+    )
+    assert fit.get_zorder() > data.get_zorder()
+    assert fit.get_linewidth() * dpi / 72 == pytest.approx(2.0)
     assert fit.get_linestyle() == "-"
-    components = [line for line in axes.lines if line.get_linestyle() == "--"]
+    components = [
+        line
+        for line in axes.lines
+        if line.get_linestyle() == "--" and line.get_transform() is axes.transData
+    ]
     assert components
+    grid = max(axes.xaxis.get_zorder(), axes.yaxis.get_zorder())
     assert all(
-        line.get_linewidth() * 96 / 72 == pytest.approx(1.3) for line in components
+        grid < artist.get_zorder() < data.get_zorder() for artist in (*caps, *bars)
+    )
+    assert all(
+        data.get_zorder() < line.get_zorder() < fit.get_zorder() for line in components
+    )
+    assert all(
+        line.get_linewidth() * dpi / 72 == pytest.approx(1.8) for line in components
     )
 
 
-def test_fitted_styles_shared_with_autofit_and_svg(case: Case, tmp_path: Path) -> None:
+def test_mask_data_is_above_shading_and_below_curves(case: Case) -> None:
     case.fit()
     window = case.window
     view = window.dataset_view
+    window.enter_mask_task()
+    view.mask_boundary_value_requested.emit(0, "left", "-1")
+    axes = view.spectrum_axes
+    assert axes is not None
+    _check_fit_artists(axes)
+    (excluded,) = [
+        artist for artist in axes.collections if isinstance(artist, PathCollection)
+    ]
+    assert view._mask_inspection_spans
+    assert all(
+        span.get_zorder() < excluded.get_zorder()
+        for span in view._mask_inspection_spans
+    )
+    assert axes.xaxis.get_zorder() < excluded.get_zorder()
+    (measured,) = [
+        item for item in axes.containers if isinstance(item, ErrorbarContainer)
+    ]
+    assert all(excluded.get_zorder() < bar.get_zorder() for bar in measured.lines[2])
+    fit = next(
+        line for line in axes.lines if line.get_color() == SCIENTIFIC_TOTAL_FIT_COLOR
+    )
+    assert view._boundary_handle_artists
+    assert all(
+        handle.get_zorder() > fit.get_zorder()
+        for handle in view._boundary_handle_artists.values()
+    )
+    for tool, preview_name in (
+        (window.mask_rectangle_button, "_mask_preview_rectangle"),
+        (window.mask_lasso_button, "_mask_preview_line"),
+    ):
+        tool.click()
+        _paint(view.canvas)
+        axes = view.spectrum_axes
+        assert axes is not None
+        start = _position(view.canvas, axes, 0.6, 0.6)
+        _press(view.canvas, start)
+        try:
+            preview = getattr(view, preview_name)
+            assert preview is not None and preview.get_zorder() > fit.get_zorder()
+        finally:
+            _release(view.canvas, start)
+
+
+@pytest.mark.parametrize("figure_dpi", [100, 125])
+def test_fitted_styles_shared_with_autofit_and_svg(
+    case: Case, tmp_path: Path, figure_dpi: int
+) -> None:
+    window = case.window
+    view = window.dataset_view
+    view.canvas.figure.set_dpi(figure_dpi)
+    case.fit()
+    assert view.canvas.figure.dpi == figure_dpi
     assert view.spectrum_axes is not None
     _check_fit_artists(view.spectrum_axes)
     assert view.standardized_residual_line is not None
@@ -81,12 +152,24 @@ def test_fitted_styles_shared_with_autofit_and_svg(case: Case, tmp_path: Path) -
     with patch("ezqens.gui.export_gui.choose_save_path", return_value=destination):
         window._save_displayed_figure("spectrum")
     svg = destination.read_text()
-    assert "#1c1c1b" in svg and "#3a3a38" in svg
-    assert "stroke: #3a3a38; stroke-width: 0.9" in svg
+    assert SCIENTIFIC_TOTAL_FIT_COLOR in svg and "#3a3a38" in svg
+    assert (
+        svg.index("stroke: #e8e8e8")
+        < svg.index("stroke: #3a3a38")
+        < svg.index(f"stroke: {SCIENTIFIC_BACKGROUND_COLOR}")
+        < svg.index(f"stroke: {SCIENTIFIC_TOTAL_FIT_COLOR}")
+    )
+    points = 72 / figure_dpi
+    assert (
+        f"stroke: {SCIENTIFIC_TOTAL_FIT_COLOR}; stroke-width: {2.0 * points:g}" in svg
+    )
+    assert f"stroke-width: {1.8 * points:g}" in svg
+    assert f"stroke: #3a3a38; stroke-width: {1.5 * points:g}" in svg
     guide_styles = [line for line in svg.splitlines() if "stroke: #bdbdba" in line]
     assert len(guide_styles) == 2
     assert all(
-        "stroke-dasharray: 4.5,3;" in line and "stroke-width: 0.675" in line
+        f"stroke-dasharray: {6 * points:g},{4 * points:g};" in line
+        and f"stroke-width: {0.9 * points:g}" in line
         for line in guide_styles
     )
 
@@ -130,7 +213,8 @@ def test_standardized_residual_style(case: Case, view_name: str) -> None:
         assert residual.get_alpha() == 1.0
         assert residual.get_marker() == "None"
         assert residual.get_linestyle() == "-"
-        assert residual.get_linewidth() * 96 / 72 == pytest.approx(1.2)
+        dpi = axes.figure.dpi / axes.figure.canvas.device_pixel_ratio
+        assert residual.get_linewidth() * dpi / 72 == pytest.approx(1.5)
         guides = {
             float(np.asarray(line.get_ydata())[0]): line
             for line in axes.lines
@@ -154,7 +238,7 @@ def test_standardized_residual_style(case: Case, view_name: str) -> None:
 
         for guide in (guides[-1.0], guides[1.0]):
             assert guide.get_linestyle() == "--"
-            assert guide.get_linewidth() * 96 / 72 == pytest.approx(0.9)
+            assert guide.get_linewidth() * dpi / 72 == pytest.approx(0.9)
             assert residual.get_zorder() > zero.get_zorder() > guide.get_zorder()
             assert (
                 darkness(residual)
@@ -389,7 +473,10 @@ def test_welcome_entries_are_compact_visible_links(
         )
         assert open_button.x() == recent.x()
         assert recent.y() - open_button.geometry().bottom() - 1 == 6
-        assert recent.height() == recent.fontMetrics().height()
+        assert open_button.size() == recent.size()
+        assert recent.width() == max(
+            open_button.sizeHint().width(), recent.sizeHint().width()
+        )
         assert recent.cursor().shape() is Qt.CursorShape.PointingHandCursor
         recent.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False)
         idle = recent.grab().toImage()
@@ -410,127 +497,172 @@ def test_welcome_entries_are_compact_visible_links(
         window.close()
 
 
-def test_welcome_keeps_optical_centre_across_resizes_and_popup(case: Case) -> None:
+def test_welcome_inline_recent_preserves_geometry_and_keyboard_navigation(
+    case: Case,
+) -> None:
     case.window.hide()
-    case.settings.setValue("project/recent", ["/synthetic/Example.ezqens"])
+    paths = ["/A.ezqens", "/B.ezqens"]
+    case.settings.setValue("project/recent", paths)
     window = MainWindow(export_settings=case.settings)
     window.move(0, 0)
     window.show()
     try:
-        for size in ((780, 560), (790, 740)):
-            window.resize(*size)
+        entry = window.empty_recent_button
+        recent = window.empty_recent_list
+        frame = recent.parentWidget()
+        assert frame is not None
+        group = window.empty_welcome
+        central = window.empty_workspace
+        (wordmark,) = group.findChildren(QLabel)
+        open_button, _ = group.findChildren(QToolButton)
+
+        for window_size in ((780, 560), (1280, 800)):
+            window.resize(*window_size)
             QApplication.processEvents()
-            group = window.empty_welcome
-            central = window.empty_workspace
             origin = group.mapTo(central, QPoint())
             centre = origin.y() + group.height() / 2
             assert centre / central.height() == pytest.approx(0.38, abs=0.005)
+            assert not recent.isVisible()
+            assert entry.menu() is None
 
-            QTest.mouseClick(window.empty_recent_button, Qt.MouseButton.LeftButton)
+            entry.setFocus(Qt.FocusReason.TabFocusReason)
+            QTest.keyClick(entry, Qt.Key.Key_Return)
             QApplication.processEvents()
-            menu = window.empty_recent_menu
-            assert menu.isVisible()
+            assert entry.isChecked() and recent.isVisible()
             assert group.mapTo(central, QPoint()) == origin
-            combined = QRect(group.mapToGlobal(QPoint()), group.size()).united(
-                menu.geometry()
+            wordmark_bottom = wordmark.mapTo(central, QPoint(0, wordmark.height())).y()
+            entry_top = open_button.mapTo(central, QPoint()).y()
+            recent_top = frame.mapTo(central, QPoint()).y()
+            entry_bottom = entry.mapTo(central, QPoint(0, entry.height())).y()
+            assert recent_top - entry_bottom == entry_top - wordmark_bottom == 24
+            assert (
+                abs(frame.geometry().center().x() - group.geometry().center().x()) <= 1
             )
-            combined_centre = central.mapFromGlobal(combined.center()).y()
-            assert 0.40 <= combined_centre / central.height() <= 0.55
-            QTest.keyClick(menu, Qt.Key.Key_Escape)
-            assert not menu.isVisible()
+            assert frame.sizeHint().width() < entry.width() == frame.width()
+            assert frame.rect().contains(recent.geometry())
+            assert recent.geometry().left() > 0
+            assert recent.visualItemRect(recent.item(0)).height() == entry.height()
+
+            QTest.keyClick(entry, Qt.Key.Key_Down)
+            assert recent.hasFocus() and recent.currentRow() == 0
+            QTest.keyClick(recent, Qt.Key.Key_Down)
+            assert recent.currentRow() == 1
+            QTest.keyClick(recent, Qt.Key.Key_Up)
+            assert recent.currentRow() == 0
+            with patch.object(window, "open_project") as open_project:
+                QTest.keyClick(recent, Qt.Key.Key_Return)
+                open_project.assert_called_once_with(Path(paths[0]), recent=True)
+            QTest.keyClick(recent, Qt.Key.Key_Escape)
+            assert not entry.isChecked() and not recent.isVisible()
+            assert entry.hasFocus()
             assert group.mapTo(central, QPoint()) == origin
+            QTest.keyClick(entry, Qt.Key.Key_Space)
+            assert recent.isVisible()
+            QTest.keyClick(entry, Qt.Key.Key_Space)
+            assert not recent.isVisible()
     finally:
         window.close()
 
 
-def test_empty_recent_popup_centres_below_the_entry(case: Case) -> None:
-    case.settings.setValue("project/recent", ["/synthetic/Example.ezqens"])
-    window = MainWindow(export_settings=case.settings)
-    window.resize(780, 560)
-    window.move(0, 0)
-    window.show()
-    try:
-        QApplication.processEvents()
-        entry = window.empty_recent_button
-        assert entry.menu() is None
-        menu = window.empty_recent_menu
-        QTest.mouseClick(entry, Qt.MouseButton.LeftButton)
-        QApplication.processEvents()
-        assert menu.isVisible()
-        below = entry.mapToGlobal(QPoint(entry.width() // 2, entry.height() + 6))
-        assert menu.geometry().top() == below.y()
-        assert abs(menu.geometry().center().x() - below.x()) <= 1
-        assert QRect(window.mapToGlobal(QPoint()), window.size()).contains(
-            menu.geometry()
-        )
-        QTest.keyClick(menu, Qt.Key.Key_Escape)
-        assert not menu.isVisible()
-    finally:
-        window.close()
-
-
-def test_file_recent_has_the_original_full_path_actions(case: Case) -> None:
-    paths = ["/synthetic/Alpha & Beta/Elastic.ezqens", "/synthetic/Beta/Elastic.ezqens"]
-    case.settings.setValue("project/recent", paths)
+@pytest.mark.parametrize("platform_name", ["darwin", "linux", "win32"])
+def test_recent_uses_platform_home_display_and_full_tooltips(
+    case: Case, monkeypatch: pytest.MonkeyPatch, platform_name: str
+) -> None:
+    monkeypatch.setattr(project_menu, "platform", platform_name, raising=False)
+    home = Path("/Synthetic/home")
+    monkeypatch.setattr(Path, "home", lambda: home)
+    path = str(home / "Beam & Time" / "Result.ezqens")
+    outside = str(home.with_name("home-other") / "Other.ezqens")
+    case.settings.setValue("project/recent", [path, outside])
     window = case.window
     window._refresh_recent_projects()
-    menu = window.open_recent_menu
-    actions = [action for action in menu.actions() if not action.isSeparator()]
-    assert [action.text() for action in actions] == [
-        *(path.replace("&", "&&") for path in paths),
-        "Clear Menu",
+    actions = [
+        action
+        for action in window.open_recent_menu.actions()
+        if not action.isSeparator()
     ]
-    assert all(type(action) is QAction for action in actions)
-    assert not menu.toolTipsVisible()
+    display = path if platform_name == "win32" else "~/Beam & Time/Result.ezqens"
+    assert actions[0].text() == display.replace("&", "&&")
+    assert actions[1].text() == outside
+    assert actions[0].toolTip() == path
+    assert window.open_recent_menu.toolTipsVisible()
+    recent = window.empty_recent_list
+    assert recent.item(0).text() == display
+    assert recent.item(0).toolTip() == path
+    with patch.object(window, "open_project") as open_project:
+        actions[0].trigger()
+        open_project.assert_called_once_with(Path(path), recent=True)
 
 
-@pytest.mark.parametrize("window_width", [780, 1280])
-def test_empty_recent_standard_rows_fit_and_elide_at_the_cap(
-    case: Case, window_width: int
+@pytest.mark.parametrize(
+    ("appearance", "width", "filename_color"),
+    [(Appearance.LIGHT, 780, "#5f5e5a"), (Appearance.DARK, 1280, "#b4b4ae")],
+)
+def test_inline_recent_caps_width_preserves_name_and_paints_two_tones(
+    case: Case, appearance: Appearance, width: int, filename_color: str
 ) -> None:
     case.window.hide()
-    short = "/Synthetic/Run & Reference.ezqens"
-    long = "/Synthetic/" + "Long sample directory/" * 12 + "Final spectrum.ezqens"
-    case.settings.setValue("project/recent", [short])
+    name = "Final spectrum.ezqens"
+    long_path = "/Synthetic/" + "Long sample directory/" * 12 + name
+    short_path = "/Synthetic/Sample.ezqens"
+    case.settings.setValue("project/recent", [long_path, short_path])
     window = MainWindow(export_settings=case.settings)
-    window.resize(window_width, 560)
+    window._appearance_controller.set_appearance(appearance)
+    window.resize(width, 560)
     window.move(0, 0)
     window.show()
     try:
         QApplication.processEvents()
         entry = window.empty_recent_button
-        menu = window.empty_recent_menu
-        cap = min(560, int(0.7 * window.central_workspace.width()))
+        recent = window.empty_recent_list
         QTest.mouseClick(entry, Qt.MouseButton.LeftButton)
-        assert menu.isVisible()
-        assert menu.width() == menu.sizeHint().width() < cap
-        assert type(menu.actions()[0]) is QAction
-        assert menu.actions()[0].text() == short.replace("&", "&&")
-        menu.close()
+        QApplication.processEvents()
+        assert recent.isVisible()
+        frame = recent.parentWidget()
+        assert frame is not None
+        assert frame.width() == min(560, int(0.7 * window.central_workspace.width()))
+        assert recent.width() < frame.width()
+        window.resize(980 if width == 780 else 780, 560)
+        QApplication.processEvents()
+        assert frame.width() == min(560, int(0.7 * window.central_workspace.width()))
+        border = frame.grab().toImage()
+        assert (
+            border.pixelColor(border.width() // 2, 0).name()
+            == tokens_for(window._appearance_controller.current_scheme).border_subtle
+        )
+        long_row = recent.item(0)
+        assert long_row.toolTip() == long_path
+        rect = recent.visualItemRect(long_row)
+        folder, filename = project_menu.recent_row_parts(
+            long_row.text(), recent.fontMetrics(), rect.width() - 12
+        )
+        assert "…" in folder and filename == name
+        assert (
+            recent.fontMetrics().horizontalAdvance(folder + filename)
+            <= rect.width() - 12
+        )
+        image = recent.viewport().grab(rect).toImage()
+        pixels = {
+            image.pixelColor(x, y).name()
+            for x in range(image.width())
+            for y in range(image.height())
+        }
+        assert {
+            filename_color,
+            tokens_for(window._appearance_controller.current_scheme).text_muted,
+        } <= pixels
+        assert recent.item(2).text() == "Clear Menu"
 
-        case.settings.setValue("project/recent", [long, short])
-        window._refresh_recent_projects()
         QTest.mouseClick(entry, Qt.MouseButton.LeftButton)
-        assert menu.isVisible()
-        assert menu.width() == cap
-        long_action, short_action, _, clear_action = menu.actions()
-        assert type(long_action) is type(short_action) is QAction
-        assert short_action.text() == short.replace("&", "&&")
-        assert long_action.text().startswith("/Synthetic/")
-        assert long_action.text().endswith("Final spectrum.ezqens")
-        assert "…" in long_action.text()
-        assert menu.toolTipsVisible()
-        assert long_action.toolTip() == long and short_action.toolTip() == short
-        assert clear_action.text() == "Clear Menu"
-        assert menu.sizeHint().width() <= cap
-        with patch.object(window, "open_project") as open_project:
-            QTest.mouseClick(
-                menu,
-                Qt.MouseButton.LeftButton,
-                pos=menu.actionGeometry(long_action).center(),
-            )
-            assert not menu.isVisible()
-            open_project.assert_called_once_with(Path(long), recent=True)
+        assert not recent.isVisible()
+        QTest.mouseClick(entry, Qt.MouseButton.LeftButton)
+        QTest.mouseClick(
+            recent.viewport(),
+            Qt.MouseButton.LeftButton,
+            pos=recent.visualItemRect(recent.item(2)).center(),
+        )
+        assert not entry.isEnabled() and not recent.isVisible()
+        assert window._recent_projects() == []
     finally:
         window.close()
 
@@ -550,9 +682,9 @@ def test_recent_entry_clears_the_keyboard_ring_on_mouse_click(case: Case) -> Non
         assert entry.hasFocus()
         assert entry.grab().toImage() != idle
         QTest.mouseClick(entry, Qt.MouseButton.LeftButton)
-        menu = window.empty_recent_menu
-        assert menu.isVisible()
-        menu.close()
+        assert window.empty_recent_list.isVisible()
+        QTest.mouseClick(entry, Qt.MouseButton.LeftButton)
+        assert not window.empty_recent_list.isVisible()
         QApplication.processEvents()
         entry.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False)
         assert entry.grab().toImage() == idle

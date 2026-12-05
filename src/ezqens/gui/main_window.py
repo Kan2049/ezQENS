@@ -19,7 +19,6 @@ from PySide6.QtCore import (
     QByteArray,
     QEvent,
     QObject,
-    QPoint,
     QRect,
     QSettings,
     QSignalBlocker,
@@ -50,7 +49,6 @@ from PySide6.QtWidgets import (
     QLayout,
     QLineEdit,
     QMainWindow,
-    QMenu,
     QScrollArea,
     QSizePolicy,
     QSplitter,
@@ -122,8 +120,10 @@ from ezqens.gui.icons import (
 from ezqens.gui.manual_fit import (
     ManualFitEditor,
     ManualFitLifecycle,
+    TieSlots,
     add_inspector_disclosure,
     add_inspector_section,
+    allocate_tie_slots,
 )
 from ezqens.gui.manual_fit_all_q import (
     FitAllQTransferDialog,
@@ -131,7 +131,13 @@ from ezqens.gui.manual_fit_all_q import (
     TransferDefaultsStore,
 )
 from ezqens.gui.masking import MaskTaskDraft
-from ezqens.gui.project_menu import WelcomeEntry, WelcomePane, fit_recent_popup
+from ezqens.gui.project_menu import (
+    WELCOME_LEVEL_GAP,
+    WelcomeEntry,
+    WelcomePane,
+    WelcomeRecentList,
+    recent_display_path,
+)
 from ezqens.gui.q_dependence import ParameterViewer
 from ezqens.gui.q_rebin import QRebinDialog, QRebinPreview
 from ezqens.gui.result_presentation import lorentzian_slots, model_display_label
@@ -182,6 +188,7 @@ from ezqens.workflow import (
     WorkflowError,
     WorkflowProject,
     active_manual_draft,
+    active_transferable_constraints,
     add_project_dataset,
     adopt_selected_auto_fit_branch,
     adopt_single_q_auto_fit_candidate,
@@ -332,7 +339,7 @@ class ManualFitSession:
         self.group_index = group_index
         self.result_workspace = FittingWorkspaceState()
         self.execution_by_group: dict[int, ManualFitExecutionState] = {}
-        self.tie_slots: dict[str, int] = {}
+        self.tie_slots: TieSlots = {}
         self.context_for: Callable[[int], ManualFitContext | None] = lambda _index: None
         self.draft_available = True
         self.editor_expanded = True
@@ -364,19 +371,26 @@ class ManualFitSession:
         self.result_workspace = update_working_draft(self.result_workspace, draft)
         self._template = draft
 
-    def refresh_tie_slots(self) -> dict[str, int]:
-        ids: dict[str, None] = {}
+    def refresh_tie_slots(self) -> TieSlots:
+        ids: dict[str | None, None] = {}
+        had_legacy_slot = None in self.tie_slots
         for setup in self.draft.setups:
             model = setup.model
             if model is not None:
                 ids.update(dict.fromkeys(tie.group_id for tie in model.parameter_ties))
                 ids.update(dict.fromkeys(tie.group_id for tie in model.center_groups))
+                if (
+                    had_legacy_slot
+                    and None not in ids
+                    and model.energy_shift is not None
+                    and any(
+                        tie.identity.group_id is None
+                        for tie in active_transferable_constraints(model).ties
+                    )
+                ):
+                    ids[None] = None
         slots = {key: value for key, value in self.tie_slots.items() if key in ids}
-        used = set(slots.values())
-        available = (number for number in range(1, len(ids) + 1) if number not in used)
-        for key in ids:
-            if key not in slots:
-                slots[key] = next(available)
+        allocate_tie_slots(slots, ids)
         self.tie_slots = slots
         return slots
 
@@ -1331,10 +1345,8 @@ class MainWindow(QMainWindow):
         recent_menu = file_menu.addMenu("Open Recent")
         assert recent_menu is not None
         self.open_recent_menu = recent_menu
-        self.empty_recent_menu = QMenu(self)
         recent_menu.setEnabled(False)
-        self.empty_recent_menu.setToolTipsVisible(True)
-        self.empty_recent_menu.setEnabled(False)
+        recent_menu.setToolTipsVisible(True)
         with suppress(Exception):
             self._refresh_recent_projects()
         file_menu.addSeparator()
@@ -1493,7 +1505,7 @@ class MainWindow(QMainWindow):
         wordmark.setObjectName("welcomeWordmark")
         wordmark.setAccessibleName("ezQENS v1.0")
         welcome.addWidget(wordmark, alignment=Qt.AlignmentFlag.AlignHCenter)
-        welcome.addSpacing(24)
+        welcome.addSpacing(WELCOME_LEVEL_GAP)
         entries = QWidget()
         entry_layout = QVBoxLayout(entries)
         entry_layout.setContentsMargins(0, 0, 0, 0)
@@ -1507,11 +1519,17 @@ class MainWindow(QMainWindow):
         self.empty_recent_button = WelcomeEntry(
             "Open Recent", IconName.CLOCK, self._appearance_controller, submenu=True
         )
-        self.empty_recent_button.clicked.connect(self._show_empty_recent_menu)
         for button in (open_button, self.empty_recent_button):
-            entry_layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+            entry_layout.addWidget(button)
         welcome.addWidget(entries, alignment=Qt.AlignmentFlag.AlignHCenter)
-        self._welcome_pane = WelcomePane(self.empty_welcome)
+        self.empty_recent_list = WelcomeRecentList(self._appearance_controller)
+        self.empty_recent_list.open_requested.connect(
+            lambda path: self.open_project(Path(path), recent=True)
+        )
+        self.empty_recent_list.clear_requested.connect(self._clear_recent_projects)
+        self._welcome_pane = WelcomePane(
+            self.empty_welcome, self.empty_recent_button, self.empty_recent_list
+        )
         self._empty_workspace_stack.addWidget(self._welcome_pane)
         self.empty_dataset_message = QLabel(
             "Import data or select a dataset in the Workspace"
@@ -1523,6 +1541,8 @@ class MainWindow(QMainWindow):
 
     def _sync_empty_workspace(self) -> None:
         has_project = bool(self.workspace.projects)
+        if has_project:
+            self.empty_recent_button.setChecked(False)
         self.empty_workspace.setVisible(self.scientific_canvas_container.isHidden())
         self._empty_workspace_stack.setCurrentWidget(
             self.empty_dataset_message if has_project else self._welcome_pane
@@ -1994,40 +2014,21 @@ class MainWindow(QMainWindow):
 
     def _refresh_recent_projects(self) -> None:
         paths = self._recent_projects()
-        self.empty_recent_button.setEnabled(bool(paths))
-        for menu in (self.open_recent_menu, self.empty_recent_menu):
-            menu.clear()
-            menu.setEnabled(bool(paths))
-            for path in paths:
-                action = menu.addAction(path.replace("&", "&&"))
-                if menu is self.empty_recent_menu:
-                    action.setData(path)
-                    action.setToolTip(path)
-                action.triggered.connect(
-                    lambda _checked=False, path=path: self.open_project(
-                        Path(path), recent=True
-                    )
+        self._welcome_pane.set_recent_paths(paths)
+        menu = self.open_recent_menu
+        menu.clear()
+        menu.setEnabled(bool(paths))
+        for path in paths:
+            action = menu.addAction(recent_display_path(path).replace("&", "&&"))
+            action.setToolTip(path)
+            action.triggered.connect(
+                lambda _checked=False, path=path: self.open_project(
+                    Path(path), recent=True
                 )
-            if paths:
-                menu.addSeparator()
-                menu.addAction("Clear Menu", self._clear_recent_projects)
-
-    def _show_empty_recent_menu(self) -> None:
-        button = self.empty_recent_button
-        menu = self.empty_recent_menu
-        bounds = QRect(self.mapToGlobal(QPoint()), self.size())
-        available = bounds.intersected(button.screen().availableGeometry())
-        if not available.isEmpty():
-            bounds = available
-        width_cap = min(560, int(0.7 * self.central_workspace.width()), bounds.width())
-        size = fit_recent_popup(menu, width_cap)
-        below = button.mapToGlobal(QPoint(button.width() // 2, button.height() + 6))
-        left = max(
-            bounds.left(),
-            min(below.x() - size.width() // 2, bounds.right() + 1 - size.width()),
-        )
-        top = max(bounds.top(), min(below.y(), bounds.bottom() + 1 - size.height()))
-        menu.popup(QPoint(left, top))
+            )
+        if paths:
+            menu.addSeparator()
+            menu.addAction("Clear Menu", self._clear_recent_projects)
 
     def _clear_recent_projects(self) -> None:
         with suppress(Exception):
@@ -6621,6 +6622,9 @@ class MainWindow(QMainWindow):
             self.inspector_button,
         ):
             button.setFixedHeight(tokens.control_height)
+        self.auto_fit_button.setMinimumWidth(
+            self.apply_resolution_button.sizeHint().width()
+        )
         self.inspector_button.setIconSize(
             QSize(tokens.control_icon_size, tokens.control_icon_size),
         )

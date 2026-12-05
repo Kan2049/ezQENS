@@ -238,7 +238,7 @@ def test_manual_and_autofit_use_shared_measured_and_fit_style(
     fit = preview["Total fit"]
     assert fit.get_color() == SCIENTIFIC_TOTAL_FIT_COLOR
     assert all(
-        line.get_linewidth() == canvas_style.SCIENTIFIC_COMPONENT_LINEWIDTH
+        line.get_linewidth() == canvas_style.plot_points(spectrum, 1.8)
         for line in preview.values()
         if line.get_linestyle() == "--"
     )
@@ -256,11 +256,11 @@ def test_manual_and_autofit_use_shared_measured_and_fit_style(
     ]
     assert len(model) > 1
     assert all(
-        line.get_linewidth() == canvas_style.SCIENTIFIC_COMPONENT_LINEWIDTH
+        line.get_linewidth() == canvas_style.plot_points(view.spectrum_axes, 1.8)
         for line in model
         if line.get_linestyle() == "--"
     )
-    assert fit.get_linewidth() == canvas_style.SCIENTIFIC_FIT_LINEWIDTH
+    assert fit.get_linewidth() == canvas_style.plot_points(spectrum, 2.0)
 
 
 def test_energy_tooltip_is_only_set_at_the_label(case: Case) -> None:

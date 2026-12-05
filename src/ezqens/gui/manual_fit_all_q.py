@@ -41,7 +41,12 @@ from ezqens.fitting import (
     ParameterReference,
 )
 from ezqens.gui.display_format import format_number, format_unit
-from ezqens.gui.manual_fit import manual_tie_color, manual_tie_label
+from ezqens.gui.manual_fit import (
+    TieSlots,
+    allocate_tie_slots,
+    manual_tie_color,
+    manual_tie_label,
+)
 from ezqens.workflow import (
     ActiveTransferableConstraints,
     ManualFitDraft,
@@ -153,7 +158,7 @@ class FitAllQTransferDialog(QDialog):
         ]
         | None = None,
         q_values: tuple[float, ...] = (),
-        tie_slots: dict[str, int] | None = None,
+        tie_slots: TieSlots | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("fitToAllQDialog")
@@ -167,7 +172,15 @@ class FitAllQTransferDialog(QDialog):
         self.defaults = defaults or TransferDefaultsStore()
         self._preview_conflicts = preview_conflicts
         self._q_values = q_values
-        self._tie_slots = tie_slots
+        self._tie_slots = tie_slots if tie_slots is not None else {}
+        allocate_tie_slots(
+            self._tie_slots,
+            (
+                *(tie.group_id for tie in model.parameter_ties),
+                *(group.group_id for group in model.center_groups),
+                *(tie.identity.group_id for tie in self.active.ties),
+            ),
+        )
         self._keep_existing: frozenset[TransferItemKey] = frozenset()
         self.rows: dict[ParameterReference, TransferRowWidgets] = {}
         self.tie_checkboxes: dict[TieIdentity, tuple[QCheckBox, ...]] = {}
@@ -254,17 +267,13 @@ class FitAllQTransferDialog(QDialog):
             if tie_constraint is not None:
                 group_id = tie_constraint.identity.group_id
                 tie_checkbox = QCheckBox(
-                    "Chain 1"
-                    if group_id is None
-                    else manual_tie_label(self.model, group_id, self._tie_slots)
+                    manual_tie_label(self.model, group_id, self._tie_slots)
                 )
                 slot = semantic_tie_slot(self.model, tie_constraint.members)
                 tie_checkbox.setChecked(self.defaults.selected("tie", slot))
                 tie_checkbox.setProperty(
                     "tieColor",
-                    "accent"
-                    if group_id is None
-                    else manual_tie_color(self.model, group_id, self._tie_slots),
+                    manual_tie_color(self.model, group_id, self._tie_slots),
                 )
                 pending_tie_checks.setdefault(tie_constraint.identity, []).append(
                     tie_checkbox

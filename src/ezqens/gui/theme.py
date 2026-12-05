@@ -104,6 +104,7 @@ class DesignTokens:
     workspace_selection: str
     workspace_hover: str
     welcome_wordmark: str
+    recent_filename: str
     surface_input: str
     text_primary: str
     text_secondary: str
@@ -146,6 +147,7 @@ LIGHT_TOKENS = DesignTokens(
     workspace_selection="#d8d8d8",
     workspace_hover="#e3e3df",
     welcome_wordmark="#d6d6d1",
+    recent_filename="#5f5e5a",
     surface_input="#ffffff",
     text_primary="#292928",
     text_secondary="#676764",
@@ -177,6 +179,7 @@ DARK_TOKENS = DesignTokens(
     workspace_selection="#484848",
     workspace_hover="#373735",
     welcome_wordmark="#3f3f3c",
+    recent_filename="#b4b4ae",
     surface_input="#20201e",
     text_primary="#ecece8",
     text_secondary="#b4b4ae",
@@ -530,6 +533,16 @@ QToolButton[controlKind="split"]::menu-arrow {{
     border: 0;
     min-height: 0;
     padding: 0;
+}}
+#welcomeRecentList {{
+    background: transparent;
+    border: 0;
+    padding: 0;
+    font-size: {TYPOGRAPHY.control_size}px;
+}}
+#welcomeRecentFrame {{
+    border: 1px solid {tokens.border_subtle};
+    border-radius: {layout.control_radius}px;
 }}
 #groupSpinBox {{
     background: {tokens.surface_input};

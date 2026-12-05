@@ -54,6 +54,50 @@ _OFFSET = ParameterReference(BACKGROUND_COMPONENT, ParameterFamily.OFFSET)
 _SLOPE = ParameterReference(BACKGROUND_COMPONENT, ParameterFamily.SLOPE)
 
 
+def test_legacy_shared_center_uses_a_distinct_stable_chain_slot(
+    window: MainWindow,
+) -> None:
+    first = ManualLorentzianState(ManualParameterIntent(1), ManualParameterIntent(0.1))
+    second = ManualLorentzianState(ManualParameterIntent(1), ManualParameterIntent(0.2))
+    model = ManualModelState(
+        energy_shift=ManualParameterIntent(0),
+        lorentzians=(first, second),
+        parameter_ties=(
+            ManualParameterTieState(
+                "area-chain",
+                tuple(
+                    ParameterReference(item.identity, ParameterFamily.AREA)
+                    for item in (first, second)
+                ),
+                first.area,
+            ),
+        ),
+    )
+    session = window._active_manual_session
+    assert session is not None
+    session.draft = session.draft.with_model(0, model)
+    assert session.refresh_tie_slots() == {"area-chain": 1}
+    for _ in range(2):
+        dialog = FitAllQTransferDialog(
+            model,
+            metadata=_transfer_metadata(model),
+            defaults=window._transfer_defaults,
+            tie_slots=session.refresh_tie_slots(),
+        )
+        try:
+            labels = {
+                identity.group_id: rows[0].text()
+                for identity, rows in dialog.tie_checkboxes.items()
+            }
+            assert labels == {"area-chain": "Chain 1", None: "Chain 2"}
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+    assert session.refresh_tie_slots() == {"area-chain": 1, None: 2}
+    session.draft = session.draft.with_model(0, None)
+    assert session.refresh_tie_slots() == {}
+
+
 @pytest.fixture
 def window(
     application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
