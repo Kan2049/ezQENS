@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -38,6 +39,25 @@ Q_CENTER = "Q Center"
 Q_EDGES = "Q-bin Edge"
 REGULAR_GRID = "Regular grid"
 EXPLICIT_VALUES = "Explicit values"
+
+
+@dataclass(frozen=True)
+class QAssignmentDraft:
+    """Unapplied editor state, including incomplete and invalid input."""
+
+    representation: str
+    mode: str
+    regular_text: tuple[str, str, str]
+    explicit_text: str
+    values: np.ndarray | None
+    edges: np.ndarray | None
+    centers: tuple[float | None, ...]
+    edited_representation: str | None
+    text_edited_representation: str | None
+    exact_regular_values: dict[str, float]
+    pending_singleton_field: str | None
+    diagnostics: tuple[ImportDiagnostic, ...]
+    status: str
 
 
 def parse_q_values(text: str) -> np.ndarray:
@@ -80,6 +100,7 @@ class QAssignmentEditor(QFrame):
         self._draft_dirty = False
         self._diagnostics: tuple[ImportDiagnostic, ...] = ()
         self._available_methods: tuple[tuple[str, QBins], ...] = ()
+        self.close_handler: Callable[[], None] = self.discard
         self._q_center_slots: list[float | None] = []
         self._apply_handler: (
             Callable[[QBins, tuple[ImportDiagnostic, ...]], bool] | None
@@ -181,7 +202,7 @@ class QAssignmentEditor(QFrame):
         self.close_button.setObjectName("closeQEditorButton")
         self.close_button.setText("Close")
         self.close_button.setToolTip("Close Q assignment")
-        self.close_button.clicked.connect(self.discard)
+        self.close_button.clicked.connect(lambda: self.close_handler())
 
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
@@ -240,7 +261,9 @@ class QAssignmentEditor(QFrame):
         self._layout.setSpacing(DEFAULT_LAYOUT_TOKENS.section_spacing)
         self.hide()
 
-    def open_for_dataset(self, dataset: ReducedDataset) -> None:
+    def open_for_dataset(
+        self, dataset: ReducedDataset, draft: QAssignmentDraft | None = None
+    ) -> None:
         """Show an existing assignment without rewriting its representation."""
 
         self.dataset = dataset
@@ -270,6 +293,9 @@ class QAssignmentEditor(QFrame):
         self._set_input_mode(mode, capture_current=False)
         self._show_representation(Q_CENTER)
         self.groups_edit.setText(str(len(dataset.spectra)))
+        self.status_label.clear()
+        if draft is not None:
+            self._restore_draft(draft)
         self.show()
         self.q_center_draft_changed.emit()
         self.draft_state_changed.emit()
@@ -279,6 +305,51 @@ class QAssignmentEditor(QFrame):
         """Return whether a visible draft differs from committed Q identity."""
 
         return self._draft_dirty and not self.isHidden()
+
+    def capture_draft(self) -> QAssignmentDraft | None:
+        if not self.has_unapplied_changes:
+            return None
+        return QAssignmentDraft(
+            self.representation_combo.currentText(),
+            self.input_mode_combo.currentText(),
+            (self.start_edit.text(), self.step_edit.text(), self.end_edit.text()),
+            self.values_edit.toPlainText(),
+            self._q_values,
+            self._edges,
+            tuple(self._q_center_slots),
+            self._edited_representation,
+            self._text_edited_representation,
+            self._regular_exact_values.copy(),
+            self._pending_singleton_field,
+            self._diagnostics,
+            self.status_label.text(),
+        )
+
+    def _restore_draft(self, draft: QAssignmentDraft) -> None:
+        self._q_values = draft.values
+        self._edges = draft.edges
+        self._q_center_slots = list(draft.centers)
+        with QSignalBlocker(self.representation_combo):
+            self.representation_combo.setCurrentText(draft.representation)
+        self._visible_representation = draft.representation
+        self._set_input_mode(draft.mode, capture_current=False)
+        for field, value in zip(
+            (self.start_edit, self.step_edit, self.end_edit),
+            draft.regular_text,
+            strict=True,
+        ):
+            with QSignalBlocker(field):
+                field.setText(value)
+        with QSignalBlocker(self.values_edit):
+            self.values_edit.setPlainText(draft.explicit_text)
+        self._edited_representation = draft.edited_representation
+        self._text_edited_representation = draft.text_edited_representation
+        self._regular_exact_values = draft.exact_regular_values.copy()
+        self._pending_singleton_field = draft.pending_singleton_field
+        self._diagnostics = draft.diagnostics
+        self._draft_dirty = True
+        self.status_label.setText(draft.status)
+        self._refresh_preview()
 
     def discard(self) -> None:
         """Hide the draft and restore committed Q presentation without applying."""

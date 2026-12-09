@@ -33,6 +33,7 @@ from PySide6.QtGui import (
     QKeyEvent,
     QKeySequence,
     QMouseEvent,
+    QShortcut,
 )
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -68,7 +69,7 @@ from ezqens.gui.display_format import (
     format_unit,
 )
 from ezqens.gui.icons import IconName, icon_tool_button, load_icon
-from ezqens.gui.q_editor import QAssignmentEditor
+from ezqens.gui.q_editor import QAssignmentDraft, QAssignmentEditor
 from ezqens.gui.result_presentation import fit_lorentzian_slots, series_color
 from ezqens.gui.scientific_canvas import (
     SCIENTIFIC_BACKGROUND,
@@ -190,6 +191,7 @@ class _BoundaryValueLabel(Annotation):
 class ReducedDatasetView(QWidget):
     """Compact group navigation around a real Matplotlib scientific view."""
 
+    group_changing = Signal()
     group_changed = Signal(int)
     q_assignment_requested = Signal()
     units_requested = Signal()
@@ -502,6 +504,15 @@ class ReducedDatasetView(QWidget):
         self.canvas.installEventFilter(self)
         self.installEventFilter(self)
         self.q_editor.q_center_draft_changed.connect(self._draw_q_center_draft)
+        self._cancel_component_shortcut = QShortcut(
+            QKeySequence(Qt.Key.Key_Escape), self
+        )
+        self._cancel_component_shortcut.setEnabled(False)
+        self._cancel_component_shortcut.activated.connect(
+            self.cancel_manual_component_interaction
+        )
+        for canvas in (self.canvas, self.overview_canvas):
+            canvas.gesture.active_changed.connect(self._sync_component_escape)
         for control in (
             self.previous_button,
             self.group_spinbox,
@@ -522,6 +533,7 @@ class ReducedDatasetView(QWidget):
         group_index: int = 0,
         y_scale: str = "linear",
         heatmap_scale: str = "linear",
+        q_draft: QAssignmentDraft | None = None,
     ) -> None:
         """Open real imported data at a validated Group without changing arrays."""
 
@@ -557,6 +569,9 @@ class ReducedDatasetView(QWidget):
         self.group_spinbox.setRange(1, len(dataset.spectra))
         self.group_spinbox.setValue(group_index + 1)
         del blocker
+        if not self.q_editor.isHidden():
+            with QSignalBlocker(self.q_editor):
+                self.q_editor.open_for_dataset(dataset, q_draft)
         self._update_metadata_status()
         self._draw(preserve_view=False)
 
@@ -656,10 +671,10 @@ class ReducedDatasetView(QWidget):
         self.mask_operation = operation
         self._set_mask_operation_feedback(operation, inverted=False)
 
-    def open_q_editor(self) -> None:
+    def open_q_editor(self, draft: QAssignmentDraft | None = None) -> None:
         """Reveal the one inline Q editor directly below the overview."""
 
-        self.q_editor.open_for_dataset(self._require_dataset())
+        self.q_editor.open_for_dataset(self._require_dataset(), draft)
 
     def clear_dataset(self) -> None:
         """Clear the scientific view when its Workspace object is removed."""
@@ -703,6 +718,7 @@ class ReducedDatasetView(QWidget):
         self._spectrum_x_limits = None
         self._spectrum_y_limits = None
         self.q_editor.hide()
+        self.q_editor.dataset = None
         self.overview_canvas.figure.clear()
         self.canvas.figure.clear()
         self.overview_canvas.draw_idle()  # type: ignore[no-untyped-call]
@@ -765,6 +781,15 @@ class ReducedDatasetView(QWidget):
         self.group_spinbox.setRange(1, len(dataset.spectra))
         self.group_spinbox.setValue(self.current_group_index + 1)
         del blocker
+        if self.q_editor.dataset is current_dataset:
+            if not self.q_editor.isHidden() and (
+                len(dataset.spectra) != len(current_dataset.spectra)
+                or not self.q_editor.has_unapplied_changes
+            ):
+                with QSignalBlocker(self.q_editor):
+                    self.q_editor.open_for_dataset(dataset)
+            else:
+                self.q_editor.dataset = dataset
         self._update_metadata_status()
         self._draw()
 
@@ -841,6 +866,7 @@ class ReducedDatasetView(QWidget):
         self.cancel_manual_component_interaction()
         self._reset_manual_interaction_feedback()
         self._manual_component_kind = kind
+        self._sync_component_escape()
         self._cancel_spectrum_zoom()
         self._cancel_mask_gesture()
         self.canvas.setCursor(Qt.CursorShape.CrossCursor)
@@ -893,6 +919,7 @@ class ReducedDatasetView(QWidget):
         return "Add Background · Press and drag the baseline · Esc to cancel"
 
     def _reset_manual_interaction_feedback(self) -> None:
+        self._sync_component_escape()
         self._manual_pending_evaluation = None
         self._manual_interaction_start = None
         self._manual_pending_hints = None
@@ -910,6 +937,13 @@ class ReducedDatasetView(QWidget):
             effect = widget.graphicsEffect()
             if effect is not None:
                 effect.setEnabled(False)
+
+    def _sync_component_escape(self) -> None:
+        self._cancel_component_shortcut.setEnabled(
+            self._manual_component_kind is not None
+            and not self.canvas.gesture.active
+            and not self.overview_canvas.gesture.active
+        )
 
     def set_overview_theme(
         self,
@@ -997,10 +1031,12 @@ class ReducedDatasetView(QWidget):
         dataset = self._require_dataset()
         if not 0 <= group_index < len(dataset.spectra):
             raise ValueError("group index is outside the dataset")
+        self.group_changing.emit()
         if group_index != self.current_group_index and not from_scrub:
             self._end_navigation_drag()
         self.canvas.gesture.finish()
-        self.cancel_manual_component_interaction()
+        if not from_scrub or self._navigation_press_group is None:
+            self.cancel_manual_component_interaction()
         if self.spectrum_axes is not None:
             self._spectrum_x_limits = self.spectrum_axes.get_xlim()
             if self.y_range_locked:
@@ -1701,22 +1737,40 @@ class ReducedDatasetView(QWidget):
             editor.resize(width, editor.sizeHint().height())
             editor.move(max(0, min(x, self.canvas.width() - width)), max(0, y))
             group = self.current_group_index
-            original = editor.text()
+            opened_dataset = self.dataset
 
             def submit(
                 field: QLineEdit = editor,
                 group_index: int = group,
                 boundary_side: str = side,
-                initial: str = original,
             ) -> None:
                 if field is not self._boundary_value_editor:
                     return
                 text = field.text()
-                self._close_boundary_value_editor()
-                if text != initial:
-                    self.mask_boundary_value_requested.emit(
-                        group_index, boundary_side, text
-                    )
+                # The synchronous redraw normally retires the floating editor.
+                self._boundary_value_editor = None
+                try:
+                    position = self._boundary_handle_positions[boundary_side]
+                    if text != f"{position:.{self._boundary_edit_places}f}":
+                        self.mask_boundary_value_requested.emit(
+                            group_index, boundary_side, text
+                        )
+                finally:
+                    if (
+                        self.dataset is opened_dataset
+                        and self.current_group_index == group_index
+                        and self.mask_inspection_mode
+                        and self._mask_tool == "boundary"
+                        and boundary_side in self._boundary_handle_positions
+                    ):
+                        self._boundary_value_editor = field
+                        position = self._boundary_handle_positions[boundary_side]
+                        field.setText(f"{position:.{self._boundary_edit_places}f}")
+                        field.setFocus()
+                        field.selectAll()
+                    else:
+                        field.hide()
+                        field.deleteLater()
 
             editor.installEventFilter(self)
             editor.returnPressed.connect(submit)
@@ -2457,6 +2511,7 @@ class ReducedDatasetView(QWidget):
     def _q_center_draft_is_editable(self) -> bool:
         return (
             not self.q_editor.isHidden()
+            and self.q_editor.dataset is self.dataset
             and self.q_editor.representation_combo.currentText() == "Q Center"
         )
 
@@ -2475,7 +2530,7 @@ class ReducedDatasetView(QWidget):
         self,
         dataset: ReducedDataset,
     ) -> tuple[float | None, ...] | None:
-        if self._q_center_draft_is_editable():
+        if dataset is self.dataset and self._q_center_draft_is_editable():
             return self.q_editor.q_center_slots()
         if dataset.q_bins is None:
             return None
@@ -2533,6 +2588,8 @@ class ReducedDatasetView(QWidget):
 
         start, self._navigation_press_group = self._navigation_press_group, None
         self.overview_canvas.gesture.finish()
+        if start is not None and start != self.current_group_index:
+            self.cancel_manual_component_interaction()
         if (
             start is not None
             and start != self.current_group_index
@@ -2834,7 +2891,7 @@ class ReducedDatasetView(QWidget):
     def _on_spectrum_key_press(self, event: KeyEvent) -> None:
         if self.canvas.gesture.active:
             if event.key == "escape":
-                self.canvas.gesture.finish()
+                self.canvas.gesture.escape()
             return
         if event.key == "escape":
             if self._manual_component_kind is not None:
@@ -2942,14 +2999,10 @@ class ReducedDatasetView(QWidget):
             return
         end, end_display = clamped_axes_data_point(axes, display_point)
         self._cancel_spectrum_zoom()
-        if (
-            end_display is None
-            or max(
-                abs(end_display[0] - start_display[0]),
-                abs(end_display[1] - start_display[1]),
-            )
-            < SPECTRUM_ZOOM_DRAG_THRESHOLD_PX
-        ):
+        if end_display is None or max(
+            abs(end_display[0] - start_display[0]),
+            abs(end_display[1] - start_display[1]),
+        ) < self.canvas.display_pixels(SPECTRUM_ZOOM_DRAG_THRESHOLD_PX):
             self.canvas.draw_idle()  # type: ignore[no-untyped-call]
             return
         x_limits = (min(start[0], end[0]), max(start[0], end[0]))
@@ -3036,13 +3089,23 @@ class ReducedDatasetView(QWidget):
             or event.xdata is None
             or event.ydata is None
             or not self.canvas.gesture.arm(
-                axes, self.cancel_manual_component_interaction, policy="self-redrawing"
+                axes,
+                self.cancel_manual_component_interaction,
+                policy="self-redrawing",
+                escape_cleanup=self._reset_manual_component_drag,
             )
         ):
             return
         start = (float(event.xdata), float(event.ydata))
         self._manual_interaction_start = start
         self._request_manual_component_preview(start)
+
+    def _reset_manual_component_drag(self) -> None:
+        """Return to the first point of the same Add tool."""
+        self._manual_interaction_start = None
+        self._manual_painted_hints = None
+        self._manual_painted_since_press = False
+        self.set_manual_pending_preview(None)
 
     def _handle_manual_component_motion(self, event: MouseEvent) -> None:
         """Update only from geometry that has actually been drawn."""

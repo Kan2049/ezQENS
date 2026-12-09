@@ -2486,14 +2486,10 @@ class AutoFitCandidateDialog(QDialog):
             return
         end, end_display = clamped_axes_data_point(zoom_axes, display_point)
         self.preview_canvas.gesture.finish()
-        if (
-            end_display is None
-            or max(
-                abs(end_display[0] - start_display[0]),
-                abs(end_display[1] - start_display[1]),
-            )
-            < _ZOOM_DRAG_THRESHOLD_PX
-        ):
+        if end_display is None or max(
+            abs(end_display[0] - start_display[0]),
+            abs(end_display[1] - start_display[1]),
+        ) < self.preview_canvas.display_pixels(_ZOOM_DRAG_THRESHOLD_PX):
             self.preview_canvas.draw_idle()  # type: ignore[no-untyped-call]
             return
         x_limits = (min(start[0], end[0]), max(start[0], end[0]))

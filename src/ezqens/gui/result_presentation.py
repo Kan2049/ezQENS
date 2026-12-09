@@ -10,7 +10,16 @@ from ezqens.fitting import (
     StandardModelCandidate,
 )
 from ezqens.gui.scientific_canvas import SCIENTIFIC_LORENTZIAN_COLORS
-from ezqens.workflow import ManualModelState, QResult, UnifiedResult
+from ezqens.workflow import ManualModelState, QResult, SavedFitResult, UnifiedResult
+
+
+def saved_result_has_changes(entry: SavedFitResult) -> bool:
+    """Compare the working Result and parameters with their saved baseline."""
+    working = entry.modified_copy
+    return working is not None and (
+        working.snapshot is not entry.snapshot
+        or working.draft_states != entry.draft_states
+    )
 
 
 def model_display_label(

@@ -5809,6 +5809,9 @@ def test_fit_all_q_draft_discard_restores_committed_display_and_anchor(
     q_editor.set_q_center_slot(0, "0.45")
     assert q_editor.has_unapplied_changes
     assert not window.manual_fit_editor.fit_all_q_button.isEnabled()
+    monkeypatch.setattr(
+        main_window_module, "choose_dialog", lambda *_a, **_kw: "discard"
+    )
     q_editor.close_button.click()
     application.processEvents()
     assert q_editor.isHidden()
@@ -5913,6 +5916,7 @@ def test_main_window_close_waits_for_active_fit_all_q_worker(
         "show_message_dialog",
         lambda _parent, _title, detail: messages.append(detail),
     )
+    monkeypatch.setattr(main_window_module, "choose_dialog", lambda *_a, **_kw: "stop")
     window.show()
     window._start_fit_all_q(
         session,

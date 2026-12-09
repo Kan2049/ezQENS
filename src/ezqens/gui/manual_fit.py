@@ -755,6 +755,9 @@ class ManualFitEditor(QFrame):
                 item.reference: item for item in (result_metadata or metadata)
             }
             self._current_readiness = readiness
+            for controls in self._controls.values():
+                for field in (controls.current, controls.lower, controls.upper):
+                    field.blockSignals(True)
             self._controls = {}
             self._component_buttons = {}
             self._clear_sections()
@@ -850,6 +853,7 @@ class ManualFitEditor(QFrame):
         modified: bool,
         fit_all_q_enabled: bool,
         running: bool,
+        run_fit_blocked: bool = False,
     ) -> None:
         """Render application lifecycle state without deriving Result semantics."""
 
@@ -870,7 +874,15 @@ class ManualFitEditor(QFrame):
         self.fit_all_q_button.setVisible(not running)
         self.cancel_fit_all_q_button.setVisible(running)
         self.run_button.setEnabled(
-            self.run_button.isEnabled() and not running and not self._context_locked
+            self._current_readiness is not None
+            and self._current_readiness.runnable
+            and self.run_button.text() != "Fitting…"
+            and not running
+            and not self._context_locked
+            and not run_fit_blocked
+        )
+        self.run_button.setToolTip(
+            "Save or discard Mask edits before running a fit" if run_fit_blocked else ""
         )
         self._sync_run_primary()
 
@@ -1591,16 +1603,14 @@ class ManualFitEditor(QFrame):
                 lambda value=reference: self.parameter_focused.emit(value),
             )
         fixed.clicked.connect(
-            lambda _checked=False, value=reference: self._emit_parameter_edit(value),
-        )
-        bounds_enabled.clicked.connect(
-            lambda checked, button=bounds_enabled: self._set_bounds_button_state(
-                button,
-                checked,
+            lambda checked, value=reference: self._commit_parameter_toggle(
+                value, "fixed", checked
             ),
         )
         bounds_enabled.clicked.connect(
-            lambda _checked=False, value=reference: self._emit_parameter_edit(value),
+            lambda checked, value=reference: self._commit_parameter_toggle(
+                value, "bounds_enabled", checked
+            ),
         )
         return cell
 
@@ -1620,17 +1630,40 @@ class ManualFitEditor(QFrame):
     ) -> None:
         """Commit exactly one real user text edit, never focus navigation alone."""
 
-        if not source.user_edited:
+        controls = self._controls.get(reference)
+        if (
+            controls is None
+            or source not in (controls.current, controls.lower, controls.upper)
+            or not source.user_edited
+        ):
             return
-        try:
-            self._emit_parameter_edit(reference)
-        finally:
+        if not source.hasAcceptableInput():
             source.finish_user_edit()
+            return
+        self._emit_parameter_edit(reference, committing=source)
 
-    @staticmethod
-    def _set_bounds_button_state(button: QToolButton, enabled: bool) -> None:
-        button.setText("✓" if enabled else "×")
-        button.setToolTip("User bounds enabled" if enabled else "User bounds disabled")
+    def commit_pending_parameter_edit(self) -> None:
+        """Finish a parameter edit before an action changes or reads its Group."""
+        for reference, controls in self._controls.items():
+            for field in (controls.current, controls.lower, controls.upper):
+                if field.user_edited:
+                    self._commit_parameter_text_edit(reference, field)
+                    return
+
+    def _commit_parameter_toggle(
+        self, reference: ParameterReference, name: str, checked: bool
+    ) -> None:
+        controls = self._controls.get(reference)
+        if controls is None:
+            return
+        # Qt has already toggled the button. Commit text against the old state.
+        getattr(controls, name).setChecked(not checked)
+        self.commit_pending_parameter_edit()
+        controls = self._controls.get(reference)
+        if controls is None:
+            return
+        getattr(controls, name).setChecked(checked)
+        self._emit_parameter_edit(reference)
 
     def _reference(
         self,
@@ -1692,8 +1725,15 @@ class ManualFitEditor(QFrame):
             matching.extend(group.group_id for group in model.center_groups)
         return matching
 
-    def _emit_parameter_edit(self, reference: ParameterReference) -> None:
-        controls = self._controls[reference]
+    def _emit_parameter_edit(
+        self,
+        reference: ParameterReference,
+        *,
+        committing: CompactNumberEdit | None = None,
+    ) -> None:
+        controls = self._controls.get(reference)
+        if controls is None:
+            return
         try:
             current_value = _numeric_value(controls.current, required=True)
             if current_value is None:
@@ -1707,6 +1747,10 @@ class ManualFitEditor(QFrame):
             )
         except ValueError:
             return
+        finally:
+            if committing is not None:
+                # The signal can rebuild the editor synchronously.
+                committing.finish_user_edit()
         self.parameter_edit_requested.emit(reference, edit)
 
     def _has_component(self, identity: ComponentIdentity) -> bool:

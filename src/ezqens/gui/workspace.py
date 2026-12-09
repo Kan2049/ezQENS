@@ -75,6 +75,7 @@ from ezqens.gui.masking import (
     mask_task_available,
     rebind_auto_mask_state,
 )
+from ezqens.gui.result_presentation import saved_result_has_changes
 from ezqens.gui.theme import DEFAULT_LAYOUT_TOKENS, LIGHT_TOKENS
 from ezqens.workflow import AutoMaskState, ResultSnapshot, SavedFitResult
 
@@ -696,6 +697,7 @@ class WorkspaceSidebar(QWidget):
         self.setMinimumWidth(180)
         self.setMaximumWidth(420)
         self._can_close_project: Callable[[ProjectState], bool] = lambda _project: True
+        self.result_mutation_blocked: Callable[[], bool] = lambda: False
         self._projects: list[ProjectState] = []
         self._project_items: list[QTreeWidgetItem] = []
         self._data_items: list[QTreeWidgetItem] = []
@@ -1539,6 +1541,7 @@ class WorkspaceSidebar(QWidget):
                 self._add_export_actions(menu, project, (dataset,), entries)
                 menu.addSeparator()
                 delete = menu.addAction(f"Delete {len(entries)} Results")
+                delete.setEnabled(not self.result_mutation_blocked())
                 delete.triggered.connect(
                     lambda: self.saved_results_delete_requested.emit(
                         project, dataset, entries
@@ -1553,8 +1556,9 @@ class WorkspaceSidebar(QWidget):
             best.triggered.connect(
                 lambda: self.saved_result_best_requested.emit(project, dataset, entry)
             )
-            if entry.modified_copy is not None:
+            if saved_result_has_changes(entry):
                 revert = menu.addAction("Revert to Saved")
+                revert.setEnabled(not self.result_mutation_blocked())
                 revert.triggered.connect(
                     lambda: self.saved_result_revert_requested.emit(
                         project, dataset, entry
@@ -1564,6 +1568,7 @@ class WorkspaceSidebar(QWidget):
             self._add_export_actions(menu, project, (dataset,), (entry,))
             menu.addSeparator()
             action = menu.addAction("Delete Result")
+            action.setEnabled(not self.result_mutation_blocked())
             action.triggered.connect(
                 lambda: self.saved_result_delete_requested.emit(project, dataset, entry)
             )
@@ -2073,7 +2078,7 @@ class WorkspaceSidebar(QWidget):
 
 
 def saved_result_label(entry: SavedFitResult) -> str:
-    return entry.name + (" *" if entry.modified_copy is not None else "")
+    return entry.name + (" *" if saved_result_has_changes(entry) else "")
 
 
 def result_coverage(snapshot: ResultSnapshot) -> tuple[int, int]:

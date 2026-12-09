@@ -624,6 +624,7 @@ class MaskTaskDraft:
 
         selection = self.selection
         replacement = selection
+        coordinates = list(self.boundary_coordinates)
         for group_index, padding in enumerate(self._padding.spectra):
             manual = selection.manual_exclusion_mask(group_index)
             reincluded = selection.manual_auto_reinclusion_mask(group_index)
@@ -636,7 +637,17 @@ class MaskTaskDraft:
                 group_index,
                 reincluded | eligible,
             )
-        return self._push(replacement)
+            energy = selection.dataset.spectra[group_index].energy
+            retained = energy[
+                replacement.retained_mask(group_index) & np.isfinite(energy)
+            ]
+            if retained.size:
+                coordinates[group_index] = BoundaryCoordinates(
+                    float(retained.min()), float(retained.max())
+                )
+        return replacement is not selection and self._push(
+            replacement, boundary_coordinates=tuple(coordinates)
+        )
 
     def reset_all(self) -> bool:
         """Restore every Group to its existing AutoMask proposal without recomputing."""

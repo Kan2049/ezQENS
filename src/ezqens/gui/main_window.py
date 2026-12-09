@@ -139,8 +139,13 @@ from ezqens.gui.project_menu import (
     recent_display_path,
 )
 from ezqens.gui.q_dependence import ParameterViewer
+from ezqens.gui.q_editor import QAssignmentDraft
 from ezqens.gui.q_rebin import QRebinDialog, QRebinPreview
-from ezqens.gui.result_presentation import lorentzian_slots, model_display_label
+from ezqens.gui.result_presentation import (
+    lorentzian_slots,
+    model_display_label,
+    saved_result_has_changes,
+)
 from ezqens.gui.theme import (
     DEFAULT_LAYOUT_TOKENS,
     Appearance,
@@ -491,6 +496,46 @@ class _ProjectContents:
 
     def key(self) -> tuple[object, ...]:
         # Keeping the saved contents alive prevents reuse of these identities.
+        fittings = []
+        for dataset_id, _draft, workspace, retired in self.fittings:
+            untitled = workspace.untitled
+            untitled_content = (
+                (id(untitled.snapshot), untitled.draft_states)
+                if untitled is not None
+                and (untitled.has_result or untitled.has_draft_edits)
+                else None
+            )
+            if (
+                retired
+                or workspace.saved_results
+                or untitled_content is not None
+                or workspace.saved_methods
+                or workspace.working_method is not None
+            ):
+                fittings.append(
+                    (
+                        dataset_id,
+                        retired,
+                        tuple(
+                            (
+                                entry.name,
+                                entry.best,
+                                id(entry.snapshot),
+                                entry.draft_states,
+                                (
+                                    id(entry.working_copy.snapshot),
+                                    entry.working_copy.draft_states,
+                                )
+                                if saved_result_has_changes(entry)
+                                else None,
+                            )
+                            for entry in workspace.saved_results
+                        ),
+                        untitled_content,
+                        id(workspace.working_method),
+                        tuple(id(method) for method in workspace.saved_methods),
+                    )
+                )
         return (
             self.name,
             id(self.workflow),
@@ -505,10 +550,7 @@ class _ProjectContents:
                 for row in self.datasets
             ),
             tuple((row.name, id(row.q_bins)) for row in self.q_methods),
-            tuple(
-                (dataset_id, id(draft), id(workspace), retired)
-                for dataset_id, draft, workspace, retired in self.fittings
-            ),
+            tuple(fittings),
             tuple(
                 (dataset_id, id(dataset))
                 for dataset_id, dataset in self.preserved_sources
@@ -908,6 +950,7 @@ class MainWindow(QMainWindow):
         self._workflow_projects: dict[ProjectState, WorkflowProject] = {}
         self._project_paths: dict[ProjectState, Path] = {}
         self._saved_projects: dict[ProjectState, _ProjectContents] = {}
+        self._q_drafts: dict[tuple[ProjectState, str], QAssignmentDraft] = {}
         self._auto_fit_owners: dict[AutoFitCandidateDialog, ProjectState] = {}
         self._preserved_q_sources: dict[tuple[ProjectState, str], ReducedDataset] = {}
         self.q_rebin_dialog: QRebinDialog | None = None
@@ -936,6 +979,7 @@ class MainWindow(QMainWindow):
         )
         self.workspace.set_dataset_replacement_guard(self._approve_dataset_replacement)
         self.workspace.set_project_close_resolver(self._can_close_project)
+        self.workspace.result_mutation_blocked = self._fit_all_q_mutation_blocked
         self.workspace.set_fitting_started_resolver(self._dataset_fitting_started)
         self.workspace.set_saved_results_resolver(self._workspace_saved_results)
         self.workspace.set_active_result_resolver(self._workspace_active_result)
@@ -962,6 +1006,9 @@ class MainWindow(QMainWindow):
 
         self._create_menus()
         self.workspace.project_created.connect(self._on_project_created)
+        self.workspace.project_selected.connect(
+            self.manual_fit_editor.commit_pending_parameter_edit
+        )
         self.workspace.project_selected.connect(self._sync_project_actions)
         self.workspace.q_methods_changed.connect(self._refresh_project_modified)
         self.workspace.project_renamed.connect(self._on_project_renamed)
@@ -1018,6 +1065,9 @@ class MainWindow(QMainWindow):
             self._cancel_manual_component_interaction,
         )
         self.dataset_view.group_changed.connect(self._on_manual_group_changed)
+        self.dataset_view.group_changing.connect(
+            self.manual_fit_editor.commit_pending_parameter_edit
+        )
         self.manual_fit_editor.series_swap_requested.connect(self._swap_result_series)
         self.dataset_view.mask_rectangle_requested.connect(self._exclude_rectangle)
         self.dataset_view.mask_lasso_requested.connect(self._exclude_lasso)
@@ -1041,7 +1091,8 @@ class MainWindow(QMainWindow):
         self.dataset_view.mask_operation_feedback_changed.connect(
             self._set_mask_operation_feedback,
         )
-        self.dataset_view.q_editor.set_apply_handler(self._apply_q_bins)
+        self.dataset_view.q_editor.set_apply_handler(self._apply_q_editor_draft)
+        self.dataset_view.q_editor.close_handler = self._close_q_editor
         self.dataset_view.q_editor.save_q_method_requested.connect(self._save_q_method)
         self.dataset_view.q_editor.q_file_imported.connect(
             self._save_imported_q_method,
@@ -1067,6 +1118,28 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt virtual.
         """Cancel active work and close only after its QThread has stopped."""
 
+        self.manual_fit_editor.commit_pending_parameter_edit()
+        thread = self._fit_all_q_thread
+        if (
+            thread is not None
+            and thread.isRunning()
+            and not self._fit_all_q_close_pending
+        ):
+            if (
+                choose_dialog(
+                    self,
+                    "Fit to All Q",
+                    "Stop Fit to All Q and quit?",
+                    (
+                        DialogChoice("Stop and Quit", "stop", destructive=True),
+                        DialogChoice("Cancel", "cancel", default=True),
+                    ),
+                    cancel_value="cancel",
+                )
+                != "stop"
+            ):
+                event.ignore()
+                return
         thread = self._fit_all_q_thread
         if thread is not None and thread.isRunning():
             self._fit_all_q_close_pending = True
@@ -2058,6 +2131,7 @@ class MainWindow(QMainWindow):
     def open_project(self, path: Path, *, recent: bool = False) -> ProjectState | None:
         """Read a complete Project before publishing it to the Workspace."""
 
+        self.manual_fit_editor.commit_pending_parameter_edit()
         try:
             path = path.absolute()
             existing = self._project_at_path(path)
@@ -2134,6 +2208,7 @@ class MainWindow(QMainWindow):
     ) -> bool:
         """Save the selected Project's committed state at its document path."""
 
+        self.manual_fit_editor.commit_pending_parameter_edit()
         project = project if project is not None else self.workspace.current_project
         if project is None or project not in self.workspace.projects:
             return False
@@ -2509,6 +2584,7 @@ class MainWindow(QMainWindow):
     ) -> bool:
         """Open an imported Workspace dataset, or preserve an exact open match."""
 
+        self.manual_fit_editor.commit_pending_parameter_edit()
         if self._fit_all_q_mutation_blocked() and (
             project is not self._open_project or dataset is not self._open_dataset
         ):
@@ -2522,6 +2598,13 @@ class MainWindow(QMainWindow):
             return False
         self._store_open_sample_view_state()
         self._deactivate_manual_fit()
+        editor = self.dataset_view.q_editor
+        if self._open_project is not None and self._open_dataset is not None:
+            current_owner = (self._open_project, self._open_dataset.workflow_dataset_id)
+            if editor.dataset is self._open_dataset.dataset:
+                draft = editor.capture_draft()
+                if draft is not None:
+                    self._q_drafts[current_owner] = draft
         owner = (project, dataset.workflow_dataset_id)
         view_session = (
             self._sample_view_sessions.setdefault(owner, SampleViewSession())
@@ -2538,7 +2621,12 @@ class MainWindow(QMainWindow):
             heatmap_scale=(
                 "linear" if view_session is None else view_session.heatmap_scale
             ),
+            q_draft=None if editor.isHidden() else self._q_drafts.pop(owner, None),
         )
+        if not editor.isHidden():
+            editor.set_available_methods(
+                tuple((method.name, method.q_bins) for method in project.q_methods)
+            )
         self.dataset_view.set_selection(
             None if dataset.auto_mask is None else dataset.auto_mask.selection,
             preserve_view=False,
@@ -2776,7 +2864,8 @@ class MainWindow(QMainWindow):
     ) -> None:
         """Evaluate and explicitly adopt one candidate for the current Group."""
 
-        if self._fit_all_q_mutation_blocked():
+        self.manual_fit_editor.commit_pending_parameter_edit()
+        if self._fit_all_q_mutation_blocked() or self._has_unsaved_mask_edits():
             return None
         target_project, target_dataset = self._editing_target(project, dataset)
         if target_project is None or target_dataset is None:
@@ -3085,6 +3174,7 @@ class MainWindow(QMainWindow):
     def close_manual_fit(self, *, discard_session: bool = False) -> None:
         """Hide the local editor without losing its Sample working state."""
 
+        self.manual_fit_editor.commit_pending_parameter_edit()
         self._deactivate_manual_fit(discard_session=discard_session)
 
     def apply_resolution_for_sample(
@@ -3097,6 +3187,7 @@ class MainWindow(QMainWindow):
     ) -> bool:
         """Associate one selected Resolution through the transactional workflow seam."""
 
+        self.manual_fit_editor.commit_pending_parameter_edit()
         if self._fit_all_q_mutation_blocked():
             return False
 
@@ -3285,8 +3376,10 @@ class MainWindow(QMainWindow):
     def _run_manual_fit(self) -> None:
         """Run and atomically adopt one group through the public workflow seam."""
 
+        self.manual_fit_editor.commit_pending_parameter_edit()
         if (
             self._fit_all_q_mutation_blocked()
+            or (self._mask_draft is not None and self._mask_draft.is_dirty)
             or self._manual_fit_lifecycle is ManualFitLifecycle.FITTING
             or self._manual_draft is None
             or self._open_project is None
@@ -3354,7 +3447,7 @@ class MainWindow(QMainWindow):
         """Keep worker inputs aligned with the scientific state visible in the GUI."""
 
         return (
-            (self._mask_draft is not None and self._mask_draft.is_dirty)
+            self._has_unsaved_mask_edits()
             or self._mask_boundary_preview_active
             or self.dataset_view.q_editor.has_unapplied_changes
         )
@@ -3363,6 +3456,9 @@ class MainWindow(QMainWindow):
         """Return whether one captured Manual/scientific context owns execution."""
 
         return self._active_fit_all_q_generation is not None
+
+    def _has_unsaved_mask_edits(self) -> bool:
+        return self._mask_draft is not None and self._mask_draft.is_dirty
 
     def _set_fit_all_q_context_locked(self, locked: bool) -> None:
         """Disable the existing mutation entrances while a run owns its context."""
@@ -3425,6 +3521,7 @@ class MainWindow(QMainWindow):
     def _show_fit_all_q(self) -> None:
         """Review the workflow's overwrite preview before starting the worker."""
 
+        self.manual_fit_editor.commit_pending_parameter_edit()
         session = self._active_manual_session
         if (
             session is None
@@ -3744,6 +3841,7 @@ class MainWindow(QMainWindow):
             execution.diagnostics = ()
 
     def _save_manual_result(self) -> None:
+        self.manual_fit_editor.commit_pending_parameter_edit()
         session = self._active_manual_session
         if session is None or session.result_workspace.current_result is None:
             return
@@ -3754,6 +3852,7 @@ class MainWindow(QMainWindow):
         self._refresh_manual_fit()
 
     def _save_manual_result_as(self) -> None:
+        self.manual_fit_editor.commit_pending_parameter_edit()
         session = self._active_manual_session
         if session is None or session.result_workspace.current_result is None:
             return
@@ -4115,12 +4214,14 @@ class MainWindow(QMainWindow):
         session = self._saved_result_session(project, dataset, entry)
         if session is None:
             return
-        if session.result_workspace.active_item is entry:
+        active = session.result_workspace.active_item is entry
+        if active and session is self._active_manual_session:
             self._discard_pending_manual_interaction()
         session.result_workspace, _draft = revert_saved_result(
             session.result_workspace, session.draft, entry
         )
-        session.execution_by_group.clear()
+        if active:
+            session.execution_by_group.clear()
         self.workspace.refresh_dataset_analysis(project)
         if self._active_manual_session is session:
             self._refresh_manual_fit()
@@ -4219,6 +4320,7 @@ class MainWindow(QMainWindow):
             self._refresh_manual_fit()
 
     def _begin_manual_component_interaction(self, kind: ManualComponentKind) -> None:
+        self.manual_fit_editor.commit_pending_parameter_edit()
         if self._fit_all_q_mutation_blocked() or self._manual_draft is None:
             return
         group_index = self.dataset_view.current_group_index
@@ -4399,6 +4501,7 @@ class MainWindow(QMainWindow):
         self._refresh_manual_fit()
 
     def _handle_manual_chain(self, reference: ParameterReference) -> None:
+        self.manual_fit_editor.commit_pending_parameter_edit()
         if self._fit_all_q_mutation_blocked():
             return
         self._discard_pending_manual_interaction()
@@ -4456,6 +4559,7 @@ class MainWindow(QMainWindow):
         self._refresh_manual_fit()
 
     def _begin_new_manual_tie_group(self, reference: ParameterReference) -> None:
+        self.manual_fit_editor.commit_pending_parameter_edit()
         if self._fit_all_q_mutation_blocked():
             return
         self._discard_pending_manual_interaction()
@@ -4476,6 +4580,7 @@ class MainWindow(QMainWindow):
         self._refresh_manual_fit()
 
     def _join_manual_tie(self, reference: ParameterReference, group_id: str) -> None:
+        self.manual_fit_editor.commit_pending_parameter_edit()
         if self._fit_all_q_mutation_blocked():
             return
         self._discard_pending_manual_interaction()
@@ -4521,6 +4626,7 @@ class MainWindow(QMainWindow):
     ) -> bool:
         """Apply validated removals atomically and refresh the editor once."""
 
+        self.manual_fit_editor.commit_pending_parameter_edit()
         session = self._active_manual_session
         if session is None or self._fit_all_q_mutation_blocked():
             return False
@@ -4540,6 +4646,7 @@ class MainWindow(QMainWindow):
     def clear_manual_model(self, *, confirmed: bool = False) -> bool:
         """Clear the models in the explicitly chosen Q scope."""
 
+        self.manual_fit_editor.commit_pending_parameter_edit()
         draft = self._manual_draft
         if self._fit_all_q_mutation_blocked() or draft is None:
             return False
@@ -4596,7 +4703,6 @@ class MainWindow(QMainWindow):
     def _on_manual_group_changed(self, _group_index: int) -> None:
         """Project one Group's retained draft and execution state without mutation."""
 
-        self.dataset_view.cancel_manual_component_interaction()
         if self._active_manual_session is not None:
             self._active_manual_session.group_index = (
                 self.dataset_view.current_group_index
@@ -4770,11 +4876,10 @@ class MainWindow(QMainWindow):
         self.manual_fit_editor.set_result_actions(
             has_current_result=workspace.current_result is not None,
             associated=associated is not None,
-            modified=(
-                associated is not None and associated.snapshot is not workspace.current
-            ),
+            modified=(associated is not None and saved_result_has_changes(associated)),
             fit_all_q_enabled=self._fit_all_q_available(session),
             running=self._active_fit_all_q_generation is not None,
+            run_fit_blocked=self._mask_draft is not None and self._mask_draft.is_dirty,
         )
 
     def _result_fit_statuses(
@@ -4909,6 +5014,7 @@ class MainWindow(QMainWindow):
     def _swap_result_series(
         self, first: ComponentIdentity, second: ComponentIdentity
     ) -> None:
+        self.manual_fit_editor.commit_pending_parameter_edit()
         session = self._active_manual_session
         if session is None or self._fit_all_q_mutation_blocked():
             return
@@ -5057,22 +5163,32 @@ class MainWindow(QMainWindow):
             self.remove_project(project)
 
     def _resolve_quit(self) -> bool:
+        self.manual_fit_editor.commit_pending_parameter_edit()
         self._flush_project_run_events()
         if not self._resolve_mask_task_transition():
             return False
-        return all(
+        if not self._allow_discard_q_drafts():
+            return False
+        if not all(
             self._maybe_save_project(project) for project in self.workspace.projects
-        )
+        ):
+            return False
+        self._q_drafts.clear()
+        self.dataset_view.q_editor.discard()
+        return True
 
     def remove_project(self, project: ProjectState) -> bool:
         """Close a Project after resolving Mask edits and unsaved content."""
 
+        self.manual_fit_editor.commit_pending_parameter_edit()
         self._flush_project_run_events()
         if project not in self.workspace.projects or not self._can_close_project(
             project
         ):
             return False
         if self._open_project is project and not self._resolve_mask_task_transition():
+            return False
+        if not self._allow_discard_q_drafts(project):
             return False
         if not self._maybe_save_project(project):
             return False
@@ -5081,6 +5197,9 @@ class MainWindow(QMainWindow):
         self._workflow_projects.pop(project, None)
         self._saved_projects.pop(project, None)
         self._project_paths.pop(project, None)
+        for owner in tuple(self._q_drafts):
+            if owner[0] is project:
+                self._q_drafts.pop(owner)
         for owner in tuple(self._preserved_q_sources):
             if owner[0] is project:
                 self._preserved_q_sources.pop(owner)
@@ -5103,6 +5222,7 @@ class MainWindow(QMainWindow):
     ) -> bool:
         """Remove Dataset application state while preserving its source file."""
 
+        self.manual_fit_editor.commit_pending_parameter_edit()
         if self._fit_all_q_mutation_blocked():
             return False
         if not confirmed:
@@ -5145,6 +5265,7 @@ class MainWindow(QMainWindow):
         self._preserved_q_sources.pop(removed_owner, None)
         self._manual_sessions.pop(removed_owner, None)
         self._sample_view_sessions.pop(removed_owner, None)
+        self._q_drafts.pop(removed_owner, None)
         for session in affected_sessions:
             if session.owner != removed_owner:
                 self._invalidate_manual_session(session)
@@ -5223,9 +5344,44 @@ class MainWindow(QMainWindow):
             if not self.open_dataset(target_project, target_dataset):
                 return
         if self.dataset_view.q_editor.isHidden():
-            self.dataset_view.open_q_editor()
+            owner = (target_project, target_dataset.workflow_dataset_id)
+            self.dataset_view.open_q_editor(self._q_drafts.pop(owner, None))
         self.dataset_view.q_editor.set_available_methods(
             tuple((method.name, method.q_bins) for method in target_project.q_methods),
+        )
+
+    def _close_q_editor(self) -> None:
+        editor = self.dataset_view.q_editor
+        if editor.has_unapplied_changes:
+            decision = choose_dialog(
+                self,
+                "Unapplied Q Edits",
+                "Apply the Q edits for this dataset before closing the editor?",
+                (
+                    DialogChoice("Apply", "apply"),
+                    DialogChoice("Discard", "discard", destructive=True),
+                    DialogChoice("Cancel", "cancel", default=True),
+                ),
+                cancel_value="cancel",
+            )
+            if decision == "cancel" or (decision == "apply" and not editor.apply()):
+                return
+        editor.discard()
+
+    def _allow_discard_q_drafts(self, project: ProjectState | None = None) -> bool:
+        editor = self.dataset_view.q_editor
+        if not (
+            (project is None or self._open_project is project)
+            and editor.has_unapplied_changes
+            or any(project is None or owner is project for owner, _ in self._q_drafts)
+        ):
+            return True
+        return confirm_dialog(
+            self,
+            "Unapplied Q Edits",
+            "Discard unapplied Q edits and continue?",
+            accept_text="Discard unapplied Q edits and continue",
+            destructive=True,
         )
 
     def show_mask_editor(
@@ -5278,6 +5434,17 @@ class MainWindow(QMainWindow):
             return None
         return self.workspace.set_dataset_role(project, target, role)
 
+    def _apply_q_editor_draft(
+        self, q_bins: QBins, diagnostics: tuple[ImportDiagnostic, ...]
+    ) -> bool:
+        editor = self.dataset_view.q_editor
+        return (
+            self._open_dataset is not None
+            and editor.dataset is self._open_dataset.dataset
+            and not editor.isHidden()
+            and self._apply_q_bins(q_bins, diagnostics)
+        )
+
     def _apply_q_bins(
         self,
         q_bins: QBins,
@@ -5291,16 +5458,21 @@ class MainWindow(QMainWindow):
             or self._open_dataset is None
         ):
             return False
+        project, dataset = self._open_project, self._open_dataset
         target = self._resolve_scientific_dataset_replacement(
-            self._open_project,
-            self._open_dataset,
+            project,
+            dataset,
             mask_task_decision=mask_task_decision,
         )
-        if target is None:
+        if (
+            target is None
+            or self._open_project is not project
+            or target.workflow_dataset_id != dataset.workflow_dataset_id
+        ):
             return False
         return (
             self.workspace.assign_q_bins(
-                self._open_project,
+                project,
                 target,
                 q_bins,
                 diagnostics=diagnostics,
@@ -5452,6 +5624,7 @@ class MainWindow(QMainWindow):
     def enter_mask_task(self) -> None:
         """Enter the familiar viewer-based Mask task with a local draft."""
 
+        self.manual_fit_editor.commit_pending_parameter_edit()
         if self._fit_all_q_mutation_blocked():
             return
         self._discard_pending_manual_interaction()
@@ -5680,27 +5853,33 @@ class MainWindow(QMainWindow):
 
         context_locked = self._fit_all_q_mutation_blocked()
         available = False
-        auto_available = False
-        auto_tooltip = "Open a prepared Sample to use AutoFit"
         if self._open_project is not None and self._open_dataset is not None:
             available, _detail = self._manual_fit_capability(
                 self._open_project,
                 self._open_dataset,
             )
-            auto_available, auto_tooltip = self._auto_fit_capability(
-                self._open_project,
-                self._open_dataset,
-            )
         self.manual_fit_action.setEnabled(available and not context_locked)
-        self.auto_fit_action.setEnabled(auto_available and not context_locked)
         self.q_rebin_action.setEnabled(
             not context_locked
             and self._open_dataset is not None
             and self._open_dataset.dataset.role is SpectrumRole.SAMPLE
         )
-        self.auto_fit_button.setEnabled(auto_available and not context_locked)
-        self.auto_fit_button.setToolTip(auto_tooltip)
+        self._sync_auto_fit_entry()
         self._sync_export_actions()
+
+    def _sync_auto_fit_entry(self) -> None:
+        available = False
+        tooltip = "Open a prepared Sample to use AutoFit"
+        if self._has_unsaved_mask_edits():
+            tooltip = "Save or discard Mask edits before running AutoFit"
+        elif self._open_project is not None and self._open_dataset is not None:
+            available, tooltip = self._auto_fit_capability(
+                self._open_project, self._open_dataset
+            )
+        enabled = available and not self._fit_all_q_mutation_blocked()
+        for control in (self.auto_fit_action, self.auto_fit_button):
+            control.setEnabled(enabled)
+            control.setToolTip(tooltip)
 
     def _sync_header_controls(self) -> None:
         project, dataset = self._open_project, self._open_dataset
@@ -6047,6 +6226,7 @@ class MainWindow(QMainWindow):
         self._refresh_manual_result_actions()
 
     def _sync_mask_controls(self, _group_index: int | None = None) -> None:
+        self._sync_auto_fit_entry()
         draft = self._mask_draft
         can_undo = draft is not None and draft.can_undo
         can_redo = draft is not None and draft.can_redo

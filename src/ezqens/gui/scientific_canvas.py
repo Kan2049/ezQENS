@@ -17,7 +17,7 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.scale import SymmetricalLogTransform
-from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtGui import QKeySequence, QMouseEvent, QShortcut
 from PySide6.QtWidgets import QWidget
 
@@ -350,18 +350,21 @@ class _PaintedMapping:
 class CanvasGesture(QObject):
     """One left-button drag, under Qt's implicit grab, for one scientific canvas."""
 
+    active_changed = Signal()
+
     def __init__(self, canvas: ScientificCanvas) -> None:
         super().__init__(canvas)
         self.canvas = canvas
         self._painted: dict[Axes, _PaintedMapping] = {}
         self._press: tuple[Axes, _PaintedMapping] | None = None
         self._cleanup: Callable[[], None] | None = None
+        self._escape_cleanup: Callable[[], None] | None = None
         self._window: QWidget | None = None
         self._ignore_control_release = False
         self._escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), canvas)
         self._escape.setContext(Qt.ShortcutContext.WindowShortcut)
         self._escape.setEnabled(False)
-        self._escape.activated.connect(self.finish)
+        self._escape.activated.connect(self.escape)
         canvas.installEventFilter(self)
         # Register before any draw callback that adjusts layout for the next paint.
         canvas.mpl_connect("draw_event", self._record_paint)
@@ -419,6 +422,7 @@ class CanvasGesture(QObject):
         cleanup: Callable[[], None],
         *,
         policy: Literal["stable", "self-redrawing"] = "stable",
+        escape_cleanup: Callable[[], None] | None = None,
     ) -> bool:
         """Start only on painted geometry, after the caller checked the press."""
 
@@ -426,9 +430,11 @@ class CanvasGesture(QObject):
             return False
         self._press = (axes, self._painted[axes]) if policy == "stable" else None
         self._cleanup = cleanup
+        self._escape_cleanup = escape_cleanup
         self._window = self.canvas.window()
         self._window.installEventFilter(self)
         self._escape.setEnabled(True)
+        self.active_changed.emit()
         return True
 
     def _mapping_valid(self) -> bool:
@@ -459,10 +465,18 @@ class CanvasGesture(QObject):
             return False
         return self._mapping_valid()
 
+    def escape(self) -> None:
+        """Cancel the drag with its Escape-specific cleanup when supplied."""
+
+        if self._escape_cleanup is not None:
+            self._cleanup = self._escape_cleanup
+        self.finish()
+
     def finish(self) -> None:
         """Release transient ownership before restoring domain-specific feedback."""
 
         cleanup, self._cleanup = self._cleanup, None
+        self._escape_cleanup = None
         if cleanup is None:
             return
         self._press = None
@@ -471,7 +485,10 @@ class CanvasGesture(QObject):
             self._window.removeEventFilter(self)
             self._window = None
         self._escape.setEnabled(False)
-        cleanup()
+        try:
+            cleanup()
+        finally:
+            self.active_changed.emit()
 
     @contextmanager
     def cleanup_on_error(self) -> Iterator[None]:

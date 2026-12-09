@@ -547,6 +547,9 @@ def _type_boundary(
     editor = _boundary_editor(case, side)
     editor.setText(value)
     QTest.keyClick(editor, key)
+    if key != Qt.Key.Key_Escape:
+        assert case.window.dataset_view._boundary_value_editor is editor
+        QTest.keyClick(editor, Qt.Key.Key_Escape)
     assert case.window.dataset_view._boundary_value_editor is None
 
 

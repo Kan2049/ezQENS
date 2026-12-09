@@ -592,6 +592,7 @@ def test_quit_cancel_after_worker_shutdown_restores_interaction(
         state.window, "_resolve_quit", MethodType(_REAL_QUIT, state.window)
     )
     _respond(
+        ("Fit to All Q", "Stop and Quit"),
         (f"Do you want to save the changes to “{state.project.name}”?", "Cancel"),
         wait=True,
     )

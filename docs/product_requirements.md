@@ -514,16 +514,21 @@ selects its Project. Distinct paths may have the same display name. Opening a
 Project selects its row without opening a dataset.
 
 A Project row shows “Edited” when its document content differs from its last
-saved or opened state. The indicator has an “Unsaved changes” tooltip. The
-Project name retains its file-path or “Not saved” tooltip. The window's modified indicator reflects all open Projects.
+saved or opened state. Selecting or opening a dataset, a saved Result, or an
+unedited working copy does not mark the Project Edited. The indicator has an
+“Unsaved changes” tooltip. The Project name retains its file-path or “Not
+saved” tooltip. The window's modified indicator reflects all open Projects.
 A new empty Project starts clean. Save during a fit writes the committed
 document state after delivering any queued run events. A subsequent fit
 completion can modify the Project again.
 
 Close Project removes the Project from Workspace and leaves both its Project
 file and source files in place. It is unavailable while that Project owns a
-running fit. Close Project and Quit resolve an unapplied Mask task first. Then
-each modified Project prompts for Save, Don't Save, or Cancel. Quit prompts in
+running fit. During Fit to All Q, Quit first asks whether to stop the run and
+quit. Close Project and Quit then resolve an unapplied Mask task, followed by
+any unapplied Q edits in the affected Projects. The Q prompt offers Discard
+unapplied Q edits and continue or Cancel. Each modified Project then prompts
+for Save, Don't Save, or Cancel. Quit prompts in
 sidebar order. Cancel, including cancelling a Save As panel, leaves the app
 open. Earlier successful saves still apply. Clean Projects close without a
 prompt. A direct Save or Save As with unapplied Mask edits offers Save Mask
@@ -557,6 +562,8 @@ are mutually exclusive. Rectangle and Lasso start in Exclude and offer
 Restore. Apply to All Q copies the current energy boundary to every Q.
 The centred Mask toolbar also offers Run AutoMask, Disable AutoMask, Reset Q,
 Reset All, Undo, Redo, Save and Close. Closing Mask selects Box Zoom.
+Run Fit, Fit to All Q, and AutoFit are unavailable while the Mask task has
+unsaved edits.
 The toolbar widens its column gaps when space permits. It adds a fixed-width
 tool hint in two lines and then in one line as more space becomes available.
 Each hint form starts at the standard gaps, and the controls and hint are
@@ -589,6 +596,9 @@ The S(Q,E) Heatmap shows a color scale. Masked cells use a translucent gray
 fill and opaque diagonal hatching, with a lighter fill in Mask. The expanded
 header shows the warning count below the Group navigator. Assign Q… and Set
 Units… appear in the stage controls while that information is missing.
+The Q editor keeps one unapplied draft per dataset. Switching datasets
+restores the selected dataset's draft or its committed Q values. Closing the
+editor with unapplied changes offers Apply, Discard, or Cancel.
 
 Measured spectra use discrete markers and available error bars. Log hides
 nonpositive values at the measured energies. Linear and SymLog include signed
