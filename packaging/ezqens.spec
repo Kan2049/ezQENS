@@ -39,7 +39,7 @@ if sys.platform == "win32":
     version_fields += (0,) * (4 - len(version_fields))
     version_text = ".".join(map(str, version_fields))
     exe_options = {
-        "icon": str(icons / "ezqens.ico"),
+        "icon": str(gui_assets / "ezqens.ico"),
         "version": VSVersionInfo(
             ffi=FixedFileInfo(filevers=version_fields, prodvers=version_fields),
             kids=[
@@ -114,10 +114,7 @@ def keep_qt_file(destination):
 
 analysis = Analysis(
     [str(packaging_dir / "launcher.py")],
-    datas=[
-        (str(gui_assets), "ezqens/gui/assets"),
-        (str(icons / "ezqens.ico"), "ezqens/gui/assets"),
-    ],
+    datas=[(str(gui_assets), "ezqens/gui/assets")],
     excludes=[
         "tkinter",
         "_tkinter",

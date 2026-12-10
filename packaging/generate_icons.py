@@ -9,6 +9,7 @@ from PySide6.QtGui import QGuiApplication, QImage, QPainter
 from PySide6.QtSvg import QSvgRenderer
 
 ICONS = Path(__file__).with_name("icons")
+GUI_ASSETS = ICONS.parents[1] / "src" / "ezqens" / "gui" / "assets"
 WINDOWS_SIZES = (16, 24, 32, 48, 64, 128, 256)
 MACOS_SIZES = (16, 32, 64, 128, 256, 512, 1024)
 
@@ -34,7 +35,7 @@ def main() -> None:
         raise ValueError("Invalid ezQENS SVG master")
     images = {size: render(renderer, size) for size in set(WINDOWS_SIZES + MACOS_SIZES)}
     images[256].save(
-        ICONS / "ezqens.ico",
+        GUI_ASSETS / "ezqens.ico",
         sizes=[(size, size) for size in WINDOWS_SIZES],
         append_images=[images[size] for size in WINDOWS_SIZES if size != 256],
     )

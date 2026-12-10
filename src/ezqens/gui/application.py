@@ -7,6 +7,7 @@ import sys
 from collections import deque
 from collections.abc import Sequence
 from pathlib import Path
+from sys import platform
 from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, QSettings, QTimer
@@ -73,13 +74,6 @@ class _ProjectFileOpener(QObject):
             self._schedule()
 
 
-def _window_icon() -> QIcon:
-    icon = _ASSETS / "ezqens.ico"
-    if not icon.is_file():
-        icon = Path(__file__).resolve().parents[3] / "packaging/icons/ezqens.ico"
-    return QIcon(str(icon))
-
-
 def create_application(argv: Sequence[str] | None = None) -> QApplication:
     """Return the process QApplication, creating and styling it when needed."""
     existing = QCoreApplication.instance()
@@ -90,17 +84,14 @@ def create_application(argv: Sequence[str] | None = None) -> QApplication:
                 "QCoreApplication already owns this process."
             )
             raise RuntimeError(message)
-        configure_typography(existing)
-        application_appearance_controller(existing)
-        install_unexpected_error_reporter(existing)
-        existing.setWindowIcon(_window_icon())
-        return existing
-
-    QCoreApplication.setOrganizationName("ezQENS")
-    QCoreApplication.setApplicationName("ezQENS")
-    application = QApplication(list(argv) if argv is not None else sys.argv)
-    application.setApplicationDisplayName("ezQENS")
-    application.setWindowIcon(_window_icon())
+        application = existing
+    else:
+        QCoreApplication.setOrganizationName("ezQENS")
+        QCoreApplication.setApplicationName("ezQENS")
+        application = QApplication(list(argv) if argv is not None else sys.argv)
+        application.setApplicationDisplayName("ezQENS")
+    if platform != "darwin":
+        application.setWindowIcon(QIcon(str(_ASSETS / "ezqens.ico")))
     configure_typography(application)
     application_appearance_controller(application)
     install_unexpected_error_reporter(application)
@@ -137,7 +128,7 @@ def _smoke_check() -> int:
             try:
                 loaded = (
                     application.font().family() == "Inter"
-                    and not window.windowIcon().pixmap(32, 32).isNull()
+                    and _application_icon_available(window)
                     and all(
                         QSvgRenderer(
                             str(_ASSETS / "controls" / f"{name}.svg")
@@ -151,6 +142,13 @@ def _smoke_check() -> int:
                 window.close()
     except Exception:  # noqa: BLE001 - a windowed frozen app reports via exit status
         return 1
+
+
+def _application_icon_available(window: MainWindow) -> bool:
+    if platform == "darwin":
+        resources = Path(sys.executable).parent.parent / "Resources"
+        return (resources / "ezqens.icns").is_file()
+    return not window.windowIcon().pixmap(32, 32).isNull()
 
 
 def _icon_is_painted(name: IconName) -> bool:

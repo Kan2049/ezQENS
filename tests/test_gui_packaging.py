@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QSettings, QUrl
-from PySide6.QtGui import QDesktopServices, QFileOpenEvent
+from PySide6.QtGui import QDesktopServices, QFileOpenEvent, QIcon
 from PySide6.QtWidgets import QMenu
 
 import ezqens.gui.application as startup
@@ -114,15 +114,75 @@ def test_help_opens_the_public_user_guide(
     ]
 
 
-def test_window_has_the_ezqens_runtime_icon(window: MainWindow) -> None:
-    icon = window.windowIcon()
-    assert not icon.isNull()
-    assert {(size.width(), size.height()) for size in icon.availableSizes()} >= {
-        (16, 16),
-        (24, 24),
-        (32, 32),
-        (48, 48),
-        (64, 64),
-        (256, 256),
-    }
-    assert not icon.pixmap(32, 32).isNull()
+@pytest.mark.parametrize("platform", ["darwin", "win32", "linux"])
+def test_window_icon_follows_platform(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    app = create_application()
+    original = app.windowIcon()
+    monkeypatch.setattr(startup, "platform", platform, raising=False)
+    app.setWindowIcon(QIcon())
+    try:
+        create_application()
+        icon = window.windowIcon()
+        if platform == "darwin":
+            assert icon.isNull()
+        else:
+            asset = Path(startup.__file__).with_name("assets") / "ezqens.ico"
+            assert asset.is_file()
+            assert {
+                (size.width(), size.height()) for size in icon.availableSizes()
+            } >= {
+                (16, 16),
+                (24, 24),
+                (32, 32),
+                (48, 48),
+                (64, 64),
+                (256, 256),
+            }
+            assert not icon.pixmap(32, 32).isNull()
+    finally:
+        app.setWindowIcon(original)
+
+
+def test_macos_smoke_requires_bundle_icns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = create_application()
+    original = app.windowIcon()
+    app.setWindowIcon(QIcon())
+    monkeypatch.setattr(startup, "platform", "darwin", raising=False)
+    monkeypatch.setenv("EZQENS_PACKAGING_SMOKE", "1")
+    contents = tmp_path / "ezQENS.app" / "Contents"
+    monkeypatch.setattr(sys, "executable", str(contents / "MacOS" / "ezQENS"))
+    resources = contents / "Resources"
+    resources.mkdir(parents=True)
+    icon = resources / "ezqens.icns"
+    shutil.copyfile(
+        Path(__file__).parents[1] / "packaging" / "icons" / "ezqens.icns", icon
+    )
+    try:
+        assert startup.main() == 0
+        assert app.windowIcon().isNull()
+        icon.unlink()
+        assert startup.main() == 1
+    finally:
+        app.setWindowIcon(original)
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_windows_and_linux_smoke_require_runtime_ico(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    app = create_application()
+    original = app.windowIcon()
+    monkeypatch.setattr(startup, "platform", platform, raising=False)
+    monkeypatch.setenv("EZQENS_PACKAGING_SMOKE", "1")
+    try:
+        assert startup.main() == 0
+        assets = tmp_path / "assets"
+        shutil.copytree(startup._ASSETS / "controls", assets / "controls")
+        monkeypatch.setattr(startup, "_ASSETS", assets)
+        assert startup.main() == 1
+    finally:
+        app.setWindowIcon(original)

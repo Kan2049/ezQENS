@@ -36,9 +36,6 @@ pattern = '^__version__\s*:\s*Final\[str\]\s*=\s*"(?P<version>[^"]+)"'
 [tool.hatch.build.targets.wheel]
 packages = ["src/ezqens"]
 
-[tool.hatch.build.targets.wheel.force-include]
-"packaging/icons/ezqens.ico" = "ezqens/gui/assets/ezqens.ico"
-
 [tool.hatch.build.targets.sdist]
 exclude = [
     "/AGENTS.md",
