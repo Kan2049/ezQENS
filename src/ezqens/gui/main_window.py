@@ -26,12 +26,14 @@ from PySide6.QtCore import (
     Qt,
     QThread,
     QTimer,
+    QUrl,
     Slot,
 )
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
     QCloseEvent,
+    QDesktopServices,
     QKeySequence,
     QPainter,
     QPaintEvent,
@@ -963,7 +965,7 @@ class MainWindow(QMainWindow):
         ] = {}
         self._pending_manual_interaction: PendingManualInteraction | None = None
         self._manual_preview: ManualModelPreview | None = None
-        self._transfer_defaults = TransferDefaultsStore()
+        self._transfer_defaults = TransferDefaultsStore(self._export_settings)
         self._fit_all_q_events = RunEventQueue(self)
         self._fit_all_q_generation = 0
         self._active_fit_all_q_generation: int | None = None
@@ -1463,6 +1465,13 @@ class MainWindow(QMainWindow):
 
         help_menu = menu_bar.addMenu("&Help")
         assert help_menu is not None
+        guide_action = help_menu.addAction("ezQENS User Guide")
+        guide_action.setMenuRole(QAction.MenuRole.NoRole)
+        guide_action.triggered.connect(
+            lambda: QDesktopServices.openUrl(
+                QUrl("https://github.com/Kan2049/ezQENS/blob/main/docs/user_guide.md")
+            )
+        )
         help_menu.addAction(self.about_action)
         for menu in (
             file_menu,

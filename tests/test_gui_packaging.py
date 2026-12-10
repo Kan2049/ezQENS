@@ -1,0 +1,128 @@
+"""Desktop startup integration used by the frozen application."""
+
+from __future__ import annotations
+
+import shutil
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from PySide6.QtCore import QCoreApplication, QSettings, QUrl
+from PySide6.QtGui import QDesktopServices, QFileOpenEvent
+from PySide6.QtWidgets import QMenu
+
+import ezqens.gui.application as startup
+import ezqens.gui.main_window as gui
+from ezqens.gui import MainWindow, create_application
+
+_GOLDEN = Path(__file__).parent / "fixtures" / "project_v1.ezqens"
+
+
+@pytest.fixture
+def window(tmp_path: Path) -> Iterator[MainWindow]:
+    create_application(["test-packaged-startup"])
+    main_window = MainWindow(
+        export_settings=QSettings(
+            str(tmp_path / "settings.ini"), QSettings.Format.IniFormat
+        )
+    )
+    yield main_window
+    main_window.close()
+
+
+def test_launch_opens_relative_project_with_spaces_and_chinese(
+    window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = create_application()
+    folder = tmp_path / "项目 folder"
+    folder.mkdir()
+    project = folder / "散射 data.EZQENS"
+    shutil.copyfile(_GOLDEN, project)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["ezQENS", "--ignored", "ignored.txt", "项目 folder/散射 data.EZQENS"],
+    )
+    monkeypatch.setattr(startup, "MainWindow", lambda: window)
+
+    def briefly_run() -> int:
+        app.processEvents()
+        return 0
+
+    monkeypatch.setattr(app, "exec", briefly_run)
+    assert startup.main() == 0
+    assert len(window.workspace.projects) == 1
+    assert window.workspace.current_project is window.workspace.projects[0]
+    assert window._recent_projects() == [str(project.absolute())]
+
+
+def test_file_open_events_before_window_and_while_running(
+    window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = create_application()
+    first = tmp_path / "第一个 project.ezqens"
+    later = tmp_path / "第二个 project.ezqens"
+    invalid = tmp_path / "损坏 project.ezqens"
+    missing = tmp_path / "不存在 project.ezqens"
+    for path in (first, later):
+        shutil.copyfile(_GOLDEN, path)
+    invalid.write_text("invalid project", encoding="utf-8")
+    messages: list[str] = []
+    monkeypatch.setattr(
+        gui, "show_message_dialog", lambda _, title, _detail: messages.append(title)
+    )
+    monkeypatch.setattr(sys, "argv", ["ezQENS"])
+
+    def construct_window() -> MainWindow:
+        QCoreApplication.sendEvent(app, QFileOpenEvent(str(first)))
+        return window
+
+    def briefly_run() -> int:
+        app.processEvents()
+        assert len(window.workspace.projects) == 1
+        for path in (later, invalid, missing, tmp_path / "ignored.txt", first):
+            QCoreApplication.sendEvent(
+                app, QFileOpenEvent(QUrl.fromLocalFile(str(path)))
+            )
+        app.processEvents()
+        return 0
+
+    monkeypatch.setattr(startup, "MainWindow", construct_window)
+    monkeypatch.setattr(app, "exec", briefly_run)
+    assert startup.main() == 0
+    assert len(window.workspace.projects) == 2
+    assert window.workspace.current_project is window.workspace.projects[0]
+    assert messages == ["Open Project Failed", "Open Project Failed"]
+    assert window._recent_projects() == [str(first.absolute()), str(later.absolute())]
+
+
+def test_help_opens_the_public_user_guide(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    visited: list[QUrl] = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", visited.append)
+    help_menu = window.menuBar().actions()[-1].menu()
+    assert isinstance(help_menu, QMenu)
+    guide, about = help_menu.actions()
+    assert guide.text() == "ezQENS User Guide"
+    assert about is window.about_action
+    guide.trigger()
+    assert visited == [
+        QUrl("https://github.com/Kan2049/ezQENS/blob/main/docs/user_guide.md")
+    ]
+
+
+def test_window_has_the_ezqens_runtime_icon(window: MainWindow) -> None:
+    icon = window.windowIcon()
+    assert not icon.isNull()
+    assert {(size.width(), size.height()) for size in icon.availableSizes()} >= {
+        (16, 16),
+        (24, 24),
+        (32, 32),
+        (48, 48),
+        (64, 64),
+        (256, 256),
+    }
+    assert not icon.pixmap(32, 32).isNull()
