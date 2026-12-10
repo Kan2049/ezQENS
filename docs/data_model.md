@@ -165,12 +165,19 @@ and leaves Q unassigned rather than inferring or repairing it. `Number of
 Groups` is consistency metadata; `Number of Channels` is informational and
 does not force equal row counts.
 
+Mantid SaveDaveGrp stores counted axes before the intensity/uncertainty
+groups. The energy axis must be Energy transfer (meV); micro-eV files are
+rejected without conversion. Numbers are kept exactly as written; SaveDaveGrp
+rounds to 6 significant digits. A `q (1/Angstroms)` axis assigns its finite
+values as ordered Q centres with `QBins.edges` left unset. A different second axis or a nonfinite
+Q value leaves Q unassigned with a warning.
+
 ### 2.4 FormatDetectionResult
 
 The detector returns:
 
-- proposed layout: `dave_group_blocks`, `wide_qens_table`,
-  `single_spectrum_table`, `ambiguous`, or `unknown`;
+- proposed layout: `dave_group_blocks`, `mantid_dave_grp`, `mantid_xye_blocks`,
+  `wide_qens_table`, `single_spectrum_table`, `ambiguous`, or `unknown`;
 - concise evidence used by the current structural inspector;
 - detected required and extra columns;
 - detected group/pair count;

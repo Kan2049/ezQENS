@@ -27,6 +27,7 @@ class ReducedDataFormat(StrEnum):
     """Reduced text layouts recognized by the current importer."""
 
     DAVE_GROUP_BLOCKS = "dave_group_blocks"
+    MANTID_DAVE_GRP = "mantid_dave_grp"
     MANTID_XYE_BLOCKS = "mantid_xye_blocks"
     WIDE_QENS_TABLE = "wide_qens_table"
     SINGLE_SPECTRUM_TABLE = "single_spectrum_table"

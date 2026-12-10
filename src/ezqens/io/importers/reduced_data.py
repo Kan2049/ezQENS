@@ -20,6 +20,7 @@ from ezqens.domain import (
     SpectrumRole,
 )
 from ezqens.domain.models import SourceColumnMetadata
+from ezqens.io.importers._davegrp import parse_davegrp
 from ezqens.io.importers._text import (
     TextHeader,
     analyze_wide_columns,
@@ -728,6 +729,72 @@ def _import_dave_groups(
     )
 
 
+def _import_mantid_dave_grp(
+    *,
+    lines: tuple[str, ...],
+    role: SpectrumRole,
+    detection: FormatDetectionResult,
+    source: Path,
+    energy_unit: str,
+    intensity_unit: str,
+    uncertainty_unit: str,
+) -> ReducedDataset:
+    parsed = parse_davegrp(lines)
+    if energy_unit.strip().casefold() not in {"", "unknown"} and (
+        _canonical_energy_unit(energy_unit) != "meV"
+    ):
+        raise ImportValidationError(
+            (
+                ImportDiagnostic(
+                    code="davegrp_energy_unit_caller_conflict",
+                    severity=DiagnosticSeverity.ERROR,
+                    message="Caller energy unit conflicts with SaveDaveGrp meV",
+                    row=parsed.energy_header_row,
+                ),
+            )
+        )
+    energy = np.asarray(parsed.energy, dtype=np.float64)
+    spectra: list[Spectrum] = []
+    source_columns: list[SourceColumnMetadata] = []
+    diagnostics = list(detection.diagnostics)
+    for index, block in enumerate(parsed.blocks):
+        matrix = np.asarray(block.values, dtype=np.float64)
+        spectrum = _make_spectrum(
+            role=role,
+            group_index=index,
+            group_label=block.label,
+            energy=energy,
+            intensity=matrix[:, 0],
+            uncertainty=matrix[:, 1],
+            energy_unit="meV",
+            intensity_unit=intensity_unit,
+            uncertainty_unit=uncertainty_unit,
+        )
+        columns = SourceColumnMetadata(
+            group_identity=block.label,
+            energy="Energy transfer",
+            intensity="Intensity",
+            uncertainty="dIntensity",
+            source_row_numbers=block.row_numbers,
+        )
+        spectra.append(spectrum)
+        source_columns.append(columns)
+        diagnostics.extend(_invalid_value_diagnostics(spectrum, columns))
+    return ReducedDataset(
+        role=role,
+        spectra=tuple(spectra),
+        source_reference=source.name,
+        source_layout=ReducedDataFormat.MANTID_DAVE_GRP,
+        diagnostics=tuple(diagnostics),
+        source_columns=tuple(source_columns),
+        q_bins=(
+            QBins.from_q_values(parsed.q_values)
+            if parsed.q_values is not None
+            else None
+        ),
+    )
+
+
 def _import_mantid_xye_blocks(
     *,
     lines: tuple[str, ...],
@@ -955,6 +1022,7 @@ def import_reduced_data(
 
     importers = {
         ReducedDataFormat.DAVE_GROUP_BLOCKS: _import_dave_groups,
+        ReducedDataFormat.MANTID_DAVE_GRP: _import_mantid_dave_grp,
         ReducedDataFormat.MANTID_XYE_BLOCKS: _import_mantid_xye_blocks,
         ReducedDataFormat.WIDE_QENS_TABLE: _import_wide_table,
         ReducedDataFormat.SINGLE_SPECTRUM_TABLE: _import_single_table,

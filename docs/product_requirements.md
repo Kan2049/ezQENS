@@ -95,6 +95,7 @@ explain inputs, settings, transformations, exclusions, warnings, and results.
 Version 1.0 must support:
 
 * DAVE group-block ASCII output;
+* Mantid SaveDaveGrp (`.grp`) files and Mantid XYE spectrum blocks;
 * wide QENS tables with shared `x` and paired `yN`/`yerrN` columns;
 * single-spectrum `x`/`y`/`yerr` tables;
 * generic ASCII, TXT, DAT, and CSV files through explicit custom mapping;
@@ -153,10 +154,13 @@ multiple interpretations are plausible.
 Detection precedence is:
 
 1. explicit user-selected format;
-2. recognized DAVE group markers and compatible block headers;
-3. recognized wide-table energy plus `yN`/`yerrN` pairs;
-4. recognized single-spectrum `x`/`y`/`yerr`;
-5. custom mapping.
+2. explicit Mantid XYE headers;
+3. the Mantid SaveDaveGrp counted-axis preamble;
+4. recognized legacy or formal DAVE group blocks;
+5. recognized wide-table energy plus `yN`/`yerrN` pairs;
+6. recognized single-spectrum `x`/`y`/`yerr`;
+7. headerless Mantid XYE blocks;
+8. custom mapping.
 
 File extensions do not determine layout. The low-level detector returns the
 proposed format, concise evidence, group/column count, required and extra

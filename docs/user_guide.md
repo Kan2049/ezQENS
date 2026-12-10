@@ -37,8 +37,17 @@ handled as your analysis requires.
 ezQENS reads these text formats:
 
 - DAVE group-block ASCII (`# Group` blocks);
+- Mantid SaveDaveGrp files (`.grp`);
+- Mantid XYE spectrum blocks;
 - wide tables with one energy column and `yN`/`yerrN` column pairs;
 - single-spectrum `x`/`y`/`yerr` tables.
+
+For SaveDaveGrp, save energy transfer in meV with `ToMicroEV` off, and use a
+workspace with a Q axis (for example, from SofQW or ConvertSpectrumAxis) for
+automatic Q assignment.
+SaveDaveGrp writes intensities as stored and does not record whether they are
+per bin or per meV. With unequal energy bins, convert the workspace to a
+distribution before saving.
 
 If a file does not say which Q each group belongs to, you can assign Q values
 after import ([Check or assign Q values](#42-check-or-assign-q-values)).

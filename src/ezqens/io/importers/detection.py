@@ -8,8 +8,10 @@ from ezqens.domain import (
     DiagnosticSeverity,
     FormatDetectionResult,
     ImportDiagnostic,
+    ImportValidationError,
     ReducedDataFormat,
 )
+from ezqens.io.importers._davegrp import has_davegrp_signature, parse_davegrp
 from ezqens.io.importers._text import (
     TextHeader,
     analyze_wide_columns,
@@ -24,6 +26,7 @@ from ezqens.io.importers._text import (
 
 _IMPORTABLE_FORMATS = (
     ReducedDataFormat.DAVE_GROUP_BLOCKS,
+    ReducedDataFormat.MANTID_DAVE_GRP,
     ReducedDataFormat.MANTID_XYE_BLOCKS,
     ReducedDataFormat.WIDE_QENS_TABLE,
     ReducedDataFormat.SINGLE_SPECTRUM_TABLE,
@@ -313,9 +316,34 @@ def _wide_detection(header: TextHeader | None) -> FormatDetectionResult:
     )
 
 
+def _davegrp_detection(lines: tuple[str, ...]) -> FormatDetectionResult:
+    try:
+        parsed = parse_davegrp(lines)
+    except ImportValidationError as error:
+        return FormatDetectionResult(
+            proposed_format=ReducedDataFormat.MANTID_DAVE_GRP,
+            evidence=("SaveDaveGrp layout did not pass validation",),
+            detected_required_columns=(),
+            detected_extra_columns=(),
+            detected_count=0,
+            diagnostics=error.diagnostics,
+        )
+    return FormatDetectionResult(
+        proposed_format=ReducedDataFormat.MANTID_DAVE_GRP,
+        evidence=("Validated SaveDaveGrp count headers, axes, and groups",),
+        detected_required_columns=_REQUIRED_COLUMNS,
+        detected_extra_columns=(),
+        detected_count=len(parsed.blocks),
+        diagnostics=parsed.diagnostics,
+    )
+
+
 def _auto_detect(lines: tuple[str, ...]) -> FormatDetectionResult:
     if has_mantid_xye_header(lines):
         return _mantid_detection(lines)
+
+    if has_davegrp_signature(lines):
+        return _davegrp_detection(lines)
 
     if find_group_markers(lines):
         return _dave_detection(lines)
@@ -407,6 +435,9 @@ def _auto_detect(lines: tuple[str, ...]) -> FormatDetectionResult:
 def _explicit_detection(
     lines: tuple[str, ...], selected: ReducedDataFormat
 ) -> FormatDetectionResult:
+    if selected is ReducedDataFormat.MANTID_DAVE_GRP:
+        return _davegrp_detection(lines)
+
     if selected is ReducedDataFormat.DAVE_GROUP_BLOCKS:
         return _dave_detection(lines)
 

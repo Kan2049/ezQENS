@@ -72,7 +72,7 @@ before concrete implementations need them.
 ezqens/
   domain/              typed scientific values and validation
   io/
-    importers/         reduced DAVE, Mantid XYE and generic ASCII inputs
+    importers/         reduced DAVE, Mantid SaveDaveGrp/XYE and generic ASCII inputs
     q_bins.py          DAVE Q-bin parameter import
   preprocessing/       input validation, ranges, masks, explicit transforms
   resolution/          resolution processing and sample-group association
@@ -112,9 +112,11 @@ They do not preprocess, fit, or infer unspecified scientific meaning. The
 detector examines content and returns proposed layout, concise evidence,
 counts, required/extra columns, diagnostics, and plausible alternatives. It
 stores no confidence, extension hint, explicit-override flag, or GUI
-confirmation state. Detection precedence is explicit user choice, DAVE group
-blocks, wide `x/yN/yerrN`, single `x/y/yerr`, then custom mapping. Extensions
-do not determine layout; later application workflow owns confirmation.
+confirmation state. Detection checks an explicit user choice first. Automatic
+detection checks explicit Mantid XYE headers, then the Mantid SaveDaveGrp
+counted-axis preamble, then legacy or formal DAVE group blocks. Recognized
+wide/single table headers take precedence over headerless XYE detection.
+Extensions do not determine layout; later application workflow owns confirmation.
 
 DAVE group blocks, wide shared-grid tables, and single-spectrum tables convert
 to the common spectrum interface. The DAVE path accepts both the established
