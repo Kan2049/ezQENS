@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QSettings, QUrl
-from PySide6.QtGui import QDesktopServices, QFileOpenEvent, QIcon
+from PySide6.QtGui import QDesktopServices, QFileOpenEvent, QFont, QIcon
 from PySide6.QtWidgets import QMenu
 
 import ezqens.gui.application as startup
@@ -186,3 +186,44 @@ def test_windows_and_linux_smoke_require_runtime_ico(
         assert startup.main() == 1
     finally:
         app.setWindowIcon(original)
+
+
+def test_smoke_requires_inter_as_application_font(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = create_application()
+    original_font, original_icon = app.font(), app.windowIcon()
+    monkeypatch.setattr(startup, "platform", "win32")
+    monkeypatch.setenv("EZQENS_PACKAGING_SMOKE", "1")
+    try:
+        assert startup.main() == 0
+        monkeypatch.setattr(
+            startup, "configure_typography", lambda app: app.setFont(QFont("Arial"))
+        )
+        assert startup.main() == 1
+        assert app.font().family() == "Arial"
+    finally:
+        app.setFont(original_font)
+        app.setWindowIcon(original_icon)
+
+
+def test_smoke_requires_valid_control_svg(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = create_application()
+    original_icon = app.windowIcon()
+    assets = tmp_path / "assets"
+    shutil.copytree(startup._ASSETS / "controls", assets / "controls")
+    shutil.copyfile(startup._ASSETS / "ezqens.ico", assets / "ezqens.ico")
+    monkeypatch.setattr(startup, "_ASSETS", assets)
+    monkeypatch.setattr(startup, "platform", "win32")
+    monkeypatch.setenv("EZQENS_PACKAGING_SMOKE", "1")
+    control = assets / "controls" / "check.svg"
+    try:
+        assert startup.main() == 0
+        control.write_text("invalid SVG", encoding="utf-8")
+        assert startup.main() == 1
+        control.unlink()
+        assert startup.main() == 1
+    finally:
+        app.setWindowIcon(original_icon)
