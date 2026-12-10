@@ -375,9 +375,6 @@ check that the model is consistent across Q.
 
 ## 5. Advanced example: two Lorentzians
 
-<!-- TODO after the c4 example is reviewed: screenshots adv-01 and adv-02 and
-numbers from the c4 README. -->
-
 The `c4` example contains two Lorentzians with FWHM 1 and 2 meV. AutoFit's
 Most Recommended model for `c4` is mostly δ+1L with a background, where the
 background stands in for the broad Lorentzian. Its Best Supported model has two
@@ -390,17 +387,29 @@ the model by hand instead:
    example **Q = 4.0 Å⁻¹ (Group 20)**.
 3. Add an elastic line and two Lorentzians ([Build a model by hand](#44-build-a-model-by-hand))
    and click **Run Fit**.
+
+   ![Two-Lorentzian fit at Q = 4.0 Å⁻¹](images/user_guide/adv-01.png)
+
+   The model now reads **δ+2L** ②. L1 (narrow) and L2 (broad) are drawn as
+   dashed curves ①, and their parameters appear in Fitting Parameters ③.
+   Check that the residual ④ scatters evenly around zero.
 4. Optionally fix both FWHM values at the anchor's fitted widths
    ([Fix a parameter](#45-fix-a-parameter-set-bounds-or-link-parameters)).
    Area and EISF errors are then conditional on those widths and are smaller
    than with free widths, and τ has no statistical uncertainty.
-5. Click **Fit to All Q…**.
+5. Click **Fit to All Q…** and keep the default settings.
 6. Compare FWHM and EISF in the Parameter Viewer with the values in the c4
    README.
 
+![FWHM of L1 and L2 against Q](images/user_guide/adv-02.png)
+
+Above about 1 Å⁻¹, L1 stays near 1 meV and L2 near 2 meV ③.
+
 At Q ≲ 1.0 Å⁻¹ the broad Lorentzian is very weak. Its free-fitted width there
 is poorly determined, and the reported standard errors understate the real
-scatter, so do not interpret it. EISF errors remain reliable.
+scatter, so do not interpret it. EISF errors remain reliable. In the FWHM plot
+this shows as very large L2 widths at the lowest Q ①; ezQENS marks some of
+these points as **Flagged value** ②.
 
 ---
 
