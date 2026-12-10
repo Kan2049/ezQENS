@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+import sys
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -689,8 +690,9 @@ def test_inspector_resolution_filename_elides_in_the_real_layout(
 ) -> None:
     window = case.window
     window.resize(1440, 900)
+    source_path = tmp_path / filename
     resolution = window.workspace.add_dataset(
-        case.project, case.resolution.dataset, source_path=tmp_path / filename
+        case.project, case.resolution.dataset, source_path=source_path
     )
     sample = window.workspace.add_dataset(case.project, case.sample.dataset)
     assert window.open_dataset(case.project, sample)
@@ -720,7 +722,10 @@ def test_inspector_resolution_filename_elides_in_the_real_layout(
             assert suffix and display_name.endswith(suffix)
         else:
             assert name.text() == display_name
-        assert name.toolTip() == name.accessibleName() == filename
+        assert name.accessibleName() == filename
+        assert name.toolTip() == (
+            str(source_path).replace("/", "\\") if sys.platform == "win32" else filename
+        )
         parent = button.parentWidget()
         assert parent is not None
         assert button.geometry().right() == parent.rect().right()
@@ -732,8 +737,9 @@ def test_open_inspector_keeps_resolution_name_and_button_at_splitter_minimum(
     window = case.window
     window.resize(1440, 900)
     filename = "sample_resolution_reference_measurement_run_0042.dat"
+    source_path = tmp_path / filename
     resolution = window.workspace.add_dataset(
-        case.project, case.resolution.dataset, source_path=tmp_path / filename
+        case.project, case.resolution.dataset, source_path=source_path
     )
     sample = window.workspace.add_dataset(case.project, case.sample.dataset)
     assert window.open_dataset(case.project, sample)
@@ -755,13 +761,17 @@ def test_open_inspector_keeps_resolution_name_and_button_at_splitter_minimum(
             QRect(widget.mapTo(viewport, QPoint()), widget.size())
         )
     assert len(name.text().replace("…", "")) >= 3 and "…" in name.text()
-    assert name.toolTip() == filename
+    assert name.accessibleName() == filename
+    assert name.toolTip() == (
+        str(source_path).replace("/", "\\") if sys.platform == "win32" else filename
+    )
 
 
 @pytest.mark.parametrize(
     ("platform", "windows_source"),
     [
         ("win32", True),
+        ("win32", False),
         ("darwin", False),
         ("linux", False),
         ("darwin", True),
@@ -785,6 +795,9 @@ def test_inspector_source_and_resolution_show_filenames(
     if windows_source:
         sample_path = Path(f"C:\\{directory}\\sample.dat")
         resolution_path = Path(f"C:\\{directory}\\resolution.dat")
+    elif platform == "win32":
+        sample_path = Path(f"/Synthetic/{directory}/sample.dat")
+        resolution_path = Path(f"/Synthetic/{directory}/resolution.dat")
     else:
         sample_path = tmp_path / directory / "sample.dat"
         resolution_path = tmp_path / directory / "resolution.dat"
@@ -808,7 +821,10 @@ def test_inspector_source_and_resolution_show_filenames(
     assert source.minimumSizeHint().width() <= window.inspector.width()
     assert source.text().splitlines()[2] == "Source: sample.dat"
     assert name.text() == "resolution.dat"
-    if platform == "win32":
+    if platform == "win32" and not windows_source:
+        assert source.toolTip() == rf"Source: \Synthetic\{directory}\sample.dat"
+        assert name.toolTip() == rf"\Synthetic\{directory}\resolution.dat"
+    elif platform == "win32":
         assert source.toolTip() == "Source: " + str(sample_path).replace("/", "\\")
         assert name.toolTip() == str(resolution_path).replace("/", "\\")
     else:
