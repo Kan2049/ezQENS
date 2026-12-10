@@ -75,6 +75,7 @@ from ezqens.gui.masking import (
     mask_task_available,
     rebind_auto_mask_state,
 )
+from ezqens.gui.path_display import display_path
 from ezqens.gui.result_presentation import saved_result_has_changes
 from ezqens.gui.theme import DEFAULT_LAYOUT_TOKENS, LIGHT_TOKENS
 from ezqens.workflow import AutoMaskState, ResultSnapshot, SavedFitResult
@@ -921,7 +922,7 @@ class WorkspaceSidebar(QWidget):
         item = self._project_items[self._project_index(project)]
         item.setText(1, "Edited" if modified else "")
         item.setForeground(1, self._edited_color)
-        item.setToolTip(0, "Not saved" if path is None else str(path))
+        item.setToolTip(0, "Not saved" if path is None else display_path(path))
         item.setToolTip(1, "Unsaved changes" if modified else "")
 
     def set_project_close_resolver(
@@ -2146,7 +2147,11 @@ def _diagnostics_tooltip(dataset: ReducedDataset) -> str:
 
 def _dataset_source_tooltip(dataset: DatasetState) -> str:
     lines = [dataset.name]
-    source = dataset.source_path or dataset.dataset.source_reference
+    source = (
+        display_path(dataset.source_path)
+        if dataset.source_path is not None
+        else dataset.dataset.source_reference
+    )
     if source is not None:
         lines.append(f"Source: {source}")
     details = _dataset_status(dataset.dataset)

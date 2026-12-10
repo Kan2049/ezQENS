@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import Shiboken
 from test_gui_export import Case
 from test_gui_export import case as case
-from test_gui_slice3_auto_fit import AutoFitGuiProblem
+from test_gui_slice3_auto_fit import AutoFitGuiProblem, _wait_until
 from test_gui_slice3_auto_fit import application as application
 from test_gui_slice3_auto_fit import auto_fit_gui_problem as auto_fit_gui_problem
 
@@ -153,8 +153,7 @@ def test_autofit_events_and_thread_finish_wait_for_naming(
         assert dialog.is_running
 
     _exec_foreign(foreign_loop, dialog, Mock(side_effect=during))
-    QTest.qWait(120)
-    assert not dialog.is_running
+    _wait_until(application, lambda: not dialog.is_running, timeout=5.0)
     assert "synthetic" in dialog.selection_status_label.text()
     assert not dialog._run_events._events
     dialog.deleteLater()
@@ -293,7 +292,7 @@ def test_autofit_worker_completes_inside_naming_prompt(
 ) -> None:
     from threading import Event
 
-    from test_gui_slice3_auto_fit import _candidate_branch, _select_only, _wait_until
+    from test_gui_slice3_auto_fit import _candidate_branch, _select_only
 
     import ezqens.gui.auto_fit as auto_fit_module
     from ezqens.batch import MultiQExecutionStatus

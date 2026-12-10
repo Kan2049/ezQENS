@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
+from ezqens.gui.path_display import display_path
+
 
 @dataclass(frozen=True)
 class DialogChoice:
@@ -273,7 +275,7 @@ def choose_save_path(
         if not confirm_dialog(
             parent,
             "Replace File",
-            f"Replace the existing file “{final_path.name}”?",
+            f"Replace the existing file “{display_path(final_path, posix='name')}”?",
             accept_text="Replace",
             destructive=True,
         ):

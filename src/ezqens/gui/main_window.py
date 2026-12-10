@@ -38,6 +38,7 @@ from PySide6.QtGui import (
     QPainter,
     QPaintEvent,
     QResizeEvent,
+    QShowEvent,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -134,12 +135,12 @@ from ezqens.gui.manual_fit_all_q import (
     TransferDefaultsStore,
 )
 from ezqens.gui.masking import MaskTaskDraft
+from ezqens.gui.path_display import display_file_error, display_path
 from ezqens.gui.project_menu import (
     WELCOME_LEVEL_GAP,
     WelcomeEntry,
     WelcomePane,
     WelcomeRecentList,
-    recent_display_path,
 )
 from ezqens.gui.q_dependence import ParameterViewer
 from ezqens.gui.q_editor import QAssignmentDraft
@@ -1182,19 +1183,9 @@ class MainWindow(QMainWindow):
     def _restore_window_layout(self) -> None:
         settings = self._export_settings
         geometry = settings.value("window/geometry")
-        if isinstance(geometry, QByteArray) and self.restoreGeometry(geometry):
-            screen = self.screen()
-            if screen is not None and not (self.isMaximized() or self.isFullScreen()):
-                available = screen.availableGeometry()
-                handle = self.windowHandle()
-                if handle is not None:
-                    available = available.marginsRemoved(handle.frameMargins())
-                width = min(self.width(), available.width())
-                height = min(self.height(), available.height())
-                x = max(available.left(), min(self.x(), available.right() + 1 - width))
-                y = max(available.top(), min(self.y(), available.bottom() + 1 - height))
-                if self.geometry() != QRect(x, y, width, height):
-                    self.setGeometry(x, y, width, height)
+        self._clamp_restored_frame_on_show = isinstance(
+            geometry, QByteArray
+        ) and self.restoreGeometry(geometry)
         self.splitter.setSizes(
             [
                 WORKSPACE_PREFERRED_WIDTH,
@@ -1213,6 +1204,33 @@ class MainWindow(QMainWindow):
             and inspector_width >= INSPECTOR_BASE_MINIMUM_WIDTH
         ):
             self._last_inspector_width = inspector_width
+
+    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 - Qt virtual.
+        super().showEvent(event)
+        if self._clamp_restored_frame_on_show:
+            self._clamp_restored_frame_on_show = False
+            # Frame decorations can become available only after the first show.
+            QTimer.singleShot(0, self, self._clamp_restored_frame)
+
+    def _clamp_restored_frame(self) -> None:
+        screen = self.screen()
+        if screen is None or self.isMaximized() or self.isFullScreen():
+            return
+        frame = self.frameGeometry()
+        available = screen.availableGeometry()
+        if available.contains(frame):
+            return
+        client = self.geometry()
+        width = min(frame.width(), available.width())
+        height = min(frame.height(), available.height())
+        x = max(available.left(), min(frame.left(), available.right() + 1 - width))
+        y = max(available.top(), min(frame.top(), available.bottom() + 1 - height))
+        self.setGeometry(
+            x + client.left() - frame.left(),
+            y + client.top() - frame.top(),
+            width - (frame.width() - client.width()),
+            height - (frame.height() - client.height()),
+        )
 
     def _save_window_layout(self) -> None:
         if not self.isVisible():
@@ -2109,8 +2127,8 @@ class MainWindow(QMainWindow):
         menu.clear()
         menu.setEnabled(bool(paths))
         for path in paths:
-            action = menu.addAction(recent_display_path(path).replace("&", "&&"))
-            action.setToolTip(path)
+            action = menu.addAction(display_path(path, posix="home").replace("&", "&&"))
+            action.setToolTip(display_path(path))
             action.triggered.connect(
                 lambda _checked=False, path=path: self.open_project(
                     Path(path), recent=True
@@ -2166,7 +2184,7 @@ class MainWindow(QMainWindow):
                         [item for item in self._recent_projects() if item != str(path)],
                     )
                     self._refresh_recent_projects()
-            show_message_dialog(self, "Open Project Failed", str(error))
+            show_message_dialog(self, "Open Project Failed", display_file_error(error))
             return None
 
         datasets = {
@@ -2264,7 +2282,7 @@ class MainWindow(QMainWindow):
                 contents = self._project_contents(project)
                 save_project(path.resolve(), contents.document())
         except (ValueError, OSError, RuntimeError) as error:
-            show_message_dialog(self, "Save Project Failed", str(error))
+            show_message_dialog(self, "Save Project Failed", display_file_error(error))
             return False
         self._saved_projects[project] = contents
         self._project_paths[project] = path
@@ -2524,7 +2542,7 @@ class MainWindow(QMainWindow):
                     ),
                 )
             except OSError as error:
-                failures.append(ImportBatchFailure(path, str(error)))
+                failures.append(ImportBatchFailure(path, display_file_error(error)))
         return ImportBatchResult(tuple(imported), tuple(failures), tuple(q_methods))
 
     def _route_import_path(
@@ -6784,7 +6802,7 @@ class MainWindow(QMainWindow):
             self._show_import_result(
                 ImportBatchResult(
                     (),
-                    (ImportBatchFailure(Path(directory), str(error)),),
+                    (ImportBatchFailure(Path(directory), display_file_error(error)),),
                 ),
             )
             return
@@ -7226,7 +7244,10 @@ def _format_import_diagnostics(diagnostics: tuple[ImportDiagnostic, ...]) -> str
 def _format_batch_failures(failures: tuple[ImportBatchFailure, ...]) -> str:
     """Keep file context attached to the core diagnostic for batch inspection."""
 
-    return "\n\n".join(f"{failure.path.name}\n{failure.detail}" for failure in failures)
+    return "\n\n".join(
+        f"{display_path(failure.path, posix='name')}\n{failure.detail}"
+        for failure in failures
+    )
 
 
 def _compact_inspector_value(value: str, limit: int = 72) -> str:
@@ -7267,7 +7288,9 @@ def _supported_reduced_data_files(directory: Path) -> tuple[Path, ...]:
 
 
 def _dataset_source_detail(dataset: DatasetState) -> str:
-    source = dataset.source_path or dataset.dataset.source_reference
+    if dataset.source_path is not None:
+        return f"Source: {display_path(dataset.source_path, posix='name')}"
+    source = dataset.dataset.source_reference
     if source is None:
         return "Source unavailable"
     return f"Source: {Path(source).name}"
@@ -7276,5 +7299,7 @@ def _dataset_source_detail(dataset: DatasetState) -> str:
 def _dataset_source_tooltip(dataset: DatasetState) -> str:
     """Return the unshortened source reference for the Inspector tooltip."""
 
-    source = dataset.source_path or dataset.dataset.source_reference
+    if dataset.source_path is not None:
+        return f"Source: {display_path(dataset.source_path)}"
+    source = dataset.dataset.source_reference
     return "" if source is None else f"Source: {source}"

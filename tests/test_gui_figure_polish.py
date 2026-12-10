@@ -118,13 +118,13 @@ def test_save_figure_from_each_menu(
             "overview": "Sample_overview.png",
             "parameters": "Sample_A_B_parameters.png",
         }[role]
-        calls: list[tuple[str, str]] = []
+        calls: list[tuple[Path, str]] = []
         filter_, signature = _FORMATS[fmt]
 
         def choose(
             _parent: QWidget, _title: str, default: str, filters: str
         ) -> tuple[str, str]:
-            calls.append((default, filters))
+            calls.append((Path(default), filters))
             return str(tmp_path / "figure"), filter_
 
         mock_save_panel(monkeypatch, choose)
@@ -158,7 +158,7 @@ def test_save_figure_from_each_menu(
             )
         assert calls == [
             (
-                str(source.parent / expected),
+                source.parent / expected,
                 ";;".join(item[0] for item in _FORMATS.values()),
             )
         ]
@@ -186,12 +186,12 @@ def test_spectrum_default_name_and_read_only_save_during_mask(
     assert draft is not None
     state = draft.selection
     case.settings.setValue("export/last_directory", str(tmp_path))
-    calls: list[str] = []
+    calls: list[Path] = []
 
     def choose(
         _parent: QWidget, _title: str, default: str, _filters: str
     ) -> tuple[str, str]:
-        calls.append(default)
+        calls.append(Path(default))
         return default, _FORMATS["png"][0]
 
     mock_save_panel(monkeypatch, choose)
@@ -200,7 +200,7 @@ def test_spectrum_default_name_and_read_only_save_during_mask(
     assert action.isEnabled()
     action.trigger()
     expected = tmp_path / ("Sample_Untitled_Q01.png" if fitted else "Sample_Q01.png")
-    assert calls == [str(expected)] and expected.is_file()
+    assert calls == [expected] and expected.is_file()
     assert case.window._mask_draft is draft and draft.selection is state
 
 

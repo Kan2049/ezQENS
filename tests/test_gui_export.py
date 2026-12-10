@@ -158,13 +158,13 @@ def prompts(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, str]]:
     return captured
 
 
-def _save_dialog(monkeypatch: pytest.MonkeyPatch, path: Path) -> list[tuple[str, str]]:
-    calls: list[tuple[str, str]] = []
+def _save_dialog(monkeypatch: pytest.MonkeyPatch, path: Path) -> list[tuple[Path, str]]:
+    calls: list[tuple[Path, str]] = []
 
     def choose(
         _parent: QWidget, _title: str, default: str, filter_: str
     ) -> tuple[str, str]:
-        calls.append((default, filter_))
+        calls.append((Path(default), filter_))
         return str(path), filter_
 
     mock_save_panel(monkeypatch, choose)
@@ -279,7 +279,7 @@ def test_dialog_mirrors_workspace_and_counts_checked_leaves(case: Case) -> None:
 def _body(path: Path) -> list[str]:
     return [
         line
-        for line in path.read_text().splitlines()
+        for line in path.read_text(encoding="utf-8").splitlines()
         if not line.startswith("#Export time:")
     ]
 
@@ -340,7 +340,7 @@ def test_exact_non_open_result_and_single_default(
     actual = path.with_suffix(".dat")
     assert calls == [
         (
-            str(tmp_path / "input" / f"Sample_A{'_' * 10}_fit.dat"),
+            tmp_path / "input" / f"Sample_A{'_' * 10}_fit.dat",
             "Tab-separated data (*.dat)",
         )
     ]
@@ -398,10 +398,10 @@ def test_unavailable_remembered_export_directory_falls_back(
         source.parent.mkdir()
     expected = source.parent if has_source_directory else home
 
-    defaults: list[str] = []
+    defaults: list[Path] = []
 
     def folder(_parent: QWidget, _title: str, default: str) -> str:
-        defaults.append(default)
+        defaults.append(Path(default))
         return ""
 
     def save(
@@ -417,7 +417,7 @@ def test_unavailable_remembered_export_directory_falls_back(
     if batch:
         files += (ExportFile(ExportTarget(case.project, case.resolution), False),)
     assert choose_destinations(case.window, files, case.settings) is None
-    assert defaults == [str(expected if batch else expected / "Sample_data.dat")]
+    assert defaults == [expected if batch else expected / "Sample_data.dat"]
 
 
 @pytest.mark.parametrize("choice", ("save", "cancel", "cancel-name"))
@@ -528,7 +528,7 @@ def test_viewer_exports_open_result_and_disables_without_one(
     calls = _save_dialog(monkeypatch, tmp_path / "view.dat")
     view.export_parameters_button.click()
     assert Path(calls[0][0]).name == "Sample_Active_parameters.dat"
-    assert "#Result: Active" in (tmp_path / "view.dat").read_text()
+    assert "#Result: Active" in (tmp_path / "view.dat").read_text(encoding="utf-8")
     window._fresh_workspace_dataset(case.project, case.sample)
     assert not view.export_parameters_button.isEnabled()
 
@@ -600,7 +600,7 @@ def test_batch_deduplicates_canonically_equivalent_filenames(
     ]
     assert len(list(tmp_path.glob("*.dat"))) == len(names)
     for path, name in zip(destinations, names, strict=True):
-        assert f"#Result: {name}" in path.read_text()
+        assert f"#Result: {name}" in path.read_text(encoding="utf-8")
 
 
 def test_dataset_multiselection_does_not_open_or_remove(case: Case) -> None:

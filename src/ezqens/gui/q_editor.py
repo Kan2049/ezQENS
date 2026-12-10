@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QSignalBlocker, Signal
@@ -32,6 +31,7 @@ from ezqens.domain import (
 )
 from ezqens.gui.dialogs import show_message_dialog
 from ezqens.gui.display_format import format_number
+from ezqens.gui.path_display import display_path
 from ezqens.gui.theme import DEFAULT_LAYOUT_TOKENS
 from ezqens.io import DAVEQBinsResult, parse_dave_q_bins
 
@@ -825,7 +825,7 @@ class QAssignmentEditor(QFrame):
             result = self.import_dave_file(path)
         except ImportValidationError as error:
             lines = (
-                f"The file could not be read.\n{Path(path).name}"
+                f"The file could not be read.\n{display_path(path, posix='name')}"
                 if item.code == "source_read_failed"
                 else item.message
                 for item in error.diagnostics

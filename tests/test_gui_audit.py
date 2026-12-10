@@ -425,7 +425,8 @@ def test_unreadable_dave_q_bins_uses_plain_message(
         q_editor, "show_message_dialog", lambda _p, _s, text: messages.append(text)
     )
     editor._prompt_dave_import()
-    assert messages == ["The file could not be read.\nunreadable.txt"]
+    expected = str(path) if sys.platform == "win32" else path.name
+    assert messages == [f"The file could not be read.\n{expected}"]
 
 
 @pytest.mark.parametrize("source", (q_editor.Q_CENTER, q_editor.Q_EDGES))

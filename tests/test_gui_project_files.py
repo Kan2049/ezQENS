@@ -36,6 +36,15 @@ _REAL_QUIT = MainWindow._resolve_quit
 _GOLDEN = Path(__file__).parent / "fixtures" / "project_v1.ezqens"
 
 
+def _create_symlink(link: Path, target: str | Path) -> None:
+    try:
+        link.symlink_to(target)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows denied symlink creation (WinError 1314)")
+        raise
+
+
 @pytest.fixture
 def window(tmp_path: Path) -> MainWindow:
     create_application(["test-project-files"])
@@ -108,7 +117,7 @@ def test_file_menu_and_save_panel(
     window._export_settings.setValue("project/lastFolder", str(tmp_path))
     actual_exec = QFileDialog.exec
     dialogs: list[QFileDialog] = []
-    observed: list[tuple[str, str, str, bool, QFileDialog.AcceptMode]] = []
+    observed: list[tuple[str, Path, str, bool, QFileDialog.AcceptMode]] = []
     cancel = True
 
     def execute(dialog: QFileDialog) -> int:
@@ -116,7 +125,7 @@ def test_file_menu_and_save_panel(
         observed.append(
             (
                 Path(dialog.selectedFiles()[0]).name,
-                dialog.directory().absolutePath(),
+                Path(dialog.directory().absolutePath()),
                 dialog.defaultSuffix(),
                 dialog.testOption(QFileDialog.Option.DontUseNativeDialog),
                 dialog.acceptMode(),
@@ -142,7 +151,7 @@ def test_file_menu_and_save_panel(
         == [
             (
                 "Synthetic.ezqens",
-                str(tmp_path.resolve()),
+                tmp_path.resolve(),
                 "ezqens",
                 False,
                 QFileDialog.AcceptMode.AcceptSave,
@@ -271,7 +280,7 @@ def test_golden_duplicate_paths_names_and_tooltips(
     assert second is not None and second is not first
     assert second.name == first.name
     alias = tmp_path / "alias.ezqens"
-    alias.symlink_to(first_path)
+    _create_symlink(alias, first_path)
     assert (
         window.open_project(alias) is first
         and window.workspace.current_project is first
@@ -298,6 +307,39 @@ def test_golden_duplicate_paths_names_and_tooltips(
     assert second_path.read_bytes() == _GOLDEN.read_bytes()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Requires native Windows paths")
+def test_windows_recent_workspace_and_open_error_use_native_paths(
+    window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "Beam & Time"
+    folder.mkdir()
+    path = folder / "散射.ezqens"
+    path.write_bytes(_GOLDEN.read_bytes())
+    assert window.open_project(path) is not None
+    row = window.workspace.tree.topLevelItem(0)
+    assert row is not None and row.toolTip(0) == str(path)
+
+    raw = path.as_posix()
+    window._export_settings.setValue("project/recent", [raw])
+    window._refresh_recent_projects()
+    action = window.open_recent_menu.actions()[0]
+    assert action.text() == str(path).replace("&", "&&")
+    assert action.toolTip() == str(path)
+    recent = window.empty_recent_list.item(0)
+    assert recent.text() == recent.toolTip() == str(path)
+    assert window._recent_projects() == [raw]
+
+    messages: list[str] = []
+    monkeypatch.setattr(
+        gui,
+        "show_message_dialog",
+        lambda _parent, _title, message: messages.append(message),
+    )
+    missing = folder / "missing.ezqens"
+    assert window.open_project(missing) is None
+    assert len(messages) == 1 and str(missing) in messages[0]
+
+
 @pytest.mark.parametrize("kind", ["corrupt", "newer"])
 def test_open_error_keeps_workspace(
     window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
@@ -314,7 +356,7 @@ def test_open_error_keeps_workspace(
                     content = json.dumps(manifest).encode()
                 archive.writestr(name, content)
     else:
-        path.write_text("invalid project")
+        path.write_text("invalid project", encoding="utf-8")
     errors: list[str] = []
     monkeypatch.setattr(
         gui,
@@ -512,7 +554,7 @@ def test_close_clean_project_preserves_source_and_document(
     source_path = case.sample.source_path
     assert source_path is not None
     source_path.parent.mkdir()
-    source_path.write_text("synthetic original")
+    source_path.write_text("synthetic original", encoding="utf-8")
     path = tmp_path / "saved.ezqens"
     _save(window, case.project, path, monkeypatch)
     original = path.read_bytes()
@@ -523,7 +565,7 @@ def test_close_clean_project_preserves_source_and_document(
     assert not window.workspace.projects
     assert not window.close_project_action.isEnabled()
     assert (
-        source_path.read_text() == "synthetic original"
+        source_path.read_text(encoding="utf-8") == "synthetic original"
         and path.read_bytes() == original
     )
 
@@ -869,7 +911,7 @@ def _project_alias(path: Path, kind: str) -> Path:
         alias.hardlink_to(path)
     else:
         assert kind == "symlink"
-        alias.symlink_to(path)
+        _create_symlink(alias, path)
     return alias
 
 
@@ -986,7 +1028,7 @@ def test_plain_save_ignores_bad_recent(
     folder.mkdir()
     bad = folder / "broken.ezqens"
     if kind == "symlink loop":
-        bad.symlink_to(bad.name)
+        _create_symlink(bad, bad.name)
     else:
         bad.write_bytes(_GOLDEN.read_bytes())
     # Duplicate only the exact path being saved. The bad entry stays opaque.

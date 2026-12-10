@@ -625,7 +625,7 @@ def test_arbitrary_unit_label_preserves_declared_units_in_project_and_export(
 
     export = tmp_path / "sample.dat"
     window._write_export(ExportFile(ExportTarget(case.project, state), False), export)
-    assert f"I ({declared})" in export.read_text()
+    assert f"I ({declared})" in export.read_text(encoding="utf-8")
     assert state.dataset.intensity_unit == declared
 
     path = tmp_path / "units.ezqens"

@@ -229,6 +229,25 @@ def test_window_restore_fits_available_screen(tmp_path: Path) -> None:
     assert restored.screen().availableGeometry().contains(restored.frameGeometry())
 
 
+@pytest.mark.parametrize(
+    "state", [Qt.WindowState.WindowMaximized, Qt.WindowState.WindowFullScreen]
+)
+def test_window_restore_keeps_special_window_state(
+    tmp_path: Path, state: Qt.WindowState
+) -> None:
+    app = create_application()
+    settings = QSettings(str(tmp_path / "layout.ini"), QSettings.Format.IniFormat)
+    window = MainWindow(export_settings=settings)
+    window.setWindowState(state)
+    window.show()
+    app.processEvents()
+    settings.setValue("window/geometry", window.saveGeometry())
+    restored = MainWindow(export_settings=settings)
+    restored.show()
+    app.processEvents()
+    assert restored.windowState() & state
+
+
 def test_workspace_project_and_data_rows(
     case: Case, monkeypatch: pytest.MonkeyPatch
 ) -> None:

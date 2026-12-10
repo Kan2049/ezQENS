@@ -40,6 +40,7 @@ from ezqens.gui.dialogs import (
     filename_suffix,
     show_message_dialog,
 )
+from ezqens.gui.path_display import display_file_error, display_path
 from ezqens.gui.scientific_canvas import (
     SCIENTIFIC_BACKGROUND,
     SCIENTIFIC_MEASURED_COLOR,
@@ -380,7 +381,7 @@ def save_figure(
     except Exception as error:
         message = (
             "The figure was not saved. Any existing file at this location is "
-            f"unchanged.\n{error}"
+            f"unchanged.\n{display_file_error(error)}"
         )
         if isinstance(error, PermissionError):
             message += _LOCKED_FILE_HINT
@@ -440,7 +441,8 @@ def _confirm_replace(parent: QWidget, paths: tuple[Path, ...]) -> bool:
     return confirm_dialog(
         parent,
         "Replace Export Files",
-        "Replace these existing files?\n" + "\n".join(path.name for path in paths),
+        "Replace these existing files?\n"
+        + "\n".join(display_path(path, posix="name") for path in paths),
         accept_text="Replace",
         destructive=True,
     )
@@ -464,13 +466,16 @@ def write_exports(
     if len(files) == 1:
         message = (
             "The file was not written. Any existing file at this location is "
-            f"unchanged.\n{failures[0][1]}"
+            f"unchanged.\n{display_file_error(failures[0][1])}"
         )
     else:
         message = (
             f"{len(failures)} of {len(files)} files were not written. Any existing "
             "files at those locations are unchanged.\n"
-            + "\n".join(f"{path.name} — {error}" for path, error in failures)
+            + "\n".join(
+                f"{display_path(path, posix='name')} — {display_file_error(error)}"
+                for path, error in failures
+            )
         )
     if any(isinstance(error, PermissionError) for _, error in failures):
         message += _LOCKED_FILE_HINT

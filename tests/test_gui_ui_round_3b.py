@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import warnings
 from dataclasses import replace
 from pathlib import Path
@@ -36,7 +37,7 @@ from test_gui_export import case as case
 from test_gui_slice3_manual_fit import _transfer_metadata
 
 from ezqens.domain import DiagnosticSeverity, ImportDiagnostic
-from ezqens.gui import project_menu
+from ezqens.gui import path_display, project_menu
 from ezqens.gui.dataset_view import _draw_mask_overlay_column
 from ezqens.gui.icons import IconName
 from ezqens.gui.main_window import MainWindow
@@ -151,7 +152,7 @@ def test_fitted_styles_shared_with_autofit_and_svg(
     destination = tmp_path / "spectrum.svg"
     with patch("ezqens.gui.export_gui.choose_save_path", return_value=destination):
         window._save_displayed_figure("spectrum")
-    svg = destination.read_text()
+    svg = destination.read_text(encoding="utf-8")
     assert SCIENTIFIC_TOTAL_FIT_COLOR in svg and "#3a3a38" in svg
     assert (
         svg.index("stroke: #e8e8e8")
@@ -568,8 +569,8 @@ def test_welcome_inline_recent_preserves_geometry_and_keyboard_navigation(
 def test_recent_uses_platform_home_display_and_full_tooltips(
     case: Case, monkeypatch: pytest.MonkeyPatch, platform_name: str
 ) -> None:
-    monkeypatch.setattr(project_menu, "platform", platform_name, raising=False)
-    home = Path("/Synthetic/home")
+    monkeypatch.setattr(path_display, "platform", platform_name)
+    home = Path("/Synthetic/home").absolute()
     monkeypatch.setattr(Path, "home", lambda: home)
     path = str(home / "Beam & Time" / "Result.ezqens")
     outside = str(home.with_name("home-other") / "Other.ezqens")
@@ -631,7 +632,10 @@ def test_inline_recent_caps_width_preserves_name_and_paints_two_tones(
             == tokens_for(window._appearance_controller.current_scheme).border_subtle
         )
         long_row = recent.item(0)
-        assert long_row.toolTip() == long_path
+        expected_tooltip = (
+            str(Path(long_path).absolute()) if sys.platform == "win32" else long_path
+        )
+        assert long_row.toolTip() == expected_tooltip
         rect = recent.visualItemRect(long_row)
         folder, filename = project_menu.recent_row_parts(
             long_row.text(), recent.fontMetrics(), rect.width() - 12

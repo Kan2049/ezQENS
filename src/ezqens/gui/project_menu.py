@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from sys import platform
 
 from PySide6.QtCore import (
     QModelIndex,
@@ -38,6 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from ezqens.gui.icons import IconName, load_icon
+from ezqens.gui.path_display import display_path
 from ezqens.gui.theme import (
     DEFAULT_LAYOUT_TOKENS,
     AppearanceController,
@@ -51,18 +51,6 @@ _RECENT_ROW_INSET = 6
 
 def _recent_row_height(metrics: QFontMetrics) -> int:
     return metrics.height() + 4
-
-
-def recent_display_path(path: str) -> str:
-    """Abbreviate the local home directory for display only."""
-
-    if platform not in ("darwin", "linux"):
-        return path
-    try:
-        relative = Path(path).relative_to(Path.home())
-    except (ValueError, RuntimeError):
-        return path
-    return "~" if relative == Path() else f"~/{relative.as_posix()}"
 
 
 class WelcomePane(QWidget):
@@ -261,12 +249,12 @@ class WelcomeRecentList(QListWidget):
     def set_paths(self, paths: list[str]) -> None:
         self.clear()
         for path in paths:
-            display = recent_display_path(path).translate(
+            display = display_path(path, posix="home").translate(
                 str.maketrans("\t\n\r", "   ")
             )
             row = QListWidgetItem(display)
             row.setData(_RECENT_PATH_ROLE, path)
-            row.setToolTip(path)
+            row.setToolTip(display_path(path))
             self.addItem(row)
         if paths:
             self.addItem("Clear Menu")

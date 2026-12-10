@@ -499,7 +499,7 @@ def test_boundary_return_keeps_focus_in_editor(case: Case) -> None:
 
 def test_requirements_document_q_drafts_and_quit_order() -> None:
     doc = Path(__file__).parents[1] / "docs" / "product_requirements.md"
-    text = " ".join(doc.read_text().split())
+    text = " ".join(doc.read_text(encoding="utf-8").split())
     assert "one unapplied draft per dataset" in text
     assert (
         "Run Fit, Fit to All Q, and AutoFit are unavailable "
