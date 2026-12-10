@@ -573,13 +573,11 @@ The direct AutoFit B0 topology remains CONSTANT. An applied B0 Current Fit
 retains the frozen editable Manual representation: LINEAR with the fitted
 Offset and an exact fixed-zero Slope. No Multi-Q-specific B0 topology is added.
 
-Model composition is mandatory for a branch. User-selected Method categories may
-also be transferred where applicable, including user bounds, Free/Fixed state
-and fixed values, parameter relationships, Resolution, Q-bin configuration,
-and fitting selection/context. When user-bound transfer is off, a target retains
-its own user-bound state; when on, the source Method's user bounds overwrite the
-target state. Group-local scientific/core constraints are always recomputed and
-remain authoritative.
+Model composition is mandatory for a branch. The generic Method application
+API has its own optional transfer categories; v1.0 does not expose that API as
+a desktop fitting action. Manual Fit to All Q does not transfer Resolution,
+Q bins, or fitting selections. Target-local scientific/core constraints remain
+authoritative.
 
 Manual Fit to All Q resolves Bounds, Fixed and Chain independently of Method
 application. Target settings match by visible slot, not component identity.
@@ -806,14 +804,17 @@ model_max = E_sample_max - E_res_min
 The zero-centered intrinsic-model lattice covers these bounds with no more
 than the deterministic spacing-alignment extension required at either side.
 It is fixed by physical coordinates and never moves with a future `E0` fit
-parameter. A future shift is evaluated as the fixed convolved profile at
+parameter. A shift is evaluated as the fixed convolved profile at
 `E_sample - E0`.
 
-The accepted M3 resolution is linearly interpolated onto its temporary uniform
-representation, is exactly zero outside accepted support, and receives a small
-representation-only correction back to unit numerical area. This does not
-alter or reinterpret the M3 measurement. Resolution, theory, and sample energy
-coordinates are never recentered, and no missing tails are extrapolated.
+The convolution plan resamples the accepted measured Resolution on a temporary
+uniform grid, with zero fill at grid nodes outside the measured support, and
+renormalizes that grid copy to unit numerical area. The elastic term evaluates
+the shifted grid copy by linear interpolation, not the measured points
+directly. Interpolation between a nonzero grid node and its zero-filled
+neighbor can extend to the next grid node; the elastic curve is not promised
+to be exactly zero immediately outside the accepted measured support. No
+measured tails are extrapolated, and no measured coordinates are recentered.
 
 For Lorentzian FWHM `Gamma > 0`, M4 uses `gamma = Gamma / 2` locally and the
 analytic average probability density in each model-grid cell:
@@ -844,8 +845,8 @@ analytic Gaussian, Lorentzian, or ideal resolution source also remains deferred
 and has no M3/M4 registry or fallback.
 
 Finite model domains capture less than the infinite area of sufficiently broad
-Lorentzian tails. Future Milestone-5 amplitude semantics must account for this
-explicitly and must not silently renormalize a truncated numerical model array.
+Lorentzian tails. Amplitudes retain the intrinsic integrated-area meaning; a
+truncated numerical model array is not silently renormalized.
 
 ## 10. Post-v1.0 molecular coordinates — provisional
 

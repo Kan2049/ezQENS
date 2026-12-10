@@ -363,7 +363,7 @@ full linear length, energy unit, and approximate temporary working memory.
 
 `ConvolvedProfile` contains one read-only full linear-convolution energy/value
 pair and its uniform spacing. It evaluates the fixed profile linearly at
-arbitrary finite target coordinates, including future `target - E0` queries,
+arbitrary finite target coordinates, including `target - E0` queries,
 only when those coordinates remain inside the calculated physical domain.
 Neither value stores sample intensity/uncertainty, modifies source arrays,
 duplicates M3 normalized source state for persistence, or owns fit/model/Q/GUI
@@ -548,7 +548,8 @@ components like the anchor through their typed identities.
 been materialized into the target's seeded model. A blocker detected before
 that operation records no seed group. An optimizer-unsuccessful Result remains
 failed evidence and never replaces the nearest successful same-side seed.
-`EXCLUDED`, manual-refit and selected-result state belong to later M6 slices.
+Explicit fit exclusions and selected-result state are supported by the
+subsequent workflow. An excluded group never seeds a later fit.
 
 M6-S4 implements immutable `DerivedQENSResult` and `DerivedQENSPoint` values as
 a read-only view over one existing `MultiQBranchResult` and its explicit
@@ -574,7 +575,7 @@ uncertainty, never zero. `derive_qens(branch_result, q_bins)` performs no fit,
 seeding, interpolation, smoothing, ranking, component rematching, or source
 mutation.
 
-### 4.6 Application/workflow state — pre-GUI
+### 4.6 Application/workflow state
 
 The GUI-independent workflow layer uses small immutable values without adding
 application identity to the scientific `ReducedDataset` model:
@@ -967,10 +968,11 @@ ReducedDataset -> optional text import metadata + diagnostics
 EdgePaddingDetectionResult -> ordered SpectrumPaddingResult
 SpectrumPaddingResult -> one Spectrum by group order/identity
 
-future milestone sequence:
+v1.0 fitting and export sequence:
 ReducedDataset + QBins -> FittingSelection + PreparedResolution
-  -> FitConfiguration -> FitResult -> MultiQBranchResult
-  -> DerivedQENSResult -> reports/exports + lightweight reproducibility
+  -> SpectralModelDefinition -> FitResult -> per-Q Result evidence
+  -> derived quantities, visualization and exports
+Project + workflow state -> self-contained v1 Project file
 
 later, if explicitly approved:
 DerivedQENSResult -> selected temporal/spatial dynamics analysis
@@ -981,8 +983,8 @@ molecular/structure input -> automatic candidate inference
 
 ## 7. Acceptance criteria
 
-- `ReducedDataset` / `Spectrum` is the only current downstream scientific
-  boundary.
+- `ReducedDataset` / `Spectrum` is the common downstream input boundary for
+  measured data.
 - Sample and resolution roles are explicit and consistent.
 - Arrays and invalid masks are immutable, exact, equal-length, and nonempty.
 - Invalid uncertainty is finite-and-positive only and is never repaired.

@@ -1,6 +1,10 @@
 # Validation Notebook Maintenance After Each Milestone
 
-The project's Jupyter validation notebook is a persistent human-facing integration test and scientific demonstration of the current `ezqens` API.
+The project's local-only Jupyter validation notebook is a human-facing
+integration test and scientific demonstration of the current `ezqens` API.
+The M6 Multi-Q notebook and private benchmark remain ignored. The public
+synthetic release examples supplement them; they are not a substitute for
+real-data validation.
 
 It must evolve together with production code.
 

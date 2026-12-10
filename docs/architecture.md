@@ -66,28 +66,23 @@ not require unrelated core changes. This is an extension-seam rule, not
 permission to build registries, factories, plugins, or adapter hierarchies
 before concrete implementations need them.
 
-## 3. Current and near-term package boundaries
-
-The names below include current boundaries and explicitly marked near-term
-targets; a listed boundary does not imply that every later-M6 module exists.
+## 3. Current package boundaries
 
 ```text
 ezqens/
   domain/              typed scientific values and validation
   io/
-    importers/         reduced DAVE and generic ASCII inputs
-    exporters/         tables, machine-readable output, review reports
+    importers/         reduced DAVE, Mantid XYE and generic ASCII inputs
+    q_bins.py          DAVE Q-bin parameter import
   preprocessing/       input validation, ranges, masks, explicit transforms
   resolution/          resolution processing and sample-group association
-  spectral/            component definitions and spectral evaluation
   convolution/         grid construction and linear numerical convolution
-  fitting/             optimizer adapters and fit orchestration
-  diagnostics/         residual statistics, information criteria, warnings
+  fitting/             model evaluation, optimizers, diagnostics and AutoFit
   batch/               sequential independent per-Q execution
   derived/             FWHM-to-tau and experimental EISF
-  reporting/           GUI-neutral tables, plots, and export view models
-  workflow/            GUI-independent project and Manual Fit use cases
-  gui/                 PySide6 views/controllers/adapters, added later
+  visualization/       GUI-independent data and Resolution inspection
+  workflow/            project, fitting use cases, export and persistence
+  gui/                 PySide6 views/controllers/adapters
 ```
 
 ### 3.1 Domain
@@ -162,9 +157,10 @@ raw source -> source-specific reduction -> ReducedDataset -> scientific core
 Future reduction learns only the required behavior from Mantid, DAVE, facility
 software, and documented algorithms; it does not reproduce their architectures.
 
-Exporters consume result/report models; they do not recompute fits. Every
-scientific export includes units, FWHM labels, exclusions, warnings, software
-version, and sufficient analysis/result context for traceability.
+`workflow.export` consumes stored Results and derived values; it does not
+recompute fits. Export headers include units, warnings, software version, and
+the applicable analysis context. Result data exports include fitting masks;
+measured-only exports do not include fit columns.
 
 Export and visualization are first-class evolving boundaries. v1.0 exports
 measured data, fit curves and residuals, fitted parameters, and experimental
@@ -230,7 +226,7 @@ preparation boundary.
 
 ### 3.4 Spectral models and convolution
 
-`spectral` defines optional elastic, Lorentzian, and background components in
+`fitting` defines optional elastic, Lorentzian, and background components in
 terms of integrated areas and FWHM parameters. Elastic and background use stable
 singleton function identities; every Manual Lorentzian owns a stable machine
 identity independent of tuple position or display order. Typed parameter
@@ -243,7 +239,7 @@ structure, a declared `CenterGroup`, or an explicit `ParameterTieGroup`.
 Components expose identity-keyed numerical evaluation but know nothing about
 optimizers or GUI-master state.
 
-For unit-area processed resolution `R_Q`, the elastic evaluator returns
+For the convolution plan's unit-area grid copy `R_Q`, the elastic evaluator returns
 `A_elastic * R_Q(E - E0)` directly; it never constructs a discrete numerical
 delta. Each quasielastic evaluator returns
 `A_i * [R_Q convolved with L_i](E - E_i)` for a unit-area Lorentzian with FWHM
@@ -351,8 +347,8 @@ substantially later extension and does not shape current modules.
 
 ### 3.7 Application and GUI
 
-`workflow` owns the minimal immutable application state and GUI-independent use
-cases needed before the first Manual Fit screen. Stable project-local dataset
+`workflow` owns immutable application state and the GUI-independent fitting,
+export and Project save/open use cases. Stable project-local dataset
 identities are separate from immutable `ReducedDataset` values. A Sample has no
 implicit Resolution: `apply_resolution(...)` records one explicit sample-level
 association only after the existing exact Q-association rules pass. Replacement
@@ -394,8 +390,8 @@ free-parameter Current/initial values belong to execution state, while a fixed
 value remains part of its fixed constraint. A Result belongs to concrete data
 and fitting scope and is not rewritten when its Method changes. AutoFit and
 Manual Fit are alternative creation/refinement paths into this common
-Method/Result lifecycle. Re-running an edited Current Fit replaces the Current
-Result unless the user explicitly saves an additional Result.
+Method/Result lifecycle. Re-running an edited Single-Q fit replaces only that
+Q in the active item's working Result; saving is a separate action.
 
 The PySide6 GUI contains presentation and interaction only. Its principal
 screens are Import, Spectrum Fit, Batch Results, and Export/Analysis Summary.

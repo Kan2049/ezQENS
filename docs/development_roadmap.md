@@ -705,8 +705,8 @@ Validated GUI views include Q-by-Q fit and residual inspection, fit status,
 AutoFit branch comparison, and the Parameter Viewer for fitted parameters and
 derived FWHM(Q), relaxation time, and EISF(Q).
 
-After Milestone 6, the desktop GUI may become the primary interactive workflow
-while Python/Jupyter usage remains fully supported.
+The desktop GUI provides the v1.0 interactive workflow, backed by the same
+scientific core used from Python/Jupyter.
 
 ---
 
@@ -733,9 +733,12 @@ Required release capabilities are:
   including representative PSI FOCUS and ILL IN5/IN16 workflows where
   available, without instrument-specific core assumptions.
 
-Detailed GUI, export, and packaging work is refined as it becomes active.
-Raw-data reduction, automatic molecular interpretation, and dynamics models
-are outside v1.0.
+The v1.0 scope includes reduced-data import and metadata/Q assignment, explicit
+Resolution application, masking, Single-Q and Multi-Q fitting, Result
+inspection and derived quantities, shareable exports, and self-contained
+Project save/open. Raw-data reduction, automatic molecular interpretation,
+dynamics-model fitting, Resolution energy cuts, and the Q-rebin GUI are
+outside v1.0. The constrained Q-rebin core remains in place and tested.
 
 ---
 
@@ -861,9 +864,20 @@ raw-data capabilities.
 
 ## 13. Post-v1.0 application capabilities — provisional
 
-Planned for v1.1: restore the Q-rebin GUI and add one energy cut per Resolution,
-shared by its Samples. Resuming cut work requires per-Q starting bounds when
-the uncut kernel fails QC.
+Planned for v1.1:
+
+* First slice: FWHM weighted average.
+* Restore the Q-rebin GUI and add one energy cut per Resolution, shared by
+  its Samples. Resuming cut work requires per-Q starting bounds when the
+  uncut kernel fails QC.
+* Add a core seam for mask and fitting-selection diagnostics. Decide whether
+  one unusable group should block fitting for the whole Sample.
+* Review AutoFit identifiability when 2L areas are strongly correlated but
+  FWHM and EISF are well determined. Consider an explicit option to share
+  FWHM across Q, separate from the independent per-Q v1.0 fits.
+* Carry forward the pre-release audit leftovers: Q-bin read-error wording,
+  derived arithmetic without squared intermediates, releasing the Resolution
+  cache on Project close, MINOR-3/4, and the code NOTEs.
 
 Possible later product work includes:
 

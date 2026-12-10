@@ -506,7 +506,8 @@ Verify that component identities and numbering remain those of the anchor
 topology across each branch, including ambiguous decompositions; no automatic
 FWHM/area rematching or relabeling may occur.
 
-Test selective Method application. Model topology is mandatory. With user-bound
+Test the generic Method application API separately from the desktop workflow.
+Model topology is mandatory. With user-bound
 transfer off, each target retains its own user-bound state; with transfer on,
 the source Method state overwrites it. In both cases, target-local scientific
 constraints are recomputed and remain authoritative.
@@ -672,8 +673,9 @@ between Best Supported and Most Recommended.
 
 Independent anchor-outward results; nearest-success branch seeding; failure and
 cancellation lifecycle; anchor-only AutoFit discovery; independent candidate
-branches; component-identity continuity; selective Method transfer; Current
-Result replacement versus explicit Save as New; FWHM/tau/EISF convention tests;
+branches; component-identity continuity; selective Manual Fit-to-all-Q
+transfer; Current Result replacement versus explicit Save as New; FWHM/tau/EISF
+convention tests;
 and distinct fit/derived exclusion scopes.
 
 The M6-S1 executor gate specifically covers middle and edge anchors, independent
@@ -690,6 +692,9 @@ Gates A–D plus guided GUI delegation to the core, durable data and parameter
 exports meeting §9, user/scientific documentation, representative external-user
 validation, minimal Project save/open, and supported macOS/Windows packages.
 Dynamics models are not a v1.0 gate.
+The Windows CI suite checks the locked Python environment and offscreen Qt
+behavior; it does not replace testing the distributed package or external-user
+validation.
 
 ### Gate F: later capabilities — provisional
 
