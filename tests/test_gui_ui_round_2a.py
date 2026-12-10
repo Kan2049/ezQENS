@@ -6,10 +6,11 @@ import ast
 import re
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QRect, QSettings, QSize, Qt
+from PySide6.QtCore import QDir, QEvent, QPoint, QRect, QSettings, QSize, Qt
 from PySide6.QtGui import QColor, QHelpEvent, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -35,7 +36,8 @@ from ezqens.fitting import (
     ManualParameterIntent,
     ParameterFamily,
 )
-from ezqens.gui import MainWindow, create_application
+from ezqens.gui import MainWindow, create_application, path_display
+from ezqens.gui import main_window as gui
 from ezqens.gui import workspace as workspace_module
 from ezqens.gui.manual_fit import ManualFitLifecycle
 from ezqens.gui.manual_fit_all_q import FitAllQTransferDialog
@@ -754,6 +756,50 @@ def test_open_inspector_keeps_resolution_name_and_button_at_splitter_minimum(
         )
     assert len(name.text().replace("…", "")) >= 3 and "…" in name.text()
     assert name.toolTip() == filename
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
+def test_inspector_source_and_resolution_show_filenames(
+    case: Case, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    monkeypatch.setattr(gui, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(path_display, "platform", platform)
+    directory = "experiment" * 12
+    if platform == "win32":
+        monkeypatch.setattr(
+            QDir, "toNativeSeparators", lambda path: path.replace("/", "\\")
+        )
+        sample_path = tmp_path / f"{directory}\\sample.dat"
+        resolution_path = tmp_path / f"{directory}\\resolution.dat"
+    else:
+        sample_path = tmp_path / directory / "sample.dat"
+        resolution_path = tmp_path / directory / "resolution.dat"
+
+    window = case.window
+    window.resize(1440, 900)
+    sample = window.workspace.add_dataset(
+        case.project, case.sample.dataset, source_path=sample_path
+    )
+    resolution = window.workspace.add_dataset(
+        case.project, case.resolution.dataset, source_path=resolution_path
+    )
+    assert window.open_dataset(case.project, sample)
+    window.inspector_button.setChecked(True)
+    assert window.apply_resolution_for_sample(case.project, sample, resolution)
+    QApplication.processEvents()
+
+    source = window.inspector_context_label
+    name = window.inspector_resolution_label
+    assert source.isVisible() and name.isVisible()
+    assert source.minimumSizeHint().width() <= window.inspector.width()
+    assert source.text().splitlines()[2] == "Source: sample.dat"
+    assert name.text() == "resolution.dat"
+    if platform == "win32":
+        assert source.toolTip() == "Source: " + str(sample_path).replace("/", "\\")
+        assert name.toolTip() == str(resolution_path).replace("/", "\\")
+    else:
+        assert source.toolTip() == f"Source: {sample_path}"
+        assert name.toolTip() == "resolution.dat"
 
 
 def _drag_inspector_to_minimum(window: MainWindow) -> None:

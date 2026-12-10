@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from threading import Event
 from uuid import uuid4
 
@@ -697,8 +697,8 @@ class _InspectorResolutionRow(QWidget):
         self._row_layout.addWidget(name, 1)
         self._row_layout.addWidget(button)
 
-    def set_name(self, text: str) -> None:
-        self._name.setToolTip(text)
+    def set_name(self, text: str, *, tooltip: str | None = None) -> None:
+        self._name.setToolTip(text if tooltip is None else tooltip)
         self._name.setAccessibleName(text)
         self._display_name = re.sub(r"\r\n|[\r\n\t\v\f\x85\u2028\u2029]", " ", text)
         self._elide_name()
@@ -6414,15 +6414,18 @@ class MainWindow(QMainWindow):
                 None,
             )
             filename = "Resolution"
+            tooltip = None
             if resolution is not None:
                 metadata = resolution.dataset.source_metadata
                 filename = (
-                    resolution.source_path.name
+                    _inspector_source_filename(resolution.source_path)
                     if resolution.source_path is not None
                     else (metadata.source_filename if metadata is not None else None)
                     or resolution.name
                 )
-            self._inspector_resolution_row.set_name(filename)
+                if sys.platform == "win32" and resolution.source_path is not None:
+                    tooltip = display_path(resolution.source_path)
+            self._inspector_resolution_row.set_name(filename, tooltip=tooltip)
         self._sync_inspector_context_visibility()
 
     def _displayed_figure(self, role: str) -> _FigureView | None:
@@ -7287,13 +7290,17 @@ def _supported_reduced_data_files(directory: Path) -> tuple[Path, ...]:
     )
 
 
+def _inspector_source_filename(path: str | Path) -> str:
+    return PureWindowsPath(path).name if sys.platform == "win32" else Path(path).name
+
+
 def _dataset_source_detail(dataset: DatasetState) -> str:
     if dataset.source_path is not None:
-        return f"Source: {display_path(dataset.source_path, posix='name')}"
+        return f"Source: {_inspector_source_filename(dataset.source_path)}"
     source = dataset.dataset.source_reference
     if source is None:
         return "Source unavailable"
-    return f"Source: {Path(source).name}"
+    return f"Source: {_inspector_source_filename(source)}"
 
 
 def _dataset_source_tooltip(dataset: DatasetState) -> str:
