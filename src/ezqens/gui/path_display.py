@@ -11,7 +11,7 @@ def display_path(
     path: str | Path, *, posix: Literal["full", "home", "name"] = "full"
 ) -> str:
     if platform == "win32":
-        return QDir.toNativeSeparators(str(Path(path).absolute()))
+        return QDir.toNativeSeparators(str(path))
     if posix == "name":
         return Path(path).name
     if posix == "home" and platform in ("darwin", "linux"):

@@ -758,9 +758,22 @@ def test_open_inspector_keeps_resolution_name_and_button_at_splitter_minimum(
     assert name.toolTip() == filename
 
 
-@pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
+@pytest.mark.parametrize(
+    ("platform", "windows_source"),
+    [
+        ("win32", True),
+        ("darwin", False),
+        ("linux", False),
+        ("darwin", True),
+        ("linux", True),
+    ],
+)
 def test_inspector_source_and_resolution_show_filenames(
-    case: Case, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+    case: Case,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    windows_source: bool,
 ) -> None:
     monkeypatch.setattr(gui, "sys", SimpleNamespace(platform=platform))
     monkeypatch.setattr(path_display, "platform", platform)
@@ -769,8 +782,9 @@ def test_inspector_source_and_resolution_show_filenames(
         monkeypatch.setattr(
             QDir, "toNativeSeparators", lambda path: path.replace("/", "\\")
         )
-        sample_path = tmp_path / f"{directory}\\sample.dat"
-        resolution_path = tmp_path / f"{directory}\\resolution.dat"
+    if windows_source:
+        sample_path = Path(f"C:\\{directory}\\sample.dat")
+        resolution_path = Path(f"C:\\{directory}\\resolution.dat")
     else:
         sample_path = tmp_path / directory / "sample.dat"
         resolution_path = tmp_path / directory / "resolution.dat"
@@ -800,6 +814,25 @@ def test_inspector_source_and_resolution_show_filenames(
     else:
         assert source.toolTip() == f"Source: {sample_path}"
         assert name.toolTip() == "resolution.dat"
+
+
+def test_windows_display_preserves_posix_path_without_adding_drive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(path_display, "platform", "win32")
+    monkeypatch.setattr(
+        QDir, "toNativeSeparators", lambda path: path.replace("/", "\\")
+    )
+    # Model the drive that Windows Path.absolute() would otherwise insert.
+    monkeypatch.setattr(
+        path_display,
+        "Path",
+        lambda path: SimpleNamespace(absolute=lambda: f"C:{path}"),
+    )
+    assert (
+        path_display.display_path("/Users/Synthetic/Beam Time/sample.dat")
+        == r"\Users\Synthetic\Beam Time\sample.dat"
+    )
 
 
 def _drag_inspector_to_minimum(window: MainWindow) -> None:

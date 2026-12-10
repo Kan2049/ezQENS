@@ -633,7 +633,7 @@ def test_inline_recent_caps_width_preserves_name_and_paints_two_tones(
         )
         long_row = recent.item(0)
         expected_tooltip = (
-            str(Path(long_path).absolute()) if sys.platform == "win32" else long_path
+            long_path.replace("/", "\\") if sys.platform == "win32" else long_path
         )
         assert long_row.toolTip() == expected_tooltip
         rect = recent.visualItemRect(long_row)

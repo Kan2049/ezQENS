@@ -7291,7 +7291,7 @@ def _supported_reduced_data_files(directory: Path) -> tuple[Path, ...]:
 
 
 def _inspector_source_filename(path: str | Path) -> str:
-    return PureWindowsPath(path).name if sys.platform == "win32" else Path(path).name
+    return PureWindowsPath(path).name
 
 
 def _dataset_source_detail(dataset: DatasetState) -> str:
