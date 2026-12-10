@@ -97,6 +97,7 @@ from ezqens.gui.scientific_canvas import (
     zoom_limits,
 )
 from ezqens.gui.theme import Q_NAVIGATION_SELECTION
+from ezqens.gui.unexpected_error import WorkerFailure
 from ezqens.workflow import (
     AutoFitCandidateBranchResult,
     ManualFitDraft,
@@ -337,7 +338,7 @@ class _SelectedCandidatesWorker(QObject):
                 progress_callback=self._publish_progress,
             )
         except Exception as error:  # noqa: BLE001 - transported to the GUI thread
-            self.failed.emit(error)
+            self.failed.emit(WorkerFailure.capture(error))
         else:
             self.completed.emit(result)
 
@@ -413,11 +414,12 @@ class AutoFitCandidateDialog(QDialog):
         self._finalized = False
         self._cancel_event: Event | None = None
         self._run_events = RunEventQueue(self)
+        self._dispose_after_run = False
         self._worker: _SelectedCandidatesWorker | None = None
         self._worker_thread: QThread | None = None
         self._run_candidates: tuple[StandardModelCandidate, ...] = ()
         self._run_result: SelectedAutoFitMultiQResult | None = None
-        self._run_error: Exception | None = None
+        self._run_error: WorkerFailure | None = None
         self._run_generation = 0
         self._active_run_generation: int | None = None
         self._live_processed_groups: dict[StandardModelCandidate, set[int]] = {}
@@ -1923,7 +1925,7 @@ class AutoFitCandidateDialog(QDialog):
         self.cancel_button.setText("Cancel Run")
         self._sync_controls()
 
-        thread = QThread(self)
+        thread = QThread()
         worker = _SelectedCandidatesWorker(
             self._project,
             self._draft,
@@ -1936,12 +1938,12 @@ class AutoFitCandidateDialog(QDialog):
         thread.started.connect(worker.run)
         worker.progress.connect(self._execution_progress)
         worker.completed.connect(self._execution_completed)
-        worker.failed.connect(self._execution_failed)
+        worker.failed.connect(self._on_worker_failed)
         worker.completed.connect(thread.quit)
         worker.failed.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
-        thread.finished.connect(self._execution_thread_finished)
+        thread.finished.connect(
+            self._execution_thread_finished, Qt.ConnectionType.QueuedConnection
+        )
         self._worker_thread = thread
         self._worker = worker
         thread.start()
@@ -1989,45 +1991,64 @@ class AutoFitCandidateDialog(QDialog):
         if self._run_events.defer(partial(self._execution_completed, result)):
             return
         if not isinstance(result, SelectedAutoFitMultiQResult):
-            self._run_error = TypeError(
+            self._run_error = WorkerFailure(
                 "selected-candidate worker returned an unexpected result"
             )
-            self._live_processed_groups.clear()
-            self._update_calculated_groups()
+            self._publish_terminal_status(f"Run failed: {self._run_error.message}")
             return
         self._run_result = result
         for branch in result.branches:
             self._executed_branches[branch.candidate] = branch
             self._derived_results.pop(branch.candidate, None)
-        self._live_processed_groups.clear()
-        self._update_calculated_groups()
-        self.selection_status_label.setText(
+        self._publish_terminal_status(
             "Run canceled. Finished candidates were kept."
             if result.status is MultiQExecutionStatus.CANCELLED
             else "Selected candidates are available across Q."
         )
 
     @Slot(object)
-    def _execution_failed(self, error: object) -> None:
-        if self._run_events.defer(partial(self._execution_failed, error)):
+    def _on_worker_failed(self, failure: WorkerFailure) -> None:
+        failure.show_report()
+        self._execution_failed(failure)
+
+    def _execution_failed(self, failure: WorkerFailure) -> None:
+        if self._run_events.defer(partial(self._execution_failed, failure)):
             return
-        self._run_error = (
-            error if isinstance(error, Exception) else RuntimeError(str(error))
-        )
+        self._run_error = failure
+        self._publish_terminal_status(f"Run failed: {failure.message}")
+
+    def _publish_terminal_status(self, message: str) -> None:
         self._live_processed_groups.clear()
-        self._update_calculated_groups()
-        self.selection_status_label.setText(f"Run failed: {self._run_error}")
+        try:
+            self._update_calculated_groups()
+            self.selection_status_label.setText(message)
+        except Exception:
+            self._save_after_run = False
+            raise
+
+    def dispose_after_execution(self) -> None:
+        if self._worker_thread is None:
+            self.deleteLater()
+        else:
+            self._dispose_after_run = True
 
     @Slot()
     def _execution_thread_finished(self) -> None:
         # Physical lifetime does not wait for presentation replay.
+        thread = self._worker_thread
+        if thread is not None:
+            thread.wait()
         self._worker = None
         self._worker_thread = None
-        if self._run_events.defer(partial(self._execution_thread_finished)):
+        if self._dispose_after_run:
+            self.deleteLater()
+            return
+        self._finish_execution_presentation()
+
+    def _finish_execution_presentation(self) -> None:
+        if self._run_events.defer(self._finish_execution_presentation):
             return
         self._running = False
-        self._worker = None
-        self._worker_thread = None
         self.running_changed.emit()
         self._cancel_event = None
         self._active_run_generation = None
@@ -2035,10 +2056,15 @@ class AutoFitCandidateDialog(QDialog):
         self.progress_bar.hide()
         self.cancel_button.setText("Cancel")
         self.cancel_button.setEnabled(True)
-        self._update_candidate_rows()
-        self._sync_controls()
+        save_after_run, self._save_after_run = self._save_after_run, False
+        try:
+            self._update_candidate_rows()
+        finally:
+            self._sync_controls()
         if self._run_error is not None:
-            self.selection_status_label.setText(f"Run failed: {self._run_error}")
+            self.selection_status_label.setText(
+                f"Run failed: {self._run_error.message}"
+            )
         elif self._run_result is not None:
             self.selection_status_label.setText(
                 "Run canceled. Finished candidates were kept."
@@ -2046,7 +2072,6 @@ class AutoFitCandidateDialog(QDialog):
                 else "Selected candidates are available across Q."
             )
         self._draw_comparison()
-        save_after_run, self._save_after_run = self._save_after_run, False
         if (
             save_after_run
             and self._run_error is None

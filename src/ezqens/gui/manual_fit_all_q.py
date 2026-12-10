@@ -47,6 +47,7 @@ from ezqens.gui.manual_fit import (
     manual_tie_color,
     manual_tie_label,
 )
+from ezqens.gui.unexpected_error import WorkerFailure
 from ezqens.workflow import (
     ActiveTransferableConstraints,
     ManualFitDraft,
@@ -651,6 +652,6 @@ class FitAllQWorker(QObject):
                 ),
             )
         except Exception as error:  # noqa: BLE001 - transported to the GUI thread
-            self.failed.emit(self._generation, error)
+            self.failed.emit(self._generation, WorkerFailure.capture(error))
         else:
             self.completed.emit(self._generation, result)

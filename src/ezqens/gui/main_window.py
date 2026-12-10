@@ -26,6 +26,7 @@ from PySide6.QtCore import (
     Qt,
     QThread,
     QTimer,
+    Slot,
 )
 from PySide6.QtGui import (
     QAction,
@@ -153,6 +154,7 @@ from ezqens.gui.theme import (
     indicator_tokens_for,
     tokens_for,
 )
+from ezqens.gui.unexpected_error import WorkerFailure
 from ezqens.gui.units_editor import SourceUnitsDialog
 from ezqens.gui.workspace import (
     DatasetState,
@@ -1038,6 +1040,7 @@ class MainWindow(QMainWindow):
         self.workspace.mask_edit_requested.connect(self.show_mask_editor)
         self.workspace.manual_fit_requested.connect(self.show_manual_fit)
         self.workspace.auto_fit_requested.connect(self.show_auto_fit)
+        self.workspace.auto_fit_availability = self._auto_fit_entry_for
         self.workspace.apply_resolution_requested.connect(
             self.apply_resolution_for_sample
         )
@@ -1118,6 +1121,25 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt virtual.
         """Cancel active work and close only after its QThread has stopped."""
 
+        event.ignore()
+        try:
+            if not self._prepare_window_close():
+                return
+        except Exception as error:  # noqa: BLE001 - prevent closing on prompt errors
+            sys.excepthook(type(error), error, error.__traceback__)
+            return
+        if isValid(self.dataset_view):
+            self.dataset_view.cancel_canvas_gestures()
+        if self._appearance_listener_connected:
+            self._appearance_controller.theme_changed.disconnect(self._on_theme_changed)
+            self._appearance_listener_connected = False
+        if self.parameter_viewer is not None:
+            self.parameter_viewer.close()
+        super().closeEvent(event)
+        if event.isAccepted():
+            self._save_window_layout()
+
+    def _prepare_window_close(self) -> bool:
         self.manual_fit_editor.commit_pending_parameter_edit()
         thread = self._fit_all_q_thread
         if (
@@ -1138,10 +1160,9 @@ class MainWindow(QMainWindow):
                 )
                 != "stop"
             ):
-                event.ignore()
-                return
+                return False
         thread = self._fit_all_q_thread
-        if thread is not None and thread.isRunning():
+        if thread is not None:
             self._fit_all_q_close_pending = True
             self._fit_all_q_generation += 1
             self._active_fit_all_q_generation = None
@@ -1151,23 +1172,10 @@ class MainWindow(QMainWindow):
             self.setEnabled(False)
             if self._fit_all_q_cancel_event is not None:
                 self._fit_all_q_cancel_event.set()
-            event.ignore()
-            return
+            return False
 
         self.setEnabled(True)
-        if not self._resolve_quit():
-            event.ignore()
-            return
-        if isValid(self.dataset_view):
-            self.dataset_view.cancel_canvas_gestures()
-        if self._appearance_listener_connected:
-            self._appearance_controller.theme_changed.disconnect(self._on_theme_changed)
-            self._appearance_listener_connected = False
-        if self.parameter_viewer is not None:
-            self.parameter_viewer.close()
-        super().closeEvent(event)
-        if event.isAccepted():
-            self._save_window_layout()
+        return self._resolve_quit()
 
     def _restore_window_layout(self) -> None:
         settings = self._export_settings
@@ -2865,10 +2873,10 @@ class MainWindow(QMainWindow):
         """Evaluate and explicitly adopt one candidate for the current Group."""
 
         self.manual_fit_editor.commit_pending_parameter_edit()
-        if self._fit_all_q_mutation_blocked() or self._has_unsaved_mask_edits():
-            return None
         target_project, target_dataset = self._editing_target(project, dataset)
         if target_project is None or target_dataset is None:
+            return
+        if not self._auto_fit_entry_for(target_project, target_dataset)[0]:
             return
         if (
             target_project is not self._open_project
@@ -2909,11 +2917,7 @@ class MainWindow(QMainWindow):
         try:
             dialog.exec()
         finally:
-            thread = dialog._worker_thread
-            if thread is not None and thread.isRunning():
-                thread.finished.connect(dialog.deleteLater)
-            else:
-                dialog.deleteLater()
+            dialog.dispose_after_execution()
 
     def _create_auto_fit_dialog(
         self,
@@ -3427,6 +3431,7 @@ class MainWindow(QMainWindow):
 
         if (
             self._active_fit_all_q_generation is not None
+            or self._fit_all_q_thread is not None
             or self._has_unresolved_fitting_context_draft()
         ):
             return False
@@ -3621,6 +3626,7 @@ class MainWindow(QMainWindow):
         if (
             self._open_project is None
             or self._active_fit_all_q_generation is not None
+            or self._fit_all_q_thread is not None
             or self._has_unresolved_fitting_context_draft()
         ):
             return
@@ -3649,18 +3655,17 @@ class MainWindow(QMainWindow):
             generation,
             fit_excluded_groups=fit_excluded_groups,
         )
-        thread = QThread(self)
+        thread = QThread()
         worker.moveToThread(thread)
         worker.group_started.connect(self._on_fit_all_q_group_started)
         worker.progress.connect(self._on_fit_all_q_progress)
         worker.completed.connect(self._on_fit_all_q_completed)
-        worker.failed.connect(self._on_fit_all_q_failed)
+        worker.failed.connect(self._on_fit_all_q_worker_failed)
         worker.completed.connect(thread.quit)
         worker.failed.connect(thread.quit)
         thread.started.connect(worker.run)
-        thread.finished.connect(worker.deleteLater)
         thread.finished.connect(
-            lambda active_thread=thread: self._release_fit_all_q_thread(active_thread)
+            self._release_fit_all_q_thread, Qt.ConnectionType.QueuedConnection
         )
         self._active_fit_all_q_generation = generation
         self._fit_all_q_worker = worker
@@ -3739,40 +3744,49 @@ class MainWindow(QMainWindow):
             return
         if generation != self._active_fit_all_q_generation:
             return
-        session = self._fit_all_q_session
-        context = self._fit_all_q_run_context
-        if (
-            session is None
-            or context is None
-            or context.generation != generation
-            or not self._fit_all_q_context_is_current(context)
-        ):
+        try:
+            session = self._fit_all_q_session
+            context = self._fit_all_q_run_context
+            if (
+                session is None
+                or context is None
+                or context.generation != generation
+                or not self._fit_all_q_context_is_current(context)
+            ):
+                return
+            if session is self._active_manual_session:
+                self._discard_pending_manual_interaction()
+            session.draft = outcome.adopted_draft
+            session.result_workspace = set_current_result(
+                session.result_workspace, outcome.snapshot, draft=outcome.adopted_draft
+            )
+            self._project_current_snapshot(session, outcome.snapshot)
+        finally:
             self._finish_fit_all_q_run(generation)
-            return
-        if session is self._active_manual_session:
-            self._discard_pending_manual_interaction()
-        session.draft = outcome.adopted_draft
-        workspace = session.result_workspace
-        session.result_workspace = set_current_result(
-            workspace,
-            outcome.snapshot,
-            draft=outcome.adopted_draft,
-        )
-        self._project_current_snapshot(session, outcome.snapshot)
-        self._finish_fit_all_q_run(generation)
 
-    def _on_fit_all_q_failed(self, generation: int, error: Exception) -> None:
+    @Slot(int, object)
+    def _on_fit_all_q_worker_failed(
+        self, generation: int, failure: WorkerFailure
+    ) -> None:
+        failure.show_report()
+        self._on_fit_all_q_failed(generation, failure)
+
+    def _on_fit_all_q_failed(self, generation: int, failure: WorkerFailure) -> None:
         if self._fit_all_q_events.defer(
-            partial(self._on_fit_all_q_failed, generation, error)
+            partial(self._on_fit_all_q_failed, generation, failure)
         ):
             return
         if generation != self._active_fit_all_q_generation:
             return
-        context = self._fit_all_q_run_context
-        current = context is not None and self._fit_all_q_context_is_current(context)
-        self._finish_fit_all_q_run(generation)
-        if current and not self._fit_all_q_close_pending:
-            show_message_dialog(self, "Fit to All Q", str(error))
+        try:
+            context = self._fit_all_q_run_context
+            current = context is not None and self._fit_all_q_context_is_current(
+                context
+            )
+        finally:
+            self._finish_fit_all_q_run(generation)
+        if failure.report is None and current and not self._fit_all_q_close_pending:
+            show_message_dialog(self, "Fit to All Q", failure.message)
 
     def _finish_fit_all_q_run(self, generation: int) -> None:
         """Restore the anchor and discard only this run's presentation state."""
@@ -3799,11 +3813,17 @@ class MainWindow(QMainWindow):
         self._refresh_result_status_projection()
         self._refresh_manual_fit()
 
-    def _release_fit_all_q_thread(self, thread: QThread) -> None:
-        if self._fit_all_q_thread is thread:
-            self._fit_all_q_thread = None
-            self._fit_all_q_worker = None
+    @Slot()
+    def _release_fit_all_q_thread(self) -> None:
+        thread = self._fit_all_q_thread
+        if thread is None:
+            return
+        thread.wait()
+        self._fit_all_q_worker = None
+        self._fit_all_q_thread = None
+        try:
             self._sync_export_actions()
+            self._refresh_manual_result_actions()
             if self._fit_all_q_close_pending:
                 anchor = self._fit_all_q_anchor_group
                 self._fit_all_q_cancel_event = None
@@ -3816,10 +3836,10 @@ class MainWindow(QMainWindow):
                 if anchor is not None:
                     self.dataset_view.set_current_group(anchor, preserve_view=True)
                 self._refresh_manual_fit()
-        thread.deleteLater()
-        if self._fit_all_q_close_pending:
-            self._fit_all_q_close_pending = False
-            QTimer.singleShot(0, self.close)
+        finally:
+            if self._fit_all_q_close_pending:
+                self._fit_all_q_close_pending = False
+                QTimer.singleShot(0, self.close)
 
     @staticmethod
     def _project_current_snapshot(
@@ -5180,17 +5200,24 @@ class MainWindow(QMainWindow):
     def remove_project(self, project: ProjectState) -> bool:
         """Close a Project after resolving Mask edits and unsaved content."""
 
-        self.manual_fit_editor.commit_pending_parameter_edit()
-        self._flush_project_run_events()
-        if project not in self.workspace.projects or not self._can_close_project(
-            project
-        ):
-            return False
-        if self._open_project is project and not self._resolve_mask_task_transition():
-            return False
-        if not self._allow_discard_q_drafts(project):
-            return False
-        if not self._maybe_save_project(project):
+        try:
+            self.manual_fit_editor.commit_pending_parameter_edit()
+            self._flush_project_run_events()
+            if project not in self.workspace.projects or not self._can_close_project(
+                project
+            ):
+                return False
+            if (
+                self._open_project is project
+                and not self._resolve_mask_task_transition()
+            ):
+                return False
+            if not self._allow_discard_q_drafts(project):
+                return False
+            if not self._maybe_save_project(project):
+                return False
+        except Exception as error:  # noqa: BLE001 - prevent closing on prompt errors
+            sys.excepthook(type(error), error, error.__traceback__)
             return False
         if self._open_project is project:
             self._clear_open_context()
@@ -5834,11 +5861,13 @@ class MainWindow(QMainWindow):
             open_manual_fit_draft(workflow, sample)
         except WorkflowError as error:
             return False, "\n".join(item.message for item in error.diagnostics)
-        group_index = (
-            self.dataset_view.current_group_index
-            if project is self._open_project and dataset is self._open_dataset
-            else 0
-        )
+        if project is self._open_project and dataset is self._open_dataset:
+            group_index = self.dataset_view.current_group_index
+        else:
+            view = self._sample_view_sessions.get(
+                (project, dataset.workflow_dataset_id)
+            )
+            group_index = 0 if view is None else view.group_index
         resolution = resolve_manual_fit_context(
             workflow,
             sample,
@@ -5870,16 +5899,22 @@ class MainWindow(QMainWindow):
     def _sync_auto_fit_entry(self) -> None:
         available = False
         tooltip = "Open a prepared Sample to use AutoFit"
-        if self._has_unsaved_mask_edits():
-            tooltip = "Save or discard Mask edits before running AutoFit"
-        elif self._open_project is not None and self._open_dataset is not None:
-            available, tooltip = self._auto_fit_capability(
+        if self._open_project is not None and self._open_dataset is not None:
+            available, tooltip = self._auto_fit_entry_for(
                 self._open_project, self._open_dataset
             )
-        enabled = available and not self._fit_all_q_mutation_blocked()
         for control in (self.auto_fit_action, self.auto_fit_button):
-            control.setEnabled(enabled)
+            control.setEnabled(available)
             control.setToolTip(tooltip)
+
+    def _auto_fit_entry_for(
+        self, project: ProjectState, dataset: DatasetState
+    ) -> tuple[bool, str]:
+        if self._fit_all_q_mutation_blocked():
+            return False, "Wait for Fit to All Q to finish before running AutoFit"
+        if self._has_unsaved_mask_edits():
+            return False, "Save or discard Mask edits before running AutoFit"
+        return self._auto_fit_capability(project, dataset)
 
     def _sync_header_controls(self) -> None:
         project, dataset = self._open_project, self._open_dataset

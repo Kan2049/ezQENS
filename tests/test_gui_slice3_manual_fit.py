@@ -5267,6 +5267,7 @@ def test_fit_all_q_cancelled_partial_becomes_current_without_false_start(
 def test_fit_all_q_unexpected_failure_restores_anchor_and_preserves_current(
     application: QApplication,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     window, _project, _sample_state = _window_with_manual_resolution(application)
     _set_runnable_background(window)
@@ -5313,7 +5314,8 @@ def test_fit_all_q_unexpected_failure_restores_anchor_and_preserves_current(
     assert _current_fit(session) is previous
     assert window.dataset_view.current_group_index == 0
     assert window.dataset_view.group_spinbox.isEnabled()
-    assert messages == ["synthetic execution failure"]
+    assert messages == []
+    assert "RuntimeError: synthetic execution failure" in capsys.readouterr().err
     window.close()
 
 

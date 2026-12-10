@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ from matplotlib import rc_context
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import DrawEvent, MouseButton, MouseEvent
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+from matplotlib.cbook import CallbackRegistry
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.scale import SymmetricalLogTransform
@@ -312,6 +314,13 @@ class ScientificCanvas(FigureCanvasQTAgg):
         self.figure.set_facecolor(SCIENTIFIC_BACKGROUND)
         self.gesture = CanvasGesture(self)
 
+    @property
+    def callbacks(self) -> CallbackRegistry:
+        # Matplotlib stores the registry on the current Figure.
+        registry = super().callbacks
+        registry.exception_handler = _report_canvas_exception
+        return registry
+
     def display_pixels(self, logical_pixels: float) -> float:
         """Scale a Qt logical distance to Matplotlib event coordinates."""
 
@@ -322,6 +331,10 @@ class ScientificCanvas(FigureCanvasQTAgg):
         """Whether a canvas-owned pointer gesture is currently active."""
 
         return self.gesture.active
+
+
+def _report_canvas_exception(error: Exception) -> None:
+    sys.excepthook(type(error), error, error.__traceback__)
 
 
 @dataclass(frozen=True)

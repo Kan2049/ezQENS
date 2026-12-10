@@ -330,7 +330,7 @@ class RunEventQueue:
                 self._deliver_next()
         finally:
             self._flushing -= 1
-            self.timer.stop()
+            self._schedule_pending()
 
     def _deliver_next(self) -> None:
         event = self._events.popleft()
@@ -341,8 +341,13 @@ class RunEventQueue:
             self._replaying = False
 
     def _replay(self) -> None:
-        while self._events and not self._foreign_dialog():
-            self._deliver_next()
+        try:
+            while self._events and not self._foreign_dialog():
+                self._deliver_next()
+        finally:
+            self._schedule_pending()
+
+    def _schedule_pending(self) -> None:
         if self._events:
             self.timer.start()
         else:

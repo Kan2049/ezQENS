@@ -28,6 +28,7 @@ from test_gui_slice3_auto_fit import auto_fit_gui_problem as auto_fit_gui_proble
 
 from ezqens.batch import MultiQFitOutcome
 from ezqens.gui.dialogs import DialogChoice, RunEventQueue, choose_dialog
+from ezqens.gui.unexpected_error import WorkerFailure
 from ezqens.preprocessing import BoundarySide
 from ezqens.workflow import ManualMultiQFitExecutionOutcome
 
@@ -94,7 +95,7 @@ def test_fit_run_events_defer_and_replay_in_order(
             6, cast(MultiQFitOutcome, None)
         )  # stale, ignored on replay
         window._on_fit_all_q_completed(7, cast(ManualMultiQFitExecutionOutcome, None))
-        window._on_fit_all_q_failed(7, RuntimeError("synthetic"))
+        window._on_fit_all_q_failed(7, WorkerFailure("synthetic"))
         assert [
             cast(partial[None], event).func.__name__ for event in queue._events
         ] == [
@@ -145,7 +146,7 @@ def test_autofit_events_and_thread_finish_wait_for_naming(
     def during() -> None:
         dialog._execution_progress(4, None)
         dialog._execution_completed(None)
-        dialog._execution_failed(RuntimeError("synthetic"))
+        dialog._execution_failed(WorkerFailure("synthetic"))
         dialog._execution_thread_finished()
         assert len(dialog._run_events._events) == 4
         assert dialog.selection_status_label.text() == before

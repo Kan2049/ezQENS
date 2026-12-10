@@ -698,6 +698,9 @@ class WorkspaceSidebar(QWidget):
         self.setMaximumWidth(420)
         self._can_close_project: Callable[[ProjectState], bool] = lambda _project: True
         self.result_mutation_blocked: Callable[[], bool] = lambda: False
+        self.auto_fit_availability: Callable[
+            [ProjectState, DatasetState], tuple[bool, str]
+        ] = lambda _project, _dataset: (True, "")
         self._projects: list[ProjectState] = []
         self._project_items: list[QTreeWidgetItem] = []
         self._data_items: list[QTreeWidgetItem] = []
@@ -1611,6 +1614,9 @@ class WorkspaceSidebar(QWidget):
             )
         if dataset.dataset.role is SpectrumRole.SAMPLE:
             auto_fit_action = menu.addAction("AutoFit…")
+            available, tooltip = self.auto_fit_availability(project, dataset)
+            auto_fit_action.setEnabled(available)
+            auto_fit_action.setToolTip(tooltip)
             auto_fit_action.triggered.connect(
                 lambda: self.auto_fit_requested.emit(project, dataset),
             )
