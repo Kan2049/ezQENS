@@ -12,10 +12,63 @@ gui_assets = packaging_dir.parent / "src" / "ezqens" / "gui" / "assets"
 icons = packaging_dir / "icons"
 app_name = "ezQENS"
 qt_modules = {"QtCore", "QtGui", "QtWidgets", "QtSvg"}
+exe_options = {}
 
 if sys.platform == "win32":
-    # cW: implement the Windows onedir build and native metadata here.
-    raise SystemExit("The ezQENS Windows spec is reserved for the Windows packaging round")
+    from PyInstaller.utils.win32.versioninfo import (
+        FixedFileInfo,
+        StringFileInfo,
+        StringStruct,
+        StringTable,
+        VarFileInfo,
+        VarStruct,
+        VSVersionInfo,
+    )
+
+    version_parts = __version__.split(".")
+    if len(version_parts) > 4 or any(
+        not (part.isascii() and part.isdecimal()) for part in version_parts
+    ):
+        raise SystemExit(
+            f"Windows packaging requires a numeric version with at most four fields: "
+            f"{__version__!r}"
+        )
+    version_fields = tuple(int(part) for part in version_parts)
+    if any(field > 65535 for field in version_fields):
+        raise SystemExit(f"Windows version fields must be 0–65535: {__version__!r}")
+    version_fields += (0,) * (4 - len(version_fields))
+    version_text = ".".join(map(str, version_fields))
+    exe_options = {
+        "icon": str(icons / "ezqens.ico"),
+        "version": VSVersionInfo(
+            ffi=FixedFileInfo(filevers=version_fields, prodvers=version_fields),
+            kids=[
+                StringFileInfo(
+                    [
+                        StringTable(
+                            "040904B0",
+                            [
+                                StringStruct("FileDescription", app_name),
+                                StringStruct("FileVersion", version_text),
+                                StringStruct("OriginalFilename", f"{app_name}.exe"),
+                                StringStruct("ProductName", app_name),
+                                StringStruct("ProductVersion", version_text),
+                            ],
+                        )
+                    ]
+                ),
+                VarFileInfo([VarStruct("Translation", [0x0409, 1200])]),
+            ],
+        ),
+    }
+    qt_dlls = {f"Qt6{module[2:]}.dll" for module in qt_modules}
+    qt_plugins = {
+        "platforms/qwindows.dll",
+        "styles/qmodernwindowsstyle.dll",
+        "imageformats/qico.dll",
+        "imageformats/qsvg.dll",
+        "iconengines/qsvgicon.dll",
+    }
 elif sys.platform == "darwin":
     bundle_id = "io.github.kan2049.ezqens"
     document_type = f"{bundle_id}.project"
@@ -29,10 +82,25 @@ elif sys.platform == "darwin":
         "iconengines/libqsvgicon.dylib",
     }
 else:
-    raise SystemExit("This spec currently builds the macOS application")
+    raise SystemExit("This spec builds the Windows and macOS applications")
 
 
 def keep_qt_file(destination):
+    if sys.platform == "win32":
+        path = PurePosixPath(destination.replace("\\", "/"))
+        parts = path.parts
+        if parts[:2] == ("PySide6", "plugins"):
+            return "/".join(parts[2:]) in qt_plugins
+        if path.name.startswith("Qt6") and path.suffix == ".dll":
+            return path.name in qt_dlls
+        # Qt6Core uses Windows ICU. An unrelated ICU on PATH can shadow it.
+        dll = path.name.lower()
+        if dll in {"icu.dll", "icuin.dll", "icuuc.dll"} or (
+            dll.startswith("icudt") and dll.endswith(".dll")
+        ):
+            return False
+        return True
+
     parts = PurePosixPath(destination).parts
     if len(parts) == 1 and parts[0].startswith("Qt"):
         return parts[0] in qt_frameworks
@@ -67,6 +135,7 @@ executable = EXE(
     name=app_name,
     console=False,
     upx=False,
+    **exe_options,
 )
 distribution = COLLECT(
     executable,
@@ -75,30 +144,31 @@ distribution = COLLECT(
     upx=False,
     name=app_name,
 )
-app = BUNDLE(
-    distribution,
-    name=f"{app_name}.app",
-    icon=str(icons / "ezqens.icns"),
-    bundle_identifier=bundle_id,
-    version=__version__,
-    info_plist={
-        "CFBundleVersion": __version__,
-        "CFBundleDocumentTypes": [
-            {
-                "CFBundleTypeName": "ezQENS Project",
-                "CFBundleTypeRole": "Editor",
-                "CFBundleTypeIconFile": "ezqens.icns",
-                "LSItemContentTypes": [document_type],
-                "LSHandlerRank": "Owner",
-            },
-        ],
-        "UTExportedTypeDeclarations": [
-            {
-                "UTTypeIdentifier": document_type,
-                "UTTypeDescription": "ezQENS Project",
-                "UTTypeConformsTo": ["public.data", "public.content"],
-                "UTTypeTagSpecification": {"public.filename-extension": ["ezqens"]},
-            },
-        ],
-    },
-)
+if sys.platform == "darwin":
+    app = BUNDLE(
+        distribution,
+        name=f"{app_name}.app",
+        icon=str(icons / "ezqens.icns"),
+        bundle_identifier=bundle_id,
+        version=__version__,
+        info_plist={
+            "CFBundleVersion": __version__,
+            "CFBundleDocumentTypes": [
+                {
+                    "CFBundleTypeName": "ezQENS Project",
+                    "CFBundleTypeRole": "Editor",
+                    "CFBundleTypeIconFile": "ezqens.icns",
+                    "LSItemContentTypes": [document_type],
+                    "LSHandlerRank": "Owner",
+                },
+            ],
+            "UTExportedTypeDeclarations": [
+                {
+                    "UTTypeIdentifier": document_type,
+                    "UTTypeDescription": "ezQENS Project",
+                    "UTTypeConformsTo": ["public.data", "public.content"],
+                    "UTTypeTagSpecification": {"public.filename-extension": ["ezqens"]},
+                },
+            ],
+        },
+    )

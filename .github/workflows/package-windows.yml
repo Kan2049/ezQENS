@@ -1,0 +1,47 @@
+name: Package Windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.11.19"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - run: uv run --locked --with pyinstaller==6.22.3 pyinstaller packaging/ezqens.spec
+      - name: Smoke check on native Qt
+        timeout-minutes: 2
+        env:
+          EZQENS_PACKAGING_SMOKE: "1"
+        run: |
+          Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+          $exe = (Resolve-Path 'dist/ezQENS/ezQENS.exe').Path
+          $smoke = Start-Process -FilePath $exe -Wait -PassThru
+          if ($smoke.ExitCode -ne 0) {
+            throw "ezQENS smoke check failed (exit code: $($smoke.ExitCode))"
+          }
+      - name: Verify Windows notices
+        run: |
+          uv run --locked python scripts/generate_third_party_notices.py THIRD_PARTY_NOTICES-windows.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code -- THIRD_PARTY_NOTICES-windows.txt
+      - name: Stage artifact
+        run: |
+          $artifact = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/ezqens-windows"
+          Copy-Item -Recurse -Destination $artifact.FullName -LiteralPath @(
+            'dist/ezQENS', 'THIRD_PARTY_NOTICES-windows.txt', 'examples'
+          )
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ezQENS-windows-x64
+          path: ${{ runner.temp }}/ezqens-windows
+          if-no-files-found: error

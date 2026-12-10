@@ -2,7 +2,7 @@ name: Windows tests
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
   pull_request:
     branches: [main]
 
@@ -12,11 +12,12 @@ permissions:
 jobs:
   pytest:
     runs-on: windows-latest
+    timeout-minutes: 45
     env:
       QT_QPA_PLATFORM: offscreen
       EZQENS_TEST_WIDGET_LEAKS: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.11.19"
