@@ -6,6 +6,16 @@ Lorentzians and an optional background, and read off linewidths (FWHM),
 relaxation times (τ) and the elastic incoherent structure factor (EISF) as a
 function of Q.
 
+**Highlights**
+
+- **Compare models side by side across Q.** In AutoFit, check several
+  candidate models and fit each of them at every Q. Their fits and residuals
+  appear next to each other, and their FWHM and EISF are plotted across Q
+  ([Compare models across Q](#compare-models-across-q)).
+- **See many parameters against Q at once.** The Parameter Viewer shows FWHM,
+  τ and EISF together, and **+** adds any other fitted parameter, such as a
+  Lorentzian area ([Review results](#48-review-results)).
+
 This guide is for ezQENS 1.0. Screenshots show macOS; Windows differences are
 noted where they matter.
 
@@ -52,11 +62,6 @@ distribution before saving.
 If a file does not say which Q each group belongs to, you can assign Q values
 after import ([Check or assign Q values](#42-check-or-assign-q-values)).
 
-### Install and open ezQENS
-
-<!-- TODO (packaging round): download link, macOS and Windows install steps,
-first-launch notes, .ezqens file association. -->
-
 ### Example data
 
 The `examples` folder of the ezQENS download contains two synthetic datasets:
@@ -91,7 +96,11 @@ A Project holds your data, Masks and Results in one `.ezqens` file.
 1. Click **Import** ① and choose **Files…**, or choose **File > Import Data…**.
 2. Select `sample.dat` and `resolution.dat` from the `c3` folder and click
    **Open**. Both files appear in the Workspace ②.
-3. Right-click `resolution.dat` and choose **Mark as Resolution**.
+3. Right-click `resolution.dat` and choose **Mark as Resolution**. ezQENS
+   cannot tell from a file whether it holds sample or resolution data, so you
+   mark the resolution yourself. The Workspace then shows **Resolution** next
+   to it. Until a dataset is marked, **Apply Resolution…** stays greyed out and
+   you cannot fit.
 4. Click `sample.dat` to open it.
 
 The S(Q,E) heatmap ③ shows all Q groups at once. Click a column, or use
@@ -169,16 +178,15 @@ The Result is still **Unsaved** ②.
 ### Step 8: Look at FWHM, τ and EISF
 
 1. Click **Parameter Viewer** at the top of the window.
-2. Use the **FWHM**, **τ** and **EISF** buttons ① to show or hide each plot.
-   **+** adds a plot for any other fitted parameter.
+2. FWHM, τ and EISF are shown together. Use their buttons ① to show or hide
+   each plot. **+** adds a plot for any other fitted parameter, such as
+   **L1 Area**.
 
-![FWHM vs Q](images/user_guide/qs-07.png)
+![Parameter Viewer with FWHM, τ, EISF and L1 Area](images/user_guide/pv-01.png)
 
 For `c3`, the FWHM stays within about 1% of 1 meV, with the largest error bars
 at low Q where the Lorentzian is weak. The EISF falls to a minimum near
 2.2 Å⁻¹ and then rises.
-
-![EISF vs Q](images/user_guide/qs-07b.png)
 
 ### Step 9: Export
 
@@ -225,6 +233,8 @@ The **Export** button at the bottom of the Workspace opens the Export dialog.
 1. Select a Project in the Workspace, or create one with **+ Project**.
 2. Click **Import** and choose **Files…** or **Folder…**.
 3. Right-click your resolution file and choose **Mark as Resolution**.
+   **Apply Resolution…** is available only after a dataset is marked. To undo,
+   choose **Mark as Data**.
 
 If your files do not declare energy units, right-click the dataset and choose
 **Set Units…**.
@@ -314,21 +324,36 @@ You can stop a run with **Cancel Run**. Groups already fitted are kept.
 > recommendation is not yet stable and is for reference only. Use it to get
 > started, then compare models and choose the best one yourself.
 
-AutoFit compares standard models (δ, δ+1L, δ+2L, each with or without a
-background) on the current Q group and may recommend one model or none.
+AutoFit fits a set of standard models, from δ alone up to δ+2L with a
+background, to the current Q group. It lists them with their reduced χ²
+(χ²/ν) and may mark one as **Most Recommended** and one as **Best Supported**.
 
 - Check one model and click **Apply** to use it at the current Q.
-- Check one or more models and run **Fit to All Q** inside the dialog to compare
-  them across Q; **Save** then stores each as a separate Result.
+- Check two or more models to compare them across Q.
 
-AutoFit is a starting point. Always look at the fit and the residual, and
-check that the model is consistent across Q.
+#### Compare models across Q
+
+![AutoFit comparing two models](images/user_guide/cmp-01.png)
+
+1. Check the models you want to compare ①.
+2. Click **Fit to All Q** ②. AutoFit fits each checked model at every Q group
+   and shows how many groups are done.
+3. Use **‹ ›** ③ to step through the Q groups. The fits and standardized
+   residuals of the checked models appear side by side ④.
+4. Click **FWHM** and **EISF** to plot these values across Q for each checked
+   model. The shaded band marks the current Q group.
+
+   ![FWHM and EISF across Q for two models](images/user_guide/cmp-02.png)
+
+   If a few points stretch the FWHM axis, right-click the plot and choose
+   **FWHM Y Scale > Log**, as in the image above.
+5. Click **Save** ⑤ (first image) and name each Result. Each checked model is
+   kept as its own Result.
 
 #### Compare models and choose the Best
 
-1. In the AutoFit dialog, check the models you want to compare and click
-   **Fit to All Q**, then **Save**. Each model becomes its own Result. You can
-   also build a model by hand and use **Save As…**.
+1. Save the models you want to compare, as above. You can also build a model
+   by hand and use **Save As…**.
 2. For each Result, look at the residuals at several Q groups, the
    uncertainties of the fitted values, and whether FWHM and EISF change
    smoothly and plausibly with Q in the **Parameter Viewer**.
@@ -384,17 +409,38 @@ check that the model is consistent across Q.
 
 ## 5. Advanced example: two Lorentzians
 
-The `c4` example contains two Lorentzians with FWHM 1 and 2 meV. AutoFit's
-Most Recommended model for `c4` is mostly δ+1L with a background, where the
-background stands in for the broad Lorentzian. Its Best Supported model has two
-Lorentzians at every Q ≥ 1.0 Å⁻¹. The two Lorentzian areas are almost
-perfectly anticorrelated, so AutoFit does not endorse two Lorentzians. Build
-the model by hand instead:
+The `c4` example contains two Lorentzians with FWHM 1 and 2 meV. Here you
+compare a one-Lorentzian and a two-Lorentzian model across Q with AutoFit, and
+then build the two-Lorentzian model by hand.
 
-1. Import and prepare the data as in the Quick Start.
-2. Choose a high-Q group where both Lorentzians carry clear weight, for
+### Compare the models in AutoFit
+
+1. Import and prepare the data as in the Quick Start, and choose
+   **Group 20** (Q = 4.0 Å⁻¹).
+2. Click **AutoFit…**. At this Q, **δ+1L+B0** is Most Recommended (χ²/ν 1.09)
+   and **δ+2L** is Best Supported (χ²/ν 0.99).
+3. Check both, click **Fit to All Q**, and turn on **FWHM** and **EISF**
+   ([Compare models across Q](#compare-models-across-q)).
+
+![δ+1L+B0 and δ+2L compared across Q](images/user_guide/cmp-02.png)
+
+For `c4`, above 1 Å⁻¹:
+
+- δ+1L+B0 has one Lorentzian, with FWHM between 1.10 and 1.35 meV.
+- δ+2L has two: L1 between 0.86 and 1.07 meV and L2 between 1.49 and
+  2.44 meV.
+
+At Q = 0.2 and 0.4 Å⁻¹ the L2 width of δ+2L runs to very large values ②. These
+points have no statistical uncertainty; do not interpret them.
+
+Compare these values with the c4 README, save the models you want to keep, and
+mark your choice as Best.
+
+### Build the two-Lorentzian model by hand
+
+1. Choose a high-Q group where both Lorentzians carry clear weight, for
    example **Q = 4.0 Å⁻¹ (Group 20)**.
-3. Add an elastic line and two Lorentzians ([Build a model by hand](#44-build-a-model-by-hand))
+2. Add an elastic line and two Lorentzians ([Build a model by hand](#44-build-a-model-by-hand))
    and click **Run Fit**.
 
    ![Two-Lorentzian fit at Q = 4.0 Å⁻¹](images/user_guide/adv-01.png)
@@ -402,12 +448,12 @@ the model by hand instead:
    The model now reads **δ+2L** ②. L1 (narrow) and L2 (broad) are drawn as
    dashed curves ①, and their parameters appear in Fitting Parameters ③.
    Check that the residual ④ scatters evenly around zero.
-4. Optionally fix both FWHM values at the anchor's fitted widths
+3. Optionally fix both FWHM values at the anchor's fitted widths
    ([Fix a parameter](#45-fix-a-parameter-set-bounds-or-link-parameters)).
    Area and EISF errors are then conditional on those widths and are smaller
    than with free widths, and τ has no statistical uncertainty.
-5. Click **Fit to All Q…** and keep the default settings.
-6. Compare FWHM and EISF in the Parameter Viewer with the values in the c4
+4. Click **Fit to All Q…** and keep the default settings.
+5. Compare FWHM and EISF in the Parameter Viewer with the values in the c4
    README.
 
 ![FWHM of L1 and L2 against Q](images/user_guide/adv-02.png)
@@ -440,9 +486,6 @@ these points as **Flagged value** ②.
 | Select several Results | Cmd-click, Shift-click | Ctrl-click, Shift-click |
 | Reset the spectrum view | Double-click | Double-click |
 | Restore while masking | Hold Option | Hold Alt |
-
-<!-- VERIFY the platform shortcuts in the packaged app (Close, Redo on
-Windows). -->
 
 **About ezQENS** is in the **ezQENS** menu on macOS and in the **Help** menu
 on Windows.
