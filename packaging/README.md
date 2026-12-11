@@ -8,6 +8,8 @@ uv run --locked --with pyinstaller==6.22.3 pyinstaller packaging/ezqens.spec
 
 The app is `dist/ezQENS.app`. Run the smoke check on a desktop session using the
 native Qt platform. It reports success or failure through its exit status.
+The macOS release archive contains `ezQENS.app`,
+`THIRD_PARTY_NOTICES-macos.txt`, and `LICENSE`.
 The macOS QtGui binary in the locked PySide6 wheel requires the native QtDBus
 framework. The bundle excludes the QtDBus Python binding.
 
@@ -48,4 +50,4 @@ uv run --locked python scripts/generate_third_party_notices.py THIRD_PARTY_NOTIC
 
 Keep the entire `dist/ezQENS/` directory together. The Windows CI artifact
 contains that directory alongside `THIRD_PARTY_NOTICES-windows.txt` and
-`examples/`.
+`examples/`, and includes `LICENSE`.
