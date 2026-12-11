@@ -6,8 +6,6 @@ spectrum with an elastic line (δ), Lorentzians and an optional background, and
 follow the linewidth (FWHM), relaxation time (τ) and elastic incoherent
 structure factor (EISF) as a function of Q.
 
-![Two models compared side by side across Q in AutoFit](docs/images/readme/autofit-compare.png)
-
 ## Highlights
 
 - **Compare models side by side across Q.** In AutoFit, check several
