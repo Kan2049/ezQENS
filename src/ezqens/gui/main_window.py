@@ -259,7 +259,7 @@ from ezqens.workflow import (
 WORKSPACE_PREFERRED_WIDTH = 260
 INSPECTOR_PREFERRED_WIDTH = 420
 INSPECTOR_BASE_MINIMUM_WIDTH = 220
-SUPPORTED_REDUCED_DATA_SUFFIXES = frozenset({".csv", ".dat", ".txt"})
+SUPPORTED_REDUCED_DATA_SUFFIXES = frozenset({".csv", ".dat", ".grp", ".txt"})
 
 
 @dataclass(frozen=True)
@@ -6771,11 +6771,14 @@ class MainWindow(QMainWindow):
         if project is None:
             self._show_import_target_required()
             return
+        patterns = " ".join(
+            f"*{suffix}" for suffix in sorted(SUPPORTED_REDUCED_DATA_SUFFIXES)
+        )
         paths, _selected_filter = QFileDialog.getOpenFileNames(
             self,
             "Import Data or Q Method Files",
             "",
-            "Reduced data (*.dat *.txt *.csv);;All files (*)",
+            f"Reduced data ({patterns});;All files (*)",
         )
         if not paths:
             return

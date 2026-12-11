@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QToolButton,
 )
+from test_mantid_dave_grp import GRP
 
 from ezqens.domain import (
     ImportValidationError,
@@ -42,7 +43,11 @@ from ezqens.gui.dataset_view import (
     OVERVIEW_COLORMAP,
     _intensity_normalization,
 )
-from ezqens.gui.main_window import ImportBatchResult, _supported_reduced_data_files
+from ezqens.gui.main_window import (
+    SUPPORTED_REDUCED_DATA_SUFFIXES,
+    ImportBatchResult,
+    _supported_reduced_data_files,
+)
 from ezqens.gui.scientific_canvas import SCIENTIFIC_BACKGROUND
 from ezqens.gui.theme import (
     DARK_TOKENS,
@@ -1696,14 +1701,23 @@ def test_import_action_adds_ordinary_data_without_a_role_dialog(
 ) -> None:
     window = MainWindow()
     project = window.workspace.new_project()
-    monkeypatch.setattr(
-        QFileDialog,
-        "getOpenFileNames",
-        lambda *_args: ([str(FIXTURES / "single_valid.csv")], ""),
-    )
+    filters: list[str] = []
+
+    def choose_files(
+        _parent: MainWindow, _title: str, _directory: str, name_filter: str
+    ) -> tuple[list[str], str]:
+        filters.append(name_filter)
+        return [str(FIXTURES / "single_valid.csv")], ""
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", choose_files)
 
     window._prompt_import_files()
 
+    assert filters == ["Reduced data (*.csv *.dat *.grp *.txt);;All files (*)"]
+    patterns = filters[0].split("(", 1)[1].split(")", 1)[0].split()
+    assert {pattern.removeprefix("*") for pattern in patterns} == (
+        SUPPORTED_REDUCED_DATA_SUFFIXES
+    )
     assert len(project.datasets) == 1
     assert project.datasets[0].dataset.role is SpectrumRole.SAMPLE
     window.close()
@@ -2035,10 +2049,14 @@ def test_batch_import_keeps_valid_files_when_one_file_fails(
     window.close()
 
 
+@pytest.mark.parametrize("suffix", [".grp", ".GRP"])
 def test_folder_import_scans_supported_files_without_descending(
     application: QApplication,
     tmp_path: Path,
+    suffix: str,
 ) -> None:
+    grp_file = tmp_path / f"mantid{suffix}"
+    grp_file.write_text(GRP, encoding="utf-8")
     top_level = tmp_path / "top-level.csv"
     nested_directory = tmp_path / "nested"
     nested_directory.mkdir()
@@ -2050,11 +2068,11 @@ def test_folder_import_scans_supported_files_without_descending(
 
     paths = _supported_reduced_data_files(tmp_path)
 
-    assert paths == (top_level,)
+    assert paths == (grp_file, top_level)
     window = MainWindow()
     project = window.workspace.new_project()
     result = window.import_paths(paths, project=project)
-    assert len(result.imported) == 1
+    assert len(result.imported) == 2
     assert result.failures == ()
     assert window.dataset_view.dataset is None
     window.close()
