@@ -5,4 +5,4 @@ import ezqens
 
 def test_package_import() -> None:
     """The package can be imported and exposes its version."""
-    assert ezqens.__version__ == "0.1.0"
+    assert ezqens.__version__ == "1.0.0"
