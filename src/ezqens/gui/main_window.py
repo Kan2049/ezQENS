@@ -63,6 +63,7 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
+from ezqens import __version__
 from ezqens.batch import (
     MultiQFitOutcome,
     MultiQFitStatus,
@@ -1487,7 +1488,9 @@ class MainWindow(QMainWindow):
         guide_action.setMenuRole(QAction.MenuRole.NoRole)
         guide_action.triggered.connect(
             lambda: QDesktopServices.openUrl(
-                QUrl("https://github.com/Kan2049/ezQENS/blob/main/docs/user_guide.md")
+                QUrl(
+                    f"https://github.com/Kan2049/ezQENS/blob/v{__version__}/docs/user_guide.md"
+                )
             )
         )
         help_menu.addAction(self.about_action)

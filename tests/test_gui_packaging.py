@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QMenu
 
 import ezqens.gui.application as startup
 import ezqens.gui.main_window as gui
+from ezqens import __version__
 from ezqens.gui import MainWindow, create_application
 
 _GOLDEN = Path(__file__).parent / "fixtures" / "project_v1.ezqens"
@@ -110,7 +111,9 @@ def test_help_opens_the_public_user_guide(
     assert about is window.about_action
     guide.trigger()
     assert visited == [
-        QUrl("https://github.com/Kan2049/ezQENS/blob/main/docs/user_guide.md")
+        QUrl(
+            f"https://github.com/Kan2049/ezQENS/blob/v{__version__}/docs/user_guide.md"
+        )
     ]
 
 

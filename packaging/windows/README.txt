@@ -18,7 +18,7 @@ Requires Windows 10 (version 1903 or later) or Windows 11, 64-bit.
 
 User guide
 ----------
-https://github.com/Kan2049/ezQENS/blob/main/docs/user_guide.md
+https://github.com/Kan2049/ezQENS/blob/v1.0.0/docs/user_guide.md
 It also opens from Help > ezQENS User Guide.
 
 Examples
