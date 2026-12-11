@@ -22,6 +22,8 @@ Regenerate both platform icons from the approved SVG master with
 
 ## Windows
 
+Run the Windows tests workflow manually on the release commit before tagging.
+
 From the repository root in PowerShell, build the windowed onedir app:
 
 ```powershell
