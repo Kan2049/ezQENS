@@ -44,6 +44,17 @@ uv run ezqens
 The scientific core is the Python package `ezqens` and can also be used from
 Python or Jupyter.
 
+## Looking ahead
+
+- **Global fitting across Q** with physical dynamics models, such as jump
+  diffusion and rotational motion.
+- **EISF geometry models** that turn the measured EISF into jump distances and
+  rotation radii.
+- **Structure-driven analysis**: read a molecular or crystal structure, work
+  out the possible motions and geometries, and fit them globally across Q.
+- **Temperature series** with Arrhenius analysis.
+- **More data sources**, from facility HDF5/NeXus files to Mantid workspaces.
+
 ## AI assistance
 
 ezQENS was developed with the help of AI coding assistants. The author directs
